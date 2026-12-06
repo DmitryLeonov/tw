@@ -6,6 +6,8 @@ Turn-based simultaneous-action territory control game server with Python, C#, an
 
 Territory Wars is a multiplayer game where players expand their territory on a toroidal 40x40 grid. The server is written in Go; clients are available in Python, C#, and Go. Students develop AI strategies to compete against each other and built-in bots.
 
+![Game sample](docs/preview.png)
+
 ## Quick Start
 
 ### Prerequisites
