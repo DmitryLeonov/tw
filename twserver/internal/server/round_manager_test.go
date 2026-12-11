@@ -484,3 +484,114 @@ done:
 		t.Error("expected at least one event")
 	}
 }
+
+// --- Stale-connection action gate (twserver/AGENTS §4.3) ---
+
+func TestRun_DropsStaleGenerationAction(t *testing.T) {
+	rm, engine := newTestRoundManager(t)
+	defer rm.Shutdown()
+
+	engine.Join("Alice") // player p01 in the engine
+
+	// First connection becomes stale after the second register.
+	rm.register("p01", nil, false)
+	staleGen := rm.Generation("p01")
+	// register returns the new outbound channel; supersede it explicitly.
+	current := rm.register("p01", nil, false)
+	curGen := rm.Generation("p01")
+	if curGen <= staleGen {
+		t.Fatalf("expected generation to increase, got %d -> %d", staleGen, curGen)
+	}
+
+	// Stale action: invalid msg type — if it reached the engine it would be
+	// rejected with an ERROR event on the CURRENT connection.
+	rm.actionCh <- playerAction{
+		playerID: "p01",
+		msg:      game.ActionMessage{Type: "BOGUS", Turn: 0},
+		gen:      staleGen,
+	}
+
+	select {
+	case ev := <-current:
+		if ev.Type == "ERROR" {
+			t.Fatalf("stale-generation action was processed: %+v", ev)
+		}
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// Current-generation action must go through the engine and produce ERROR.
+	rm.SubmitAction("p01", game.ActionMessage{Type: "BOGUS", Turn: 0}, current)
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-current:
+			if ev.Type == "ERROR" {
+				return // gate works: only the fresh generation was processed
+			}
+		case <-deadline:
+			t.Fatal("fresh-generation action produced no ERROR event")
+		}
+	}
+}
+
+func TestSubmitAction_DropsClosedConnection(t *testing.T) {
+	rm, engine := newTestRoundManager(t)
+	engine.Join("Alice")
+
+	rm.ConnectBot("p01")
+	gen := rm.Generation("p01")
+	rm.Disconnect("p01", gen)
+	rm.Shutdown() // stop the loop so the queue check below is race-free
+
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0}, nil)
+
+	select {
+	case pa := <-rm.actionCh:
+		t.Fatalf("action from closed connection was enqueued: %+v", pa)
+	default:
+	}
+}
+
+// --- Concurrent lifecycle transitions under -race (twserver/AGENTS §7) ---
+
+func TestRoundManager_ConcurrentControlRace(t *testing.T) {
+	rm, engine := newTestRoundManager(t)
+	engine.Join("Alice")
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				rm.Pause()
+				rm.Resume()
+				rm.ConnectBot("p01")
+				rm.Generation("p01")
+				rm.SetResultsDir("results")
+				rm.SetGameOverHandler(func() {})
+				rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0}, nil)
+				<-rm.Ready()
+			}
+		}(i)
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	rm.Stop()
+	time.Sleep(20 * time.Millisecond)
+	rm.Restart()
+	time.Sleep(100 * time.Millisecond)
+	rm.Reset()
+	time.Sleep(50 * time.Millisecond)
+
+	close(stop)
+	wg.Wait()
+	rm.Shutdown()
+}

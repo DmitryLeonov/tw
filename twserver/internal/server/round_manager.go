@@ -32,8 +32,10 @@ type clientState struct {
 //
 // Architecture:
 //   - One run() goroutine serialises all action processing and round resolution.
-//   - Each player has a per-player action channel; the WS handler writes actions
-//     to this channel instead of calling the engine directly.
+//   - The WS handler writes actions into one bounded inbound queue (actionCh,
+//     cap 256) instead of calling the engine directly. Every queued action is
+//     stamped with the player's connection generation; run() drops actions whose
+//     generation was superseded by a reconnect or whose connection was closed.
 //   - The run() goroutine reads actions, calls engine.Submit(), queues
 //     ACTION_ACCEPTED, then monitors the engine's turnChanged channel.
 //   - When a turn resolves (all submitted or timeout), the run() goroutine
@@ -47,12 +49,15 @@ type clientState struct {
 type RoundManager struct {
 	engine *game.Engine
 
+	// mu guards ALL mutable fields below (clients, ctx/cancel, gameStarted,
+	// ready, paused/pauseCh, resultsDir, gameOverHandler). run() snapshots
+	// what it needs under mu; no other goroutine touches them unlocked
+	// (twserver/AGENTS §7).
 	mu      sync.Mutex
 	clients map[string]*clientState // playerID -> current clientState
 	gen     int64                   // monotonically increasing generation counter
 
-	actionCh    chan playerAction // actions from WS handlers
-	forceTurnCh chan struct{}     // forces select to check turnSignal after immediate resolve
+	actionCh chan playerAction // actions from WS handlers
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -64,7 +69,6 @@ type RoundManager struct {
 
 	paused  bool
 	pauseCh chan struct{}
-	pauseMu sync.Mutex
 
 	resultsDir      string // directory for saving results files
 	gameOverHandler func() // called when game ends (max turns) — triggers full server stop
@@ -74,6 +78,9 @@ type playerAction struct {
 	playerID string
 	msg      game.ActionMessage
 	outbound chan game.Event // where to send ACTION_ACCEPTED / ERROR
+	// gen is the connection generation at submission time; run() drops the
+	// action if the player's current generation differs (stale connection).
+	gen int64
 }
 
 func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManager {
@@ -82,7 +89,6 @@ func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManag
 		engine:      engine,
 		clients:     make(map[string]*clientState),
 		actionCh:    make(chan playerAction, 256),
-		forceTurnCh: make(chan struct{}, 1),
 		ctx:         ctx,
 		cancel:      cancel,
 		gameStarted: gameStarted,
@@ -95,13 +101,59 @@ func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManag
 	return rm
 }
 
+// --- Synchronised accessors (all guarded by rm.mu, twserver/AGENTS §7) ---
+
+// loopContext returns the current event-loop context.
+func (rm *RoundManager) loopContext() context.Context {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	return rm.ctx
+}
+
+// setLoopContext installs a fresh context for the event loop (Restart/Reset).
+func (rm *RoundManager) setLoopContext(ctx context.Context, cancel context.CancelFunc) {
+	rm.mu.Lock()
+	rm.ctx = ctx
+	rm.cancel = cancel
+	rm.mu.Unlock()
+}
+
+// cancelLoopContext cancels the current event-loop context.
+func (rm *RoundManager) cancelLoopContext() {
+	rm.mu.Lock()
+	if rm.cancel != nil {
+		rm.cancel()
+	}
+	rm.mu.Unlock()
+}
+
+// gameStartedCh returns the current game-start signal channel.
+func (rm *RoundManager) gameStartedCh() chan struct{} {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	return rm.gameStarted
+}
+
+// signalReady closes the ready channel once when run() enters its main loop.
+// Once-guarded: a second run() (Restart) must not close an already-closed
+// ready channel, and the reset of ready/readyOnce happens under rm.mu too.
+func (rm *RoundManager) signalReady() {
+	rm.mu.Lock()
+	rm.readyOnce.Do(func() { close(rm.ready) })
+	rm.mu.Unlock()
+}
+
 // SetResultsDir sets the directory where results files are saved.
 func (rm *RoundManager) SetResultsDir(dir string) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
 	rm.resultsDir = dir
 }
 
 // SetGameOverHandler sets the callback called when the game ends naturally.
 func (rm *RoundManager) SetGameOverHandler(h func()) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
 	rm.gameOverHandler = h
 }
 
@@ -129,7 +181,7 @@ func (rm *RoundManager) Connect(conn *websocket.Conn, playerID string) chan game
 }
 
 // ConnectBot registers a built-in bot player that has no WebSocket connection.
-// Bots submit actions through their per-player action channel and never read
+// Bots submit actions through the inbound action queue and never read
 // events, so nothing is enqueued for them.
 func (rm *RoundManager) ConnectBot(playerID string) {
 	rm.register(playerID, nil, true)
@@ -227,14 +279,20 @@ func (rm *RoundManager) run() {
 	heartbeat := time.NewTicker(3 * time.Second)
 	defer heartbeat.Stop()
 
+	// Snapshot the loop context and game-start signal once. run() is the only
+	// consumer; Stop/Reset/Restart replace the fields under rm.mu strictly
+	// between wg.Wait() and a new run() goroutine, so the snapshot is stable.
+	ctx := rm.loopContext()
+	gameStarted := rm.gameStartedCh()
+
 	// Wait for registration delay to expire before allowing the first turn.
 	// Also listen for ctx cancellation so Stop() can unblock this.
 	// Include heartbeat so idle clients don't time out while waiting.
 	for {
 		select {
-		case <-rm.gameStarted:
+		case <-gameStarted:
 			goto mainLoop
-		case <-rm.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-heartbeat.C:
 			// Broadcast STILL_ALIVE to all connected clients (waiting for game start).
@@ -250,61 +308,47 @@ func (rm *RoundManager) run() {
 mainLoop:
 
 	// Signal that the main loop has started — game is actually processing now.
-	// Must be once-guarded: a second run() (Restart) could otherwise close
-	// an already-closed ready channel and crash the process.
-	rm.readyOnce.Do(func() { close(rm.ready) })
+	rm.signalReady()
 
 	for {
-		rm.pauseMu.Lock()
+		rm.mu.Lock()
 		paused := rm.paused
-		rm.pauseMu.Unlock()
+		pauseCh := rm.pauseCh
+		rm.mu.Unlock()
 
 		if paused {
 			// When paused, only listen for resume or shutdown.
 			select {
-			case <-rm.ctx.Done():
+			case <-ctx.Done():
 				// Forced stop (StopGame/Shutdown): tokens are already invalid and
 				// connections are closed by the caller — no game-over broadcast.
 				rm.cleanupAll()
 				return
-			case <-rm.pauseCh:
+			case <-pauseCh:
 				// Resumed — fall through to normal processing.
 			}
 			continue
 		}
 
 		select {
-		case <-rm.ctx.Done():
+		case <-ctx.Done():
 			// Forced stop (StopGame/Shutdown): tokens are already invalid and
 			// connections are closed by the caller — no game-over broadcast.
 			rm.cleanupAll()
 			return
-
-		case <-rm.forceTurnCh:
-			// Drain any remaining signals on this channel.
-			select {
-			case <-rm.forceTurnCh:
-			default:
-			}
-
-			// Get the next turn's signal channel.
-			currentTurn, signalCh = rm.engine.TurnSignal()
-			turnSignal = signalCh
-
-			// Start timeout for the new turn.
-			timeoutCh = nil
-			timer := time.NewTimer(rm.engine.Config().TurnDelay)
-			timeoutCh = timer.C
 
 		case pa, ok := <-rm.actionCh:
 			if !ok {
 				return
 			}
 
-			// Check if this player's connection is still valid.
+			// Check if this player's connection is still valid: the action is
+			// dropped when the connection was closed or when a reconnect
+			// superseded its generation (stale connection protection,
+			// twserver/AGENTS §4.3).
 			rm.mu.Lock()
 			cs := rm.clients[pa.playerID]
-			if cs == nil || cs.closed {
+			if cs == nil || cs.closed || cs.generation != pa.gen {
 				rm.mu.Unlock()
 				continue
 			}
@@ -329,7 +373,7 @@ mainLoop:
 			})
 
 			// Check if turn was resolved immediately (all players submitted).
-			// If so, handle it inline instead of relying on forceTurnCh.
+			// If so, handle it inline.
 			engineTurn, _ := rm.engine.TurnSignal()
 			if engineTurn > currentTurn {
 				resolvedTurn := currentTurn
@@ -360,29 +404,6 @@ mainLoop:
 				timeoutCh = timer.C
 				_ = timer // timer is kept alive by timeoutCh
 			}
-
-		case <-rm.forceTurnCh:
-			// Turn was resolved immediately — handle it now.
-			resolvedTurn := currentTurn
-			if resolvedTurn > lastResolvedTurn {
-				rm.broadcastResolvedTurn(resolvedTurn)
-				lastResolvedTurn = resolvedTurn
-			}
-
-			if rm.engine.IsGameOver() {
-				rm.broadcastGameOver()
-				rm.cleanupAll()
-				return
-			}
-
-			// Get the next turn's signal channel.
-			currentTurn, signalCh = rm.engine.TurnSignal()
-			turnSignal = signalCh
-
-			// Start timeout for the new turn.
-			timeoutCh = nil
-			timer := time.NewTimer(rm.engine.Config().TurnDelay)
-			timeoutCh = timer.C
 
 		case _, ok := <-turnSignal:
 			if !ok {
@@ -500,8 +521,11 @@ func (rm *RoundManager) broadcastGameOver() {
 	// Call the game over handler (e.g., prompt for Enter to stop).
 	// The handler may block on console input or call back into Stop()/StopGame,
 	// which waits for this very goroutine — so it must run on its own goroutine.
-	if rm.gameOverHandler != nil {
-		go rm.gameOverHandler()
+	rm.mu.Lock()
+	handler := rm.gameOverHandler
+	rm.mu.Unlock()
+	if handler != nil {
+		go handler()
 	}
 }
 
@@ -511,6 +535,10 @@ func (rm *RoundManager) printResults() {
 	if len(lb) == 0 {
 		return
 	}
+
+	rm.mu.Lock()
+	resultsDir := rm.resultsDir
+	rm.mu.Unlock()
 
 	var sb strings.Builder
 	sb.WriteString("\n=== Game Results ===\n")
@@ -556,9 +584,9 @@ func (rm *RoundManager) printResults() {
 	// Save to file: results.yy.mm.dd.hhmm.txt
 	ts := time.Now().Local().Format("060102.1504")
 	filename := fmt.Sprintf("results.%s.txt", ts)
-	path := filepath.Join(rm.resultsDir, filename)
-	if err := os.MkdirAll(rm.resultsDir, 0755); err != nil {
-		fmt.Printf("Warning: failed to create results dir %s: %v\n", rm.resultsDir, err)
+	path := filepath.Join(resultsDir, filename)
+	if err := os.MkdirAll(resultsDir, 0755); err != nil {
+		fmt.Printf("Warning: failed to create results dir %s: %v\n", resultsDir, err)
 		return
 	}
 	if err := os.WriteFile(path, []byte(text), 0644); err != nil {
@@ -599,30 +627,44 @@ func (rm *RoundManager) Generation(playerID string) int64 {
 }
 
 // SubmitAction sends an action to the event loop for processing.
-// The WS handler calls this instead of engine.Submit() directly.
+// The WS handler calls this instead of engine.Submit() directly. The action
+// is stamped with the player's current connection generation; run() drops it
+// if a reconnect or disconnect supersedes that generation.
 func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage, outbound chan game.Event) {
+	rm.mu.Lock()
+	cs := rm.clients[playerID]
+	if cs == nil || cs.closed {
+		rm.mu.Unlock()
+		return // connection already gone — run() would drop it anyway
+	}
+	gen := cs.generation
+	ctx := rm.ctx
+	rm.mu.Unlock()
+
 	select {
 	case rm.actionCh <- playerAction{
 		playerID: playerID,
 		msg:      msg,
 		outbound: outbound,
+		gen:      gen,
 	}:
-	case <-rm.ctx.Done():
+	case <-ctx.Done():
 	}
 }
 
 // Stop halts the event loop and waits for it to exit.
 // Used by the "stop" command to fully halt turn processing.
 func (rm *RoundManager) Stop() {
-	rm.cancel()
+	rm.cancelLoopContext()
 	rm.wg.Wait()
 }
 
 // Restart creates a fresh context and restarts the event loop.
+// Must be called only after Stop (the previous run() goroutine must have
+// exited) — otherwise two loops would process the same engine.
 func (rm *RoundManager) Restart() {
 	ctx, cancel := context.WithCancel(context.Background())
-	rm.ctx = ctx
-	rm.cancel = cancel
+	rm.setLoopContext(ctx, cancel)
 	// Fresh ready channel with the Once re-armed: the closing run() must be
 	// able to signal the new loop, and a stale close must never panic.
 	rm.mu.Lock()
@@ -635,17 +677,15 @@ func (rm *RoundManager) Restart() {
 
 // Shutdown gracefully stops the Round Manager.
 func (rm *RoundManager) Shutdown() {
-	if rm.cancel != nil {
-		rm.cancel()
-	}
+	rm.cancelLoopContext()
 	rm.wg.Wait()
 }
 
 // Pause stops the event loop from processing actions and advancing turns.
 // Clients can still connect, but no turns will resolve until Resume is called.
 func (rm *RoundManager) Pause() {
-	rm.pauseMu.Lock()
-	defer rm.pauseMu.Unlock()
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
 	if !rm.paused {
 		rm.paused = true
 		// Re-create pauseCh so the run loop blocks on it.
@@ -655,8 +695,8 @@ func (rm *RoundManager) Pause() {
 
 // Resume unblocks the event loop so it resumes processing actions and turns.
 func (rm *RoundManager) Resume() {
-	rm.pauseMu.Lock()
-	defer rm.pauseMu.Unlock()
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
 	if rm.paused {
 		rm.paused = false
 		close(rm.pauseCh)
@@ -706,7 +746,7 @@ func (rm *RoundManager) Ready() <-chan struct{} {
 // Used by the "stop" command to fully halt turn processing.
 func (rm *RoundManager) Reset() {
 	// Cancel current context — run() exits via ctx.Done().
-	rm.cancel()
+	rm.cancelLoopContext()
 	rm.wg.Wait()
 
 	// Recreate ready channel — the old one is already closed.
@@ -717,8 +757,7 @@ func (rm *RoundManager) Reset() {
 
 	// Create a fresh context and restart the run loop.
 	ctx, cancel := context.WithCancel(context.Background())
-	rm.ctx = ctx
-	rm.cancel = cancel
+	rm.setLoopContext(ctx, cancel)
 	rm.wg.Add(1)
 	go rm.run()
 }
