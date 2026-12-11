@@ -21,7 +21,6 @@ type Player struct {
 	Energy     int    `json:"energy"`
 	Score      int    `json:"score"`
 	Connected  bool   `json:"connected"`
-	Submitted  bool   `json:"submitted"`
 	Eliminated bool   `json:"eliminated"`
 }
 

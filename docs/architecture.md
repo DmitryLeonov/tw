@@ -60,7 +60,7 @@ Engine — единственный источник истины о состо�
 **Типы данных:**
 
 - **Config:** `MaxPlayers`, `MaxTurns`, `TurnDelay`, `Width`, `Height`, `MarkRate`, `MarkThreshold`
-- **Player:** `ID`, `Name`, `Token`, `X`, `Y`, `Energy`, `Score`, `Connected`, `Submitted`, `Eliminated`
+- **Player:** `ID`, `Name`, `Token`, `X`, `Y`, `Energy`, `Score`, `Connected`, `Eliminated`
 - **Cell:** `X`, `Y`, `Owner`, `Health`, `Type` (`base`, `normal`, `resource`)
 - **Observation:** `MatchID`, `PlayerID`, `Turn`, `GameOver`, `Width`, `Height`, `Energy`, `Score`, `Cells`, `Players`, `AvailableActions`, `ExpandTargets`, `AttackTargets`, `FortifyTargets`
 - **Action:** `Type` (`expand`, `attack`, `fortify`, `pass`), `Target` (`Point`)
@@ -295,7 +295,10 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 1. **Stopped** — сервер запущен, регистрация открыта, игра не началась.
 2. **Started** — `StartGame()` вызван, боты запущены, ходы идут.
 3. **Paused** — `Pause()` вызван, event loop заблокирован.
-4. **GameOver** — `MAX_TURNS` достигнут или все игроки eliminated.
+4. **GameOver** — `MAX_TURNS` достигнут; при этом устанавливается флаг
+   `stopped` (регистрация закрыта до `StopGame()`/`StartGame()`). Игрок,
+   не контролирующий ни одной клетки после разрешения хода, помечается
+   `eliminated` и исключается из разрешения действий и начисления дохода.
 5. **Reset** — `StopGame()` вызван, состояние сброшено, регистрация открыта.
 
 ### 5.2 StopGame

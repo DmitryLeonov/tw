@@ -465,6 +465,107 @@ func TestIsGameOver_AfterMaxTurns(t *testing.T) {
 	}
 }
 
+// --- Stopped flag on game over ---
+
+func TestGameOver_ClosesRegistration(t *testing.T) {
+	e := NewEngine(Config{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	e.Join("Alice")
+	// Resolve the only turn: turn becomes 1 >= MaxTurns → game over.
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
+	time.Sleep(200 * time.Millisecond)
+	e.ResolveExpiredTurn()
+	if !e.IsGameOver() {
+		t.Fatal("expected game over after max turns")
+	}
+	if _, err := e.Join("Late"); err == nil || err.Error() != "game stopped — restart to play again" {
+		t.Fatalf("expected join rejection after game over, got %v", err)
+	}
+	// StopGame/restart path clears the flag and reopens registration.
+	e.ResetStopped()
+	if _, err := e.Join("Late"); err != nil {
+		t.Fatalf("expected join after ResetStopped, got %v", err)
+	}
+}
+
+// --- Elimination ---
+
+func TestResolve_EliminatesPlayerWithoutCells(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice") // p01
+	bob, _ := e.Join("Bob")
+
+	// Arrange: Alice owns a cell next to Bob's base, and Bob's base is one
+	// attack away from capture. Bob owns only that base cell.
+	adj := Point{bob.X - 1, bob.Y}
+	e.cells[adj].Owner, e.cells[adj].Health = "p01", 3
+	e.cells[Point{bob.X, bob.Y}].Health = 2
+
+	bobEnergyBefore := e.Players()["p02"].Energy
+
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0,
+		Actions: []Action{{Type: "attack", Target: &Point{X: bob.X, Y: bob.Y}}}})
+	time.Sleep(600 * time.Millisecond)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected turn to resolve")
+	}
+
+	bobAfter := e.Players()["p02"]
+	if !bobAfter.Eliminated {
+		t.Fatal("expected Bob to be eliminated after losing his last cell")
+	}
+	if bobAfter.Energy != bobEnergyBefore {
+		t.Errorf("eliminated player must not receive income: got %d, want %d",
+			bobAfter.Energy, bobEnergyBefore)
+	}
+
+	// Eliminated players are skipped in action resolution: their next
+	// submission produces no result entry.
+	resBefore := len(e.Results())
+	e.Submit("p02", ActionMessage{Type: "ACTION", Turn: 1,
+		Actions: []Action{{Type: "attack", Target: &adj}}})
+	time.Sleep(600 * time.Millisecond)
+	e.ResolveExpiredTurn()
+	for _, r := range e.Results()[resBefore:] {
+		if r.PlayerID == "p02" {
+			t.Error("eliminated player must be skipped during action resolution")
+		}
+	}
+}
+
+func TestReset_ClearsElimination(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice")
+	e.Join("Bob")
+	e.players["p02"].Eliminated = true
+
+	e.Reset()
+	if e.Players()["p02"].Eliminated {
+		t.Error("Reset must clear the eliminated flag")
+	}
+}
+
+// --- Players snapshot ---
+
+func TestPlayers_ReturnsCopies(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice")
+
+	snapshot := e.Players()
+	snapshot["p01"].Score = 999
+	snapshot["p01"].Energy = 999
+
+	live := e.Players()["p01"]
+	if live.Score == 999 || live.Energy == 999 {
+		t.Error("Players() must return copies; mutations must not affect engine state")
+	}
+}
+
 // --- ResultsForTurn ---
 
 func TestResultsForTurn(t *testing.T) {

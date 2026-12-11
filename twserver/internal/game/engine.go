@@ -87,8 +87,6 @@ func (e *Engine) Join(name string) (*Player, error) {
 	if len(e.players) >= e.cfg.MaxPlayers {
 		return nil, errors.New("match is full")
 	}
-	// Registration is closed after the first turn starts (turn > 0).
-	// Pending actions from early joiners are still accepted.
 	if name == "" {
 		return nil, errors.New("player name is required")
 	}
@@ -279,6 +277,10 @@ func (e *Engine) resolveTurnLocked() {
 		r := e.applyActionLocked(p, a)
 		e.results = append(e.results, r)
 	}
+	// Players that ended the round owning no cells are eliminated: they
+	// skip action resolution and energy income from now on (the checks
+	// above and below already honor the flag).
+	e.updateEliminationLocked()
 	for _, p := range e.players {
 		if !p.Eliminated {
 			income := 1
@@ -292,13 +294,16 @@ func (e *Engine) resolveTurnLocked() {
 				p.Energy = 20
 			}
 		}
-		p.Submitted = false
 	}
 	e.turn++
 	e.pending = make(map[string]Action)
 	e.roundStarted = time.Now()
 	if e.turn >= e.cfg.MaxTurns {
 		e.gameOver = true
+		// Registration closes when the match ends; StopGame/Reset reopen
+		// it (ResetStopped). Join answers "game stopped — restart to play
+		// again" in the window between game over and stop.
+		e.stopped = true
 	}
 
 	// Signal turn completion. Use the mutex to prevent races with
@@ -307,6 +312,22 @@ func (e *Engine) resolveTurnLocked() {
 	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
 	e.turnChangedMu.Unlock()
+}
+
+// updateEliminationLocked marks registered players that own no cells as
+// eliminated. Callers must hold e.mu (write).
+func (e *Engine) updateEliminationLocked() {
+	owned := make(map[string]int, len(e.players))
+	for _, c := range e.cells {
+		if c.Owner != "" {
+			owned[c.Owner]++
+		}
+	}
+	for _, p := range e.players {
+		if owned[p.ID] == 0 {
+			p.Eliminated = true
+		}
+	}
 }
 
 func (e *Engine) applyActionLocked(p *Player, a Action) Result {
@@ -499,13 +520,16 @@ func (e *Engine) Turn() int {
 	return e.turn
 }
 
-// Players returns a copy of the players map.
+// Players returns a snapshot of the players map. The returned Player
+// values are copies — mutating them cannot affect engine state, so the
+// live internal pointers are never exposed (AGENTS §5).
 func (e *Engine) Players() map[string]*Player {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	out := make(map[string]*Player, len(e.players))
 	for k, v := range e.players {
-		out[k] = v
+		cp := *v
+		out[k] = &cp
 	}
 	return out
 }
@@ -617,9 +641,11 @@ func (e *Engine) Reset() {
 		}
 	}
 
-	// Reset players: keep them, but reset scores.
+	// Reset players: keep them, but reset scores and elimination
+	// (cells are restored to initial state above).
 	for _, p := range e.players {
 		p.Score = 0
+		p.Eliminated = false
 	}
 }
 
