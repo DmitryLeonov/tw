@@ -161,7 +161,7 @@ func TestExpansionBot_Decide(t *testing.T) {
 // --- BuildBotList ---
 
 func TestBuildBotList_Disabled(t *testing.T) {
-	agents, err := BuildBotList(false, 20)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: false, MaxPlayers: 20})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestBuildBotList_Disabled(t *testing.T) {
 }
 
 func TestBuildBotList_FillsMaxPlayers(t *testing.T) {
-	agents, err := BuildBotList(true, 20)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 20})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestBuildBotList_FillsMaxPlayers(t *testing.T) {
 }
 
 func TestBuildBotList_StrategyRotation(t *testing.T) {
-	agents, err := BuildBotList(true, 5)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 5})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestBuildBotList_StrategyRotation(t *testing.T) {
 }
 
 func TestBuildBotList_SeedUniqueness(t *testing.T) {
-	agents, err := BuildBotList(true, 3)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 3})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
@@ -339,5 +339,56 @@ func TestBotPlayer_DefaultDecisionTimeout(t *testing.T) {
 	bp := newBotPlayer(ignoringAgent{}, "p01", rm, engine, 0, &botLogger{}, 0, nil)
 	if bp.decisionTimeout != defaultBotDecisionTimeout {
 		t.Errorf("expected default %v, got %v", defaultBotDecisionTimeout, bp.decisionTimeout)
+	}
+}
+
+// TestBuildBotList_SeedFromConfig: bot_seed from config makes bot
+// decisions reproducible across runs — same seed, same observation,
+// same action (twserver AGENTS §6.2: воспроизводимость при одинаковом
+// seed).
+func TestBuildBotList_SeedFromConfig(t *testing.T) {
+	seed := int64(7)
+	cfg := &GameConfig{BotsEnabled: true, MaxPlayers: 5, BotSeed: &seed}
+	list1, err := BuildBotList(cfg)
+	if err != nil {
+		t.Fatalf("BuildBotList: %v", err)
+	}
+	list2, err := BuildBotList(cfg)
+	if err != nil {
+		t.Fatalf("BuildBotList: %v", err)
+	}
+	// Rotation: aggressive, defensive, expansion, random, simple.
+	// The random bot consumes its rng the most visibly.
+	b1, b2 := list1[3], list2[3]
+	if b1.Name() != "Bot-random-4" || b2.Name() != "Bot-random-4" {
+		t.Fatalf("expected Bot-random-4, got %s / %s", b1.Name(), b2.Name())
+	}
+	obs := &game.Observation{
+		Turn:          0,
+		Energy:        10,
+		ExpandTargets: []game.Point{{X: 1, Y: 0}, {X: 0, Y: 1}, {X: 2, Y: 2}, {X: 3, Y: 3}, {X: 4, Y: 4}},
+		AttackTargets: []game.Point{{X: 5, Y: 5}, {X: 6, Y: 6}},
+	}
+	ctx := context.Background()
+	a1, err := b1.Decide(ctx, obs)
+	if err != nil {
+		t.Fatalf("Decide 1: %v", err)
+	}
+	a2, err := b2.Decide(ctx, obs)
+	if err != nil {
+		t.Fatalf("Decide 2: %v", err)
+	}
+	if a1.Type != a2.Type {
+		t.Fatalf("same seed must reproduce action type: %s vs %s", a1.Type, a2.Type)
+	}
+	t1, t2 := "-", "-"
+	if a1.Target != nil {
+		t1 = fmt.Sprintf("%d,%d", a1.Target.X, a1.Target.Y)
+	}
+	if a2.Target != nil {
+		t2 = fmt.Sprintf("%d,%d", a2.Target.X, a2.Target.Y)
+	}
+	if t1 != t2 {
+		t.Fatalf("same seed must reproduce target: %s vs %s", t1, t2)
 	}
 }

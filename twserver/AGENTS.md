@@ -171,7 +171,9 @@ type PlayerAgent interface {
 
 1. Боты НЕ запускаются автоматически при старте сервера.
 2. Боты запускаются через `StartBotsOnDemand()` при вызове `StartGame()`.
-3. `BuildBotList(enabled, maxPlayers)` — создаёт агентов с ротацией стратегий и уникальными seed (base=42).
+3. `BuildBotList(cfg)` — создаёт агентов по числу слотов (`max_players`) с последовательной
+   ротацией стратегий и уникальными seed (`bot_seed` из config, по умолчанию 42, бот i
+   получает `bot_seed + i`).
 4. Имена ботов: `Bot-aggressive-1`, `Bot-defensive-2`, `Bot-expansion-3`, `Bot-random-4`, `Bot-simple-5`.
 5. Боты реализуют `PlayerAgent`, а не `IGameStrategy`.
 6. Стратегии `BotStrategy` (`simple`, `aggressive`, `defensive`, `expansion`, `random`)
@@ -248,10 +250,12 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 - таймауты;
 - максимальное количество участников;
 - включение и отключение ботов;
-- количество ботов;
-- индивидуальные стратегии;
-- случайные seed;
-- параметры визуализации.
+- случайные seed (`bot_seed`);
+- параметры визуализации (`viewer_update_interval`).
+
+Количество ботов не настраивается: боты добивают свободные слоты до
+`max_players` при `StartGame`. Стратегии ботов назначаются
+последовательной ротацией и выбором из конфига не управляются.
 
 Не зашивать изменяемые параметры в исходный код.
 

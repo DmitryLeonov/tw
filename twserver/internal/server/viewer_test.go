@@ -342,7 +342,7 @@ func TestViewerWithBots(t *testing.T) {
 	rm.SetResultsDir(t.TempDir())
 
 	// Pre-build bot agents.
-	agents, err := BuildBotList(true, 6)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 6})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}

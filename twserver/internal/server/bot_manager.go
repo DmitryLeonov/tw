@@ -144,13 +144,21 @@ func (bm *BotManager) BotIDs() map[string]bool {
 // BuildBotList creates a list of PlayerAgents for bots.
 // Strategies rotate through the 5 available types.
 // Each bot gets a unique seed = baseSeed + index.
-func BuildBotList(botsEnabled bool, maxPlayers int) ([]PlayerAgent, error) {
-	if !botsEnabled {
+// BuildBotList creates built-in bot agents from configuration: one per
+// player slot (bots fill the slots left empty by human players).
+// Strategies rotate sequentially (aggressive, defensive, expansion,
+// random, simple); each agent gets an independent generator seeded
+// with bot_seed+i (bot_seed defaults to 42).
+func BuildBotList(cfg *GameConfig) ([]PlayerAgent, error) {
+	if cfg == nil || !cfg.BotsEnabled {
 		return nil, nil
 	}
 
-	count := maxPlayers
+	count := cfg.MaxPlayers
 	seed := int64(42)
+	if cfg.BotSeed != nil {
+		seed = *cfg.BotSeed
+	}
 
 	strategies := []BotStrategy{
 		StrategyAggressive,

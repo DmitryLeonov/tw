@@ -112,17 +112,23 @@ func main() {
 
 		srv = server.NewWithConfig(engine, cfg)
 	} else {
-		// Use default config (no bots).
+		// No config file: built-in defaults (bots disabled). Production
+		// always runs through NewWithConfig so behavior cannot diverge
+		// between configured and unconfigured startups.
+		cfg := server.DefaultConfig()
+		cfg.MaxPlayers = players
+		cfg.MaxTurns = maxTurns
+		cfg.TurnDelay = turnTimeout.String()
 		engine = game.NewEngine(game.Config{
-			MaxPlayers:    players,
-			MaxTurns:      maxTurns,
+			MaxPlayers:    cfg.MaxPlayers,
+			MaxTurns:      cfg.MaxTurns,
 			TurnDelay:     turnTimeout,
-			Width:         40,
-			Height:        40,
-			MarkRate:      10,
-			MarkThreshold: 5,
+			Width:         cfg.Width,
+			Height:        cfg.Height,
+			MarkRate:      cfg.MarkRate,
+			MarkThreshold: cfg.MarkThreshold,
 		})
-		srv = server.New(engine)
+		srv = server.NewWithConfig(engine, cfg)
 	}
 
 	mux := http.NewServeMux()

@@ -32,33 +32,47 @@ type viewerEvent struct {
 // Viewer provides HTTP endpoints for the game visualization interface.
 // It broadcasts game state updates to connected SSE clients.
 type Viewer struct {
-	mu         sync.RWMutex
-	clients    map[*viewerClient]bool
-	engine     *game.Engine
-	botManager *BotManager
-	history    []BotLogEntry
-	lastTurn   int
+	mu             sync.RWMutex
+	clients        map[*viewerClient]bool
+	engine         *game.Engine
+	botManager     *BotManager
+	history        []BotLogEntry
+	lastTurn       int
+	updateInterval time.Duration
 }
 
 // NewViewer creates a new Viewer.
 func NewViewer(engine *game.Engine, botManager *BotManager) *Viewer {
 	return &Viewer{
-		clients:    make(map[*viewerClient]bool),
-		engine:     engine,
-		botManager: botManager,
+		clients:        make(map[*viewerClient]bool),
+		engine:         engine,
+		botManager:     botManager,
+		updateInterval: 5 * time.Second,
+	}
+}
+
+// SetUpdateInterval sets the periodic SSE state broadcast interval.
+// Must be called before StartMonitoring.
+func (v *Viewer) SetUpdateInterval(d time.Duration) {
+	if d > 0 {
+		v.updateInterval = d
 	}
 }
 
 // StartMonitoring begins watching for turn resolution events and broadcasting
 // state updates to all connected SSE clients. Also sends periodic state
-// broadcasts (every 5s) so the viewer stays current during idle periods
-// (e.g. while clients are connecting before game start).
+// broadcasts (every updateInterval, default 5s) so the viewer stays current
+// during idle periods (e.g. while clients are connecting before game start).
 func (v *Viewer) StartMonitoring(ctx context.Context) {
 	if v == nil || ctx == nil {
 		return
 	}
+	interval := v.updateInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
 	go func() {
-		stateTicker := time.NewTicker(5 * time.Second)
+		stateTicker := time.NewTicker(interval)
 		defer stateTicker.Stop()
 		for {
 			_, signalCh := v.engine.TurnSignal()

@@ -32,8 +32,31 @@ type GameConfig struct {
 	MarkRate      int    `json:"mark_rate"`
 	MarkThreshold int    `json:"mark_threshold"`
 	BotsEnabled   bool   `json:"bots_enabled"`
+	// BotSeed is the base seed for bot RNGs (bot i gets BotSeed+i).
+	// nil means the built-in default (42).
+	BotSeed *int64 `json:"bot_seed"`
+	// ViewerUpdateInterval is the viewer SSE state broadcast interval, e.g. "5s".
+	ViewerUpdateInterval string `json:"viewer_update_interval"`
 	// BotDecisionTimeout bounds one built-in bot strategy call, e.g. "5s".
 	BotDecisionTimeout string `json:"bot_decision_timeout"`
+}
+
+// DefaultConfig returns the built-in defaults. LoadConfig starts from
+// these values; main.go uses it for the no-config startup path so that
+// production always runs through NewWithConfig.
+func DefaultConfig() *GameConfig {
+	return &GameConfig{
+		Port:                 8080,
+		MaxPlayers:           20,
+		MaxTurns:             200,
+		Width:                40,
+		Height:               40,
+		TurnDelay:            "15s",
+		MarkRate:             10,
+		MarkThreshold:        5,
+		ViewerUpdateInterval: "5s",
+		BotDecisionTimeout:   "5s",
+	}
 }
 
 // LoadConfig reads and parses a JSON config file.
@@ -83,6 +106,14 @@ func LoadConfig(path string) (*GameConfig, error) {
 	}
 	if _, err := time.ParseDuration(cfg.BotDecisionTimeout); err != nil {
 		return nil, fmt.Errorf("invalid bot_decision_timeout %q: %w", cfg.BotDecisionTimeout, err)
+	}
+	if cfg.ViewerUpdateInterval == "" {
+		cfg.ViewerUpdateInterval = "5s"
+	}
+	if d, err := time.ParseDuration(cfg.ViewerUpdateInterval); err != nil {
+		return nil, fmt.Errorf("invalid viewer_update_interval %q: %w", cfg.ViewerUpdateInterval, err)
+	} else if d <= 0 {
+		return nil, fmt.Errorf("invalid viewer_update_interval %q: must be > 0", cfg.ViewerUpdateInterval)
 	}
 	return &cfg, nil
 }

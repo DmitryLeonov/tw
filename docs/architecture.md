@@ -352,9 +352,13 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
   "logs_dir": "logs",
   "mark_rate": 10,
   "mark_threshold": 5,
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_seed": 42,
+  "viewer_update_interval": "5s"
 }
 ```
+
+Боты добивают свободные слоты до `max_players` при `StartGame` (число ботов не настраивается отдельно), стратегии назначаются последовательной ротацией. `bot_seed` — базовый seed генераторов ботов (бот i получает `bot_seed + i`; по умолчанию 42). `viewer_update_interval` — период периодических SSE-рассылок состояния (по умолчанию 5s).
 
 **Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_TIMEOUT_SECONDS` (таймаут хода в секундах; переопределяет `turn_delay` из config.json).
 

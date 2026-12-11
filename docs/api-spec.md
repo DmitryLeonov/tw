@@ -708,7 +708,9 @@ GET /api/v1/viewer/history
   "logs_dir": "logs",
   "mark_rate": 10,
   "mark_threshold": 5,
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_seed": 42,
+  "viewer_update_interval": "5s"
 }
 ```
 
@@ -724,6 +726,14 @@ GET /api/v1/viewer/history
 | `turn_delay` | 15s |
 | `mark_rate` | 10 |
 | `mark_threshold` | 5 |
+| `bot_seed` | 42 (если поле отсутствует; бот i получает seed `bot_seed + i`) |
+| `viewer_update_interval` | 5s (периодических SSE-рассылок состояния; невалидное значение или ≤ 0 — ошибка запуска) |
+
+Ботами добиваются свободные слоты до `max_players` при `StartGame`
+(`bots_enabled: true`); отдельный параметр количества ботов отсутствует —
+оно всегда равно числу незанятых слотов. Стратегии назначаются
+последовательной ротацией (aggressive, defensive, expansion, random,
+simple), выбором из конфига не управляются.
 
 Итоговая оценка (mark) считается движком (`game.Config.Mark`):
 `mark = (territory + mark_rate/2) / mark_rate` (округление по rate;

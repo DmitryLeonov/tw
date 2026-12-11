@@ -173,3 +173,58 @@ func TestLoadConfig_BotDecisionTimeoutInvalid(t *testing.T) {
 		t.Fatal("expected error for invalid bot_decision_timeout")
 	}
 }
+
+func TestLoadConfig_BotSeedDefaultAndOverride(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+
+	if err := os.WriteFile(path, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.BotSeed != nil {
+		t.Errorf("expected bot_seed nil by default (built-in 42), got %d", *cfg.BotSeed)
+	}
+
+	if err := os.WriteFile(path, []byte(`{"bot_seed": 7}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.BotSeed == nil || *cfg.BotSeed != 7 {
+		t.Errorf("expected bot_seed 7, got %v", cfg.BotSeed)
+	}
+}
+
+func TestLoadConfig_ViewerUpdateIntervalDefault(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.ViewerUpdateInterval != "5s" {
+		t.Errorf("expected viewer_update_interval 5s, got %q", cfg.ViewerUpdateInterval)
+	}
+}
+
+func TestLoadConfig_ViewerUpdateIntervalInvalid(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	for _, v := range []string{`{"viewer_update_interval": "banana"}`, `{"viewer_update_interval": "0s"}`} {
+		if err := os.WriteFile(path, []byte(v), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(path); err == nil {
+			t.Fatalf("expected error for %s", v)
+		}
+	}
+}

@@ -35,6 +35,12 @@ type Server struct {
 // silently drop the limit.
 const maxRequestBodyBytes = 4096
 
+// New creates a minimal Server without configuration: no bots, no
+// results/log directories from config, no game over handler, no viewer
+// monitoring. It exists for tests; every production startup path goes
+// through NewWithConfig (main.go uses DefaultConfig when no config file
+// is given), so the production behavior never diverges from the
+// configured one.
 func New(e *game.Engine) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	gameStarted := make(chan struct{})
@@ -67,9 +73,13 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 	rm.SetResultsDir(resultsDir)
 
 	// Pre-build bot agents from config (but don't start them yet).
+	// LoadConfig already validated the config; a hand-built invalid one
+	// is logged and results in no bots rather than a silent surprise.
 	var agents []PlayerAgent
-	if cfg.BotsEnabled {
-		agents, _ = BuildBotList(cfg.BotsEnabled, cfg.MaxPlayers)
+	if list, err := BuildBotList(cfg); err != nil {
+		log.Printf("Bot setup failed, starting without bots: %v", err)
+	} else {
+		agents = list
 	}
 
 	bm := NewBotManager(e, rm, agents)
@@ -77,6 +87,9 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 		bm.SetDecisionTimeout(d)
 	}
 	v := NewViewer(e, bm)
+	if d, err := time.ParseDuration(cfg.ViewerUpdateInterval); err == nil && d > 0 {
+		v.SetUpdateInterval(d)
+	}
 
 	s := &Server{
 		engine:         e,
