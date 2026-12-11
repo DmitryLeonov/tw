@@ -76,6 +76,9 @@ Engine — единственный источник истины о состо�
 4. `pending` map — действия, ожидающие разрешения.
 5. `gameOver` и `stopped` флаги управляют жизненным циклом.
 6. `turnChanged` channel пересоздаётся после каждого разрешения хода.
+7. `Config.Mark(territory)` — единственное правило итоговой оценки:
+   округление `territory` по `MarkRate`, кламп `[0, MarkThreshold]`;
+   слой вывода (RoundManager.printResults) не пересчитывает оценку.
 
 ### 3.2 RoundManager
 

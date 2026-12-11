@@ -725,6 +725,12 @@ GET /api/v1/viewer/history
 | `mark_rate` | 10 |
 | `mark_threshold` | 5 |
 
+Итоговая оценка (mark) считается движком (`game.Config.Mark`):
+`mark = (territory + mark_rate/2) / mark_rate` (округление по rate;
+при `mark_rate <= 0` — равна territory), ограниченная сверху
+`mark_threshold` и снизу нулём. Оценка не отдаётся через JSON API —
+она используется только при печати результатов матча.
+
 **Env-переменные (переопределяют config.json):**
 
 | Переменная | По умолчанию | Описание |

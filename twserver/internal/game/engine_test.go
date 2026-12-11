@@ -422,6 +422,24 @@ func TestResults_EmptyBeforeResolution(t *testing.T) {
 
 // --- Config ---
 
+func TestConfig_Mark(t *testing.T) {
+	cfg := Config{MarkRate: 10, MarkThreshold: 5}
+	cases := []struct{ territory, want int }{
+		{0, 0}, {4, 0}, {5, 1}, {14, 1}, {15, 2}, {49, 5}, {60, 5}, // clamp to threshold
+		{-3, 0}, // clamp to zero
+	}
+	for _, c := range cases {
+		if got := cfg.Mark(c.territory); got != c.want {
+			t.Errorf("Mark(%d) = %d, want %d", c.territory, got, c.want)
+		}
+	}
+	// MarkRate <= 0 means territory maps 1:1, still clamped.
+	zero := Config{MarkRate: 0, MarkThreshold: 5}
+	if got := zero.Mark(7); got != 5 {
+		t.Errorf("MarkRate=0: Mark(7) = %d, want 5", got)
+	}
+}
+
 func TestConfig_ReturnsDefaults(t *testing.T) {
 	e := newTestEngine(t)
 	cfg := e.Config()

@@ -12,6 +12,24 @@ type Config struct {
 	MarkThreshold int
 }
 
+// Mark converts a territory count into the final grade ("mark"):
+// territory rounded by MarkRate (MarkRate <= 0 means 1:1), clamped to
+// [0, MarkThreshold]. This is the single scoring rule; presentation
+// layers must not recompute it (AGENTS §3.3).
+func (c Config) Mark(territory int) int {
+	mark := territory
+	if c.MarkRate > 0 {
+		mark = (territory + c.MarkRate/2) / c.MarkRate
+	}
+	if mark > c.MarkThreshold {
+		mark = c.MarkThreshold
+	}
+	if mark < 0 {
+		mark = 0
+	}
+	return mark
+}
+
 type Player struct {
 	ID         string `json:"player_id"`
 	Name       string `json:"name"`

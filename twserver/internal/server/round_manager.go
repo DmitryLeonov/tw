@@ -580,22 +580,13 @@ func (rm *RoundManager) printResults() {
 	names := make([]game.PublicPlayer, len(lb))
 	copy(names, lb)
 	sort.Slice(names, func(i, j int) bool { return names[i].Name < names[j].Name })
+	cfg := rm.engine.Config()
 	for _, p := range names {
 		alive := "yes"
 		if p.Eliminated {
 			alive = "no"
 		}
-		mark := p.Territory
-		if rm.engine.Config().MarkRate > 0 {
-			mark = (p.Territory + rm.engine.Config().MarkRate/2) / rm.engine.Config().MarkRate
-		}
-		if mark > rm.engine.Config().MarkThreshold {
-			mark = rm.engine.Config().MarkThreshold
-		}
-		if mark < 0 {
-			mark = 0
-		}
-		sb.WriteString(fmt.Sprintf("%-20s %-8d %-8d %-8d %-10s\n", p.Name, p.Territory, p.Score, mark, alive))
+		sb.WriteString(fmt.Sprintf("%-20s %-8d %-8d %-8d %-10s\n", p.Name, p.Territory, p.Score, cfg.Mark(p.Territory), alive))
 	}
 	sb.WriteString("\n")
 	text := sb.String()
