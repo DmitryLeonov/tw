@@ -71,10 +71,10 @@ public class SimpleStrategy : IGameStrategy
             return new TerritoryWars.Models.Action { Type = "pass" };
         }
 
-        // Priority 1: Attack adjacent enemy cells
+        // Priority 1: Attack adjacent enemy cells (costs 2 energy).
         var enemyCell = adjacentCells.FirstOrDefault(c =>
             c.Owner != string.Empty && c.Owner != observation.PlayerId);
-        if (enemyCell != null)
+        if (enemyCell != null && observation.Energy >= 2)
         {
             Logger.WriteLine($"[STRATEGY] Attacking enemy at ({enemyCell.X}, {enemyCell.Y})");
             return new TerritoryWars.Models.Action
@@ -97,8 +97,10 @@ public class SimpleStrategy : IGameStrategy
             };
         }
 
-        // Priority 3: Fortify our weakest cell if health <= 3
-        if (weakestCell != null && weakestCell.Health <= 3)
+        // Priority 3: Fortify our weakest cell (costs 2 energy). Unconditional:
+        // the server simpleBot fortifies the weakest cell in the normal branch
+        // without a health threshold (AGENTS §18.3 parity).
+        if (weakestCell != null && observation.Energy >= 2)
         {
             Logger.WriteLine($"[STRATEGY] Fortifying our cell at ({weakestCell.X}, {weakestCell.Y})");
             return new TerritoryWars.Models.Action

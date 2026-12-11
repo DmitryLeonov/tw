@@ -100,12 +100,13 @@ class TestSimpleStrategy:
         action = self.strategy.decide(obs)
         assert action.type == "pass"
 
-    def test_returns_pass_when_no_valid_action(self):
-        """Strategy returns pass when surrounded by own cells with high health."""
+    def test_fortifies_weakest_when_no_attack_or_expand(self):
+        """Surrounded by own healthy cells: the normal branch fortifies the
+        weakest owned cell (server simpleBot parity, AGENTS §18.3) — not pass."""
         obs = make_observation(
             owned_cells=[
                 {"x": 5, "y": 5, "health": 5, "type": "base"},
-                {"x": 4, "y": 5, "health": 5, "type": "normal"},
+                {"x": 4, "y": 5, "health": 4, "type": "normal"},
                 {"x": 6, "y": 5, "health": 5, "type": "normal"},
                 {"x": 5, "y": 4, "health": 5, "type": "normal"},
                 {"x": 5, "y": 6, "health": 5, "type": "normal"},
@@ -114,7 +115,10 @@ class TestSimpleStrategy:
             enemy_cells=[],
         )
         action = self.strategy.decide(obs)
-        assert action.type == "pass"
+        assert action.type == "fortify"
+        assert action.target is not None
+        assert action.target.x == 4
+        assert action.target.y == 5
 
     def test_coordinates_within_map_bounds(self):
         """All returned targets are within map bounds."""
