@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,7 +31,7 @@ func (s *Server) Console() {
 		switch strings.ToLower(line) {
 		case "start":
 			if err := s.canStartGame(); err != nil {
-				fmt.Println(err)
+				log.Printf("Start command rejected: %v", err)
 			} else if s.StartGame() {
 				fmt.Println("Game started.")
 			} else {
@@ -99,12 +100,12 @@ func (s *Server) printResults() {
 	}
 	path := filepath.Join(dir, filename)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		fmt.Printf("Warning: failed to create results dir %s: %v\n", dir, err)
+		log.Printf("Warning: failed to create results dir %s: %v", dir, err)
 		return
 	}
 	if err := os.WriteFile(path, []byte(text), 0644); err != nil {
-		fmt.Printf("Warning: failed to save results to %s: %v\n", path, err)
+		log.Printf("Warning: failed to save results to %s: %v", path, err)
 		return
 	}
-	fmt.Printf("Results saved to %s\n", path)
+	log.Printf("Results saved to %s", path)
 }

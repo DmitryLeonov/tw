@@ -598,14 +598,14 @@ func (rm *RoundManager) printResults() {
 	filename := fmt.Sprintf("results.%s.txt", ts)
 	path := filepath.Join(resultsDir, filename)
 	if err := os.MkdirAll(resultsDir, 0755); err != nil {
-		fmt.Printf("Warning: failed to create results dir %s: %v\n", resultsDir, err)
+		log.Printf("Warning: failed to create results dir %s: %v", resultsDir, err)
 		return
 	}
 	if err := os.WriteFile(path, []byte(text), 0644); err != nil {
-		fmt.Printf("Warning: failed to save results to %s: %v\n", path, err)
+		log.Printf("Warning: failed to save results to %s: %v", path, err)
 		return
 	}
-	fmt.Printf("Results saved to %s\n", path)
+	log.Printf("Results saved to %s", path)
 }
 
 func (rm *RoundManager) cleanupAll() {
