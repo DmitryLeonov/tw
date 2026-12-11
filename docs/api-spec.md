@@ -152,9 +152,9 @@ Authorization: Bearer <token>
 | `cells` | Cell[] | Все клетки на карте |
 | `players` | PublicPlayer[] | Все игроки |
 | `available_actions` | string[] | Доступные типы действий |
-| `expand_targets` | Point[] | Координаты соседних нейтральных клеток (опционально) |
-| `attack_targets` | Point[] | Координаты соседних вражеских клеток (опционально) |
-| `fortify_targets` | Point[] | Координаты соседних своих клеток с health <= 3 (опционально) |
+| `expand_targets` | Point[] | Координаты соседних нейтральных клеток (опционально, отсутствует при пустом списке) |
+| `attack_targets` | Point[] | Координаты соседних вражеских клеток (опционально, отсутствует при пустом списке) |
+| `fortify_targets` | Point[] | Координаты всех своих клеток — без фильтра по health и соседству (опционально, отсутствует при пустом списке) |
 
 **Поля Cell:**
 
@@ -207,18 +207,21 @@ GET /api/v1/leaderboard
     "turn": 5,
     "max_turns": 200,
     "game_over": false,
-    "stopped": false
+    "players": 3,
+    "max_players": 20,
+    "pending_actions": 1
   },
   "leaderboard": [
     {
-      "turn": 5,
       "player_id": "p01",
-      "action": {
-        "type": "expand",
-        "target": {"x": 1, "y": 0}
-      },
-      "accepted": true,
-      "reason": ""
+      "name": "PlayerName",
+      "x": 0,
+      "y": 0,
+      "score": 0,
+      "energy": 5,
+      "territory": 1,
+      "connected": true,
+      "eliminated": false
     }
   ],
   "results": [
@@ -235,6 +238,12 @@ GET /api/v1/leaderboard
   ]
 }
 ```
+
+- `status` — краткое состояние матча (ключ `stopped` отсутствует).
+- `leaderboard` — список игроков (`PublicPlayer`), отсортированный по
+  `territory` (убывание), при равенстве — по `score` (убывание).
+- `results` — результаты всех действий за все ходы (`reason`
+  отсутствует, если пуст).
 
 **Аутентификация:** не требуется.
 
@@ -255,7 +264,8 @@ GET /api/v1/results
 ```
 
 - `turn` — текущий номер хода.
-- `leaderboard` — список игроков, отсортированный по score (убывание).
+- `leaderboard` — список игроков, отсортированный по `territory`
+  (убывание), при равенстве — по `score` (убывание).
 - `results` — результаты всех действий за все ходы.
 
 **Ответ (405 Method Not Allowed):**
@@ -586,7 +596,7 @@ event: state
 data: {"match_id":"...","turn":5,...}
 
 event: history
-data: [{"player":"Bot-aggressive-1","action":"expand","turn":1,...}]
+data: [{"turn":1,"player_id":"p01","player_name":"Bot-aggressive-1","action_type":"expand","accepted":true}]
 
 ```
 
@@ -620,15 +630,19 @@ GET /api/v1/viewer/history
 ```json
 [
   {
-    "player": "Bot-aggressive-1",
-    "action": "expand",
     "turn": 1,
-    "x": 1,
-    "y": 0,
+    "player_id": "p01",
+    "player_name": "Bot-aggressive-1",
+    "action_type": "expand",
+    "accepted": true,
     "reason": ""
   }
 ]
 ```
+
+- Записывает действия встроенных ботов (`BotLogEntry`); `reason`
+  отсутствует, если пуст. Координат цели в записи нет — только тип
+  действия и результат принятия.
 
 **Аутентификация:** не требуется.
 
@@ -638,7 +652,7 @@ GET /api/v1/viewer/history
 |-----|-----------|----------|
 | `expand` | 1 energy | Расширение на соседнюю нейтральную клетку |
 | `attack` | 2 energy | Атака на соседнюю вражескую клетку |
-| `fortify` | 2 energy | Укрепление своей клетки (health <= 3) |
+| `fortify` | 2 energy | Укрепление своей клетки (+2 health, максимум 7; базовая health 3, база 5) |
 | `pass` | 0 | Пропуск хода |
 
 **Action:**
@@ -663,8 +677,7 @@ GET /api/v1/viewer/history
     "type": "expand",
     "target": {"x": 1, "y": 0}
   },
-  "accepted": true,
-  "reason": ""
+  "accepted": true
 }
 ```
 
@@ -676,7 +689,7 @@ GET /api/v1/viewer/history
 | `player_id` | string | ID игрока |
 | `action` | Action | Действие игрока |
 | `accepted` | bool | Принято ли действие |
-| `reason` | string | Причина отклонения (если accepted=false) |
+| `reason` | string | Причина отклонения (отсутствует, если пусто) |
 
 ## 15. Конфигурация сервера
 
@@ -718,7 +731,7 @@ GET /api/v1/viewer/history
 | `PORT` | 8080 | HTTP порт |
 | `MAX_PLAYERS` | 20 | Максимум игроков |
 | `MAX_TURNS` | 200 | Максимум ходов |
-| `TURN_TIMEOUT_SECONDS` | 15 | Таймаут хода (не используется) |
+| `TURN_TIMEOUT_SECONDS` | 15 | Таймаут хода в секундах; если задан — переопределяет `turn_delay` из config.json |
 
 **CLI-флаг:** `-config` — путь к JSON config file.
 

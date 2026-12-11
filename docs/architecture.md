@@ -342,7 +342,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 }
 ```
 
-**Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_TIMEOUT_SECONDS` (не используется).
+**Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_TIMEOUT_SECONDS` (таймаут хода в секундах; переопределяет `turn_delay` из config.json).
 
 ### 6.2 Клиенты
 
