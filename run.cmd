@@ -10,20 +10,29 @@ REM   run.cmd --no-csharp  ^| skip C# clients
 REM   run.cmd --no-bots    ^| server without bots (clients play)
 REM   run.cmd --force-start| start game after clients register
 REM
-REM If Windows Terminal (wt) is installed, the server and every client run in
-REM their own tab of one Windows Terminal window; the server tab stays active,
-REM client tabs are created in the background (single wt call ending with
-REM "focus-tab -t 0"). Otherwise each process gets its own console window.
+REM If Windows Terminal (wt) is installed, run.cmd reopens itself in a tab of
+REM a freshly created, uniquely named wt window: that console tab (with the
+REM menu) is created first, stays active, and the server and every client
+REM open in background tabs of the same window - each wt call ends with
+REM "focus-tab -t 0", returning focus to the console tab (tab 0).
+REM Without wt each process gets its own console window and run.cmd keeps
+REM running where it was started.
+REM Internal flag --in-wt (with --wt-window <name>) marks the reopened tab and
+REM prevents relaunch loops.
 REM The interactive menu at the end matches run.sh exactly
 REM (1 start, 2 stop, 3 pause, 4 resume, 5 state, 6 leaderboard, q quit).
 
 setlocal enabledelayedexpansion
 
+REM SCRIPT_DIR carries NO trailing backslash: "dir\" would pass a literal quote
+REM to wt (the \" escape in Windows argv parsing) and corrupt the command line.
+REM The :~-2,1 test skips stripping only for the bare drive root (e.g. "C:\").
 set "SCRIPT_DIR=%~dp0"
-set "SERVER_DIR=%SCRIPT_DIR%twserver"
+if "!SCRIPT_DIR:~-1!"=="\" if not "!SCRIPT_DIR:~-2,1!"==":" set "SCRIPT_DIR=!SCRIPT_DIR:~0,-1!"
+set "SERVER_DIR=%SCRIPT_DIR%\twserver"
 set "SERVER_BIN=%SERVER_DIR%\bin\server.exe"
-set "CLIENTS_DIR=%SCRIPT_DIR%twclients"
-set "LOGS_DIR=%SCRIPT_DIR%logs"
+set "CLIENTS_DIR=%SCRIPT_DIR%\twclients"
+set "LOGS_DIR=%SCRIPT_DIR%\logs"
 if not exist "%LOGS_DIR%" mkdir "%LOGS_DIR%"
 
 set NUM_GO=5
@@ -48,6 +57,22 @@ if "%*" neq "" (
     )
 )
 
+REM Internal: --in-wt marks the instance reopened inside the wt console tab;
+REM --wt-window <name> carries the name of the wt window created for it.
+set "TW_WIN="
+set "_PREV="
+for %%a in (%*) do (
+    if "%%a"=="--in-wt" set RUN_IN_WT=true
+    if "!_PREV!"=="--wt-window" set "TW_WIN=%%a"
+    set "_PREV=%%a"
+)
+if not defined TW_WIN set "TW_WIN=tw"
+
+REM Windows Terminal detection: when wt exists the script reopens itself in
+REM its tab (see relaunch below); otherwise each process gets its own window.
+set "USE_WT=false"
+where wt >nul 2>&1 && set "USE_WT=true"
+
 REM Refuse to run if a server from a previous session is still listening:
 REM the Go server ignores SIGINT/SIGTERM, so closing its window's Ctrl+C won't stop it.
 curl -s -m 2 http://localhost:8080/health >nul 2>&1 && (
@@ -55,6 +80,21 @@ curl -s -m 2 http://localhost:8080/health >nul 2>&1 && (
     echo Stop it first:  taskkill /f /im server.exe
     exit /b 1
 )
+
+REM Self-relaunch into Windows Terminal: reopen this script (full flow:
+REM build, server, clients, menu console) in a tab of a freshly created,
+REM uniquely named wt window and let this outer instance exit. The unique
+REM window name guarantees this console tab is tab 0, so every later
+REM "focus-tab -t 0" can return focus from background tabs to this one.
+if not defined RUN_IN_WT (
+    if "!USE_WT!"=="true" (
+        set "TW_WIN=tw!RANDOM!!RANDOM!"
+        echo Reopening in a Windows Terminal window...
+        wt -w !TW_WIN! new-tab --title "TW Console" -d "%SCRIPT_DIR%" cmd /k call run.cmd --in-wt --wt-window !TW_WIN!
+        exit /b 0
+    )
+)
+if defined RUN_IN_WT echo === Running in Windows Terminal tab of window !TW_WIN! ===
 
 REM Build server
 echo === Building server ===
@@ -78,12 +118,6 @@ if "%RUN_CSHARP%"=="true" (
     if errorlevel 1 echo WARNING: C# build failed, C# clients will be skipped
 )
 
-REM Windows Terminal gives one window with a tab per process; fall back to
-REM separate console windows when wt is not installed.
-set "USE_WT=false"
-where wt >nul 2>&1 && set "USE_WT=true"
-if "!USE_WT!"=="true" echo === Using Windows Terminal tabs ===
-
 REM Start server
 echo === Starting server ===
 if "%RUN_BOTS%"=="true" (
@@ -95,7 +129,9 @@ if "%RUN_BOTS%"=="true" (
     echo Server started [no bots -- clients play]
 )
 if "!USE_WT!"=="true" (
-    wt -w tw new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!"
+    REM Server tab in the background: focus-tab -t 0 returns focus to this
+    REM console tab (tab 0 of the window created by the self-relaunch).
+    wt -w !TW_WIN! new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!" ; focus-tab -t 0
 ) else (
     start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
 )
@@ -110,8 +146,8 @@ echo WARNING: server did not answer /health within 20s - it may have failed to s
 
 :start_clients
 REM In wt mode all client tabs are created in ONE wt call ending with
-REM "focus-tab -t 0": tabs appear in the background and the server tab
-REM (index 0, created first) stays active.
+REM "focus-tab -t 0": tabs appear in the background and focus stays on this
+REM console tab (tab 0 of the self-relaunched window).
 if "!USE_WT!"=="true" goto :start_clients_wt
 
 REM Start Go clients
@@ -167,8 +203,8 @@ if "%RUN_CSHARP%"=="true" (
     echo   %NUM_CSHARP% C# client tabs queued
 )
 REM Every entry in WT_TABS ends with " ;", so focus-tab directly follows the
-REM last new-tab. focus-tab -t is 0-based: -t 0 re-activates the server tab.
-wt -w tw !WT_TABS! focus-tab -t 0
+REM last new-tab. focus-tab -t is 0-based: -t 0 re-activates this console tab.
+wt -w !TW_WIN! !WT_TABS! focus-tab -t 0
 
 :clients_done
 
@@ -265,4 +301,6 @@ REM by design and in wt mode we do not own their PIDs, so match command lines.
 REM Patterns contain regex escapes so this PowerShell line cannot match itself.
 powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'bin\\server\.exe|client\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 echo All processes stopped.
-exit /b 0
+REM In wt mode close this console tab too (plain 'exit', not 'exit /b'), so
+REM the whole window goes away; its other tabs already died with processes.
+if defined RUN_IN_WT (exit) else (exit /b 0)
