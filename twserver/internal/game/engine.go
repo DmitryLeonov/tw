@@ -224,6 +224,11 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 
 // ResolveExpiredTurn resolves the current turn if the timeout has elapsed.
 // Returns true if a resolution actually happened (prevents double-resolution).
+// A turn with NO submitted actions resolves as well: players that did not act
+// simply pass. A turn must never wait forever for the first action — an idle
+// game would otherwise deadlock the event loop (twserver AGENTS §5).
+// Double resolution is prevented by the roundStarted timestamp, which
+// resolveTurnLocked refreshes on every resolution.
 func (e *Engine) ResolveExpiredTurn() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -233,13 +238,18 @@ func (e *Engine) ResolveExpiredTurn() bool {
 	if time.Since(e.roundStarted) < e.cfg.TurnDelay {
 		return false
 	}
-	// Only resolve if there are pending actions (i.e. the turn hasn't been
-	// resolved already).
-	if len(e.pending) == 0 {
-		return false
-	}
 	e.resolveTurnLocked()
 	return true
+}
+
+// BeginRound restarts the round clock for the current (not yet resolved)
+// turn. The event loop calls it when it enters the main loop at game start
+// so that the first turn gets a full TurnDelay window instead of resolving
+// immediately against the stale timestamp left by engine creation or Join.
+func (e *Engine) BeginRound() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.roundStarted = time.Now()
 }
 
 func (e *Engine) resolveTurnLocked() {

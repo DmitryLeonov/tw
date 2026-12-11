@@ -234,6 +234,53 @@ func TestResolveExpiredTurn_AlreadyResolved(t *testing.T) {
 	}
 }
 
+func TestResolveExpiredTurn_IdleTurnResolves(t *testing.T) {
+	e := NewEngine(Config{
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	e.Join("Alice")
+	e.Join("Bob")
+	// Nobody submits any action — the expired turn must still resolve
+	// (idle players pass) instead of deadlocking the event loop.
+	time.Sleep(200 * time.Millisecond)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected idle turn to resolve after timeout")
+	}
+	turn, _ := e.TurnSignal()
+	if turn != 1 {
+		t.Fatalf("expected turn to advance to 1, got %d", turn)
+	}
+	// Immediately after resolution the round clock was refreshed, so a
+	// second call must not resolve the fresh turn.
+	if e.ResolveExpiredTurn() {
+		t.Fatal("expected no double resolution of the new turn")
+	}
+}
+
+func TestBeginRound_RestartsRoundClock(t *testing.T) {
+	e := NewEngine(Config{
+		MaxPlayers: 1,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	e.Join("Alice")
+	time.Sleep(150 * time.Millisecond) // round clock already expired
+	e.BeginRound()
+	if e.ResolveExpiredTurn() {
+		t.Fatal("expected no resolution right after BeginRound")
+	}
+	time.Sleep(150 * time.Millisecond)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected resolution after the new window elapsed")
+	}
+}
+
 // --- TurnSignal ---
 
 func TestTurnSignal_ClosedOnResolution(t *testing.T) {

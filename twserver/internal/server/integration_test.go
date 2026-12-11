@@ -413,3 +413,97 @@ func TestIntegration_ResultsNoPlayers(t *testing.T) {
 		t.Errorf("expected turn 0 with no players, got %d", body.Turn)
 	}
 }
+
+// --- Integration: start guard with zero players ---
+
+func TestIntegration_StartGuardNoPlayers(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	srv := New(engine) // not started, no config — bots will not be spawned
+	mux := http.NewServeMux()
+	mux.HandleFunc("/join", srv.Join)
+	mux.HandleFunc("/start", srv.Start)
+	ts := httptest.NewServer(mux)
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	// Nobody has registered — starting must be rejected with 409.
+	resp, err := http.Post(ts.URL+"/start", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusConflict {
+		resp.Body.Close()
+		t.Fatalf("expected 409 with no players, got %d", resp.StatusCode)
+	}
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	resp.Body.Close()
+	if !strings.Contains(body["error"], "no players registered") {
+		t.Errorf("expected 'no players registered' error, got %q", body["error"])
+	}
+
+	// A player registers — start must now succeed.
+	jresp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Alice"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jresp.Body.Close()
+
+	sresp, err := http.Post(ts.URL+"/start", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after a player joined, got %d", sresp.StatusCode)
+	}
+}
+
+// --- Integration: idle turns keep advancing without client actions ---
+
+func TestIntegration_IdleTurnsAdvance(t *testing.T) {
+	_, ts, cleanup := newTestServer(t) // game already started, TurnDelay 500ms
+	defer cleanup()
+
+	// Join one player but never connect or act — turns must still advance.
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Idle"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rresp, err := http.Get(ts.URL + "/leaderboard")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Status struct {
+				Turn int `json:"turn"`
+			} `json:"status"`
+		}
+		if err := json.NewDecoder(rresp.Body).Decode(&body); err != nil {
+			rresp.Body.Close()
+			t.Fatalf("decode: %v", err)
+		}
+		rresp.Body.Close()
+		if body.Status.Turn > 0 {
+			return // turns advance on their own — no deadlock
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("turn did not advance within 5s while game was idle")
+}

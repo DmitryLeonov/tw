@@ -276,6 +276,16 @@ POST /api/v1/start
 - `StartGame()` закрывает `gameStarted` channel, разрешая ходы.
 - Запускает ботов для заполнения оставшихся слотов (`max_players - human_players`).
 - Боты регистрируются через `engine.Join()` и подключаются к RoundManager.
+- Старт запрещён, если в игре нет ни одного участника и боты не включены в конфигурации
+  (иначе матч только зря израсходовал бы `max_turns`).
+
+**Ответ (409 Conflict)** — нет зарегистрированных участников:
+
+```json
+{
+  "error": "cannot start: no players registered"
+}
+```
 
 **Ответ (405 Method Not Allowed):**
 

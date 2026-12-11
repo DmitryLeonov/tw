@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -224,6 +225,22 @@ func (s *Server) GetBotManager() *BotManager {
 	return s.botManager
 }
 
+// canStartGame reports whether a game may be started from a user entry
+// point (console or /api/v1/start). Starting a match that nobody plays is
+// pointless: the turn loop would only burn max_turns with everyone passing.
+// A match is startable when the engine already has participants (registered
+// humans or bots from a previous round) or when bots are enabled and will
+// be spawned to fill the slots by StartGame.
+func (s *Server) canStartGame() error {
+	if len(s.engine.Players()) > 0 {
+		return nil
+	}
+	if s.config != nil && s.config.BotsEnabled && s.config.MaxPlayers > 0 {
+		return nil
+	}
+	return errors.New("cannot start: no players registered")
+}
+
 // StartGame manually starts the game (unblocks the registration delay).
 // Returns true if the game was not already started.
 // Also spawns bots to fill remaining player slots.
@@ -304,6 +321,10 @@ func (s *Server) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isLocalhost(r.RemoteAddr) {
 		http.Error(w, "forbidden — console commands allowed from localhost only", http.StatusForbidden)
+		return
+	}
+	if err := s.canStartGame(); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
 	if s.StartGame() {

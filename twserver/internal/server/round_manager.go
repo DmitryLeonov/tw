@@ -327,6 +327,14 @@ mainLoop:
 	// Signal that the main loop has started — game is actually processing now.
 	rm.signalReady()
 
+	// Arm the turn timer immediately and restart the engine round clock: a
+	// turn must resolve after TurnDelay even if nobody submits an action
+	// (idle players pass). Waiting for the first action before arming would
+	// deadlock a game whose clients never act (twserver AGENTS §5).
+	rm.engine.BeginRound()
+	firstTimer := time.NewTimer(rm.engine.Config().TurnDelay)
+	timeoutCh = firstTimer.C
+
 	for {
 		rm.mu.Lock()
 		paused := rm.paused
@@ -416,13 +424,6 @@ mainLoop:
 				timeoutCh = nil
 				timer := time.NewTimer(rm.engine.Config().TurnDelay)
 				timeoutCh = timer.C
-			}
-
-			// Start timeout on first successful action this turn.
-			if timeoutCh == nil {
-				timer := time.NewTimer(rm.engine.Config().TurnDelay)
-				timeoutCh = timer.C
-				_ = timer // timer is kept alive by timeoutCh
 			}
 
 		case _, ok := <-turnSignal:

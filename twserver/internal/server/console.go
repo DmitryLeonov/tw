@@ -29,7 +29,9 @@ func (s *Server) Console() {
 
 		switch strings.ToLower(line) {
 		case "start":
-			if s.StartGame() {
+			if err := s.canStartGame(); err != nil {
+				fmt.Println(err)
+			} else if s.StartGame() {
 				fmt.Println("Game started.")
 			} else {
 				fmt.Println("Game already started.")
