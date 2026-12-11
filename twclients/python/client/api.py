@@ -34,10 +34,14 @@ class GameApiClient:
             await client.close()
     """
 
-    def __init__(self, base_url: str, token: str, timeout: float = 10.0) -> None:
+    def __init__(self, base_url: str, token: str, timeout: float = 10.0,
+                 player_name: str = "") -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        # Player name is kept for re-joining with a fresh token after the
+        # server invalidated the old one (StopGame, elimination).
+        self.player_name = player_name
         self._http_client = httpx.Client(timeout=timeout)
         self._ws = None
 
@@ -65,11 +69,15 @@ class GameApiClient:
         resp = self._http_client.post(f"{self.base_url}/api/v1/join", json=payload)
         if resp.status_code in (200, 201):
             data = resp.json()
-            return JoinResponse(
+            result = JoinResponse(
                 player_id=data["player_id"],
                 token=data["token"],
                 websocket_url=data.get("websocket_url", "/ws"),
             )
+            # Keep the client usable with the fresh token straight away
+            # (re-join after StopGame invalidates the old one).
+            self.token = result.token
+            return result
         raise RuntimeError(f"join failed with status {resp.status_code}: {resp.text}")
 
     def get_observation(self) -> Observation:

@@ -78,15 +78,11 @@ class GameLoop:
                     if reconnects >= max_reconnects:
                         logger.info("Max reconnects reached (%d), stopping", max_reconnects)
                         return
-                    try:
-                        self._ws = await self.api_client.connect()
-                        observation = await self._wait_for_observation()
-                        if observation is None:
-                            return
-                        reconnects = 0
-                        continue
-                    except Exception:
+                    observation = await self._reconnect()
+                    if observation is None:
                         return
+                    reconnects = 0
+                    continue
 
                 logger.info(
                     "Turn %d: submitted %s action (target=%s)",
@@ -97,21 +93,19 @@ class GameLoop:
 
                 # Wait for turn resolution and next observation
                 observation = await self._wait_for_observation()
-                if observation is None:
-                    logger.warning("Lost connection or timeout — attempting recovery")
+                if observation == "disconnected":
+                    logger.warning("Connection lost — attempting recovery")
                     reconnects += 1
                     if reconnects >= max_reconnects:
                         logger.info("Max reconnects reached (%d), stopping", max_reconnects)
                         return
-                    try:
-                        self._ws = await self.api_client.connect()
-                        observation = await self._wait_for_observation()
-                        if observation is None:
-                            return
-                        reconnects = 0
-                        continue
-                    except Exception:
+                    observation = await self._reconnect()
+                    if observation is None:
                         return
+                    reconnects = 0
+                    continue
+                if observation is None:
+                    continue  # event timeout, ws is alive — keep waiting
 
                 logger.info(
                     "Turn %d complete: score=%d energy=%d game_over=%s",
@@ -128,17 +122,51 @@ class GameLoop:
         finally:
             await self.api_client.close()
 
+    async def _reconnect(self) -> Optional[Observation]:
+        """Recover after a lost WebSocket connection.
+
+        Flow required by twclients/AGENTS.md §13: on WS loss check
+        game_over via HTTP, then Join again for a fresh token (the server
+        invalidates all tokens on StopGame, so reconnecting with the old
+        token would be rejected), then reconnect the WebSocket.
+        Returns the next Observation, or None to stop the loop.
+        """
+        try:
+            obs = self.api_client.get_observation()
+            if obs.game_over:
+                logger.info("Game is over — stopping")
+                return obs
+        except Exception as exc:
+            logger.info("State check failed (token invalidated?) %s", exc)
+
+        try:
+            self.api_client.join(self.api_client.player_name)
+        except Exception as exc:
+            message = str(exc).lower()
+            if "game stopped" in message or "match is full" in message:
+                logger.info("Cannot re-join: %s", exc)
+                return None
+            raise
+
+        self._ws = await self.api_client.connect()
+        logger.info("Re-joined and reconnected to WebSocket")
+        return await self._wait_for_observation()
+
     async def _wait_for_observation(self) -> Optional[Observation]:
         """Receive WebSocket events until an OBSERVATION is found.
 
-        Returns the Observation, or None on error.
+        Returns the Observation; None on event timeout (connection is
+        still alive); the literal string "disconnected" when the
+        WebSocket itself was lost.
         """
         if self._ws is None:
-            return None
+            return "disconnected"
 
         while True:
             event = await self.api_client.receive_event(timeout=10.0)
             if event is None:
+                if self.api_client._ws is None:
+                    return "disconnected"
                 logger.warning("Timeout waiting for event")
                 return None
 

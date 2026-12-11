@@ -105,6 +105,15 @@ def setup_logging(level: str, log_file: str = "") -> None:
     """Configure the logging system with optional file output."""
     numeric_level = getattr(logging, level.upper(), logging.INFO)
 
+    # basicConfig must run BEFORE adding the file handler: it is a no-op
+    # when the root logger already has handlers, so calling it afterwards
+    # left stdout logging unconfigured (no console output at all).
+    logging.basicConfig(
+        level=numeric_level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
     if log_file:
         from pathlib import Path
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
@@ -116,12 +125,6 @@ def setup_logging(level: str, log_file: str = "") -> None:
         ))
         # Also add file handler to root logger
         logging.getLogger().addHandler(file_handler)
-
-    logging.basicConfig(
-        level=numeric_level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
 
 
 async def run_game(server_url: str, player_name: str, http_timeout: float, strategy_name: str, max_retries: int = 10) -> int:
@@ -142,6 +145,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
         base_url=server_url,
         token=join.token,
         timeout=http_timeout,
+        player_name=player_name,
     )
 
     # Build strategy
