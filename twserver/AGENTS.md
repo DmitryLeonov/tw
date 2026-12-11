@@ -78,8 +78,15 @@ RoundManager (`twserver/internal/server/round_manager.go`) является це
 **Правила RoundManager:**
 
 1. Один `run()` goroutine — единственный обработчик действий.
-2. Per-player action channels (`actionCh`) — WS-хендлер пишет в канал, `run()` читает.
-3. Generation counter — предотвращает обработку действий от старых соединений.
+2. Единая bounded inbound очередь действий (`actionCh`, capacity 256) —
+   WS-хендлер пишет в неё, `run()` читает. Очередь общая, но честность
+   обеспечивает per-player лимит необработанных действий
+   (`defaultMaxPendingActions`): превышение — действие отклоняется с ERROR,
+   нарушитель не может затормозить ходы остальных игроков.
+3. Generation counter — предотвращает обработку действий от старых соединений:
+   каждое действие снабжается поколением соединения при подаче, `run()`
+   отбрасывает действия с устаревшим поколением; на outbound-пути поколение
+   сверяет `Disconnect`.
 4. Bounded outbound queue (capacity 256) — переполнение → disconnect.
 5. `cleanupAll()` — закрывает все WS-соединения при `StopGame`.
 
@@ -372,7 +379,7 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 3. Нет persistence, TLS, rate limiting, replay storage, admin authentication.
 4. Наблюдение раскрывает все клетки. Добавить fog-of-war при необходимости.
 5. Текущий ruleset намеренно мал. Нужен playtesting для баланса.
-6. Round coordinator использует bounded outbound queue. Клиент, который не потребляет события, disconnects.
+6. Round coordinator использует bounded outbound queue. Клиент, который не потребляет события, disconnects. Симметрично ограничен inbound: per-player лимит необработанных действий (§4, правило 2) — излишки отклоняются с ERROR, соединение не разрывается.
 
 ## 17. Завершение работы
 

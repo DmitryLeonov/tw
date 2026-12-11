@@ -162,9 +162,11 @@ WebSocket handler ──► SubmitAction(actionCh) ──► run() event loop
 ```
 
 **Event-loop architecture:** One `run()` goroutine serialises all action processing and
-round resolution. Each player has a per-player action channel; the WS handler writes
-actions to this channel instead of calling the engine directly. This prevents data races
-and eliminates double-resolution bugs.
+round resolution. All WS handlers write actions into one bounded inbound queue
+(capacity 256) instead of calling the engine directly; every action is stamped with
+the player's connection generation and stale-generation actions are dropped. A
+per-player cap on unprocessed actions keeps one flooding client from delaying
+everyone else. This prevents data races and eliminates double-resolution bugs.
 
 ### Event lifecycle
 
