@@ -158,10 +158,7 @@ public class GameLoop
                         }
                         catch (Exception joinEx)
                         {
-                            var errStr = joinEx.Message;
-                            if (errStr.Contains("registration is closed") ||
-                                errStr.Contains("game stopped") ||
-                                errStr.Contains("match is full"))
+                            if (GameApiClient.IsFatalJoinError(joinEx.Message))
                             {
                                 Logger.WriteLine("[GAME] Registration closed — game cannot continue, exiting");
                                 break;

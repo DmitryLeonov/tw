@@ -162,18 +162,45 @@ public class GameApiClient : IDisposable
         var response = await _httpClient.PostAsync(
             $"{_baseUrl}/api/v1/join", content, ct);
 
-        response.EnsureSuccessStatusCode();
-
         var responseJson = await response.Content.ReadAsStringAsync(ct);
+        return ParseJoinResponse((int)response.StatusCode,
+            response.IsSuccessStatusCode, responseJson);
+    }
+
+    /// <summary>
+    /// Parses a join HTTP response. On failure the exception message
+    /// includes the status code AND the server error body (same format as
+    /// the Go/Python clients), so callers can classify the failure via
+    /// IsFatalJoinError (AGENTS §13.2). EnsureSuccessStatusCode alone
+    /// discards the body and breaks that classification.
+    /// </summary>
+    public static JoinResponse ParseJoinResponse(int statusCode,
+        bool isSuccess, string body)
+    {
+        if (!isSuccess)
+        {
+            throw new InvalidOperationException(
+                $"join failed with status {statusCode}: {body}");
+        }
+
         var joinOptions = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true
         };
-        return JsonSerializer.Deserialize<JoinResponse>(responseJson,
-            joinOptions)
+        return JsonSerializer.Deserialize<JoinResponse>(body, joinOptions)
                ?? throw new InvalidOperationException(
                    "Server returned null join response.");
     }
+
+    /// <summary>
+    /// True when a join error is fatal — the server will not accept this
+    /// client again in this match, so re-join must stop and the client
+    /// exits gracefully (AGENTS §13.2).
+    /// </summary>
+    public static bool IsFatalJoinError(string message) =>
+        message.Contains("registration is closed") ||
+        message.Contains("game stopped") ||
+        message.Contains("match is full");
 
     /// <summary>
     /// Connects a WebSocket to the server for action submission.

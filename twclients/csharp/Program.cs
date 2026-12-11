@@ -70,42 +70,73 @@ Console.CancelKeyPress += (sender, e) =>
     e.Cancel = true; // Prevent immediate termination to allow graceful shutdown
 };
 
-// Register strategy
-IGameStrategy strategy = strategyName.ToLower() switch
+// Register strategy (a config mistake must exit gracefully, not crash)
+IGameStrategy strategy;
+try
 {
-    "simple" => new SimpleStrategy(),
-    _ => throw new ArgumentException(
-        $"Unknown strategy: {strategyName}. Supported: Simple")
-};
+    strategy = strategyName.ToLower() switch
+    {
+        "simple" => new SimpleStrategy(),
+        _ => throw new ArgumentException(
+            $"Unknown strategy: {strategyName}. Supported: Simple")
+    };
+}
+catch (ArgumentException ex)
+{
+    Logger.WriteLine($"[CONFIG] {ex.Message}");
+    return 1;
+}
 
-// Register player with the server
+// Register player with the server. Any failure — 409 (game stopped,
+// match is full, duplicate name), connection refused, timeout — must
+// produce a logged graceful exit, never an unhandled exception.
 Logger.WriteLine("[AUTH] Registering player...");
 using var httpClient = new HttpClient
 {
     Timeout = TimeSpan.FromSeconds(timeoutSeconds)
 };
 
-var joinPayload = new { name = name };
-var joinOptions = new System.Text.Json.JsonSerializerOptions
+JoinResponse joinResult;
+try
 {
-    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
-};
-var joinJson = System.Text.Json.JsonSerializer.Serialize(joinPayload, joinOptions);
-var joinContent = new System.Net.Http.StringContent(joinJson, Encoding.UTF8);
-joinContent.Headers.ContentType!.MediaType = "application/json";
+    var joinPayload = new { name = name };
+    var joinOptions = new System.Text.Json.JsonSerializerOptions
+    {
+        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+    };
+    var joinJson = System.Text.Json.JsonSerializer.Serialize(joinPayload, joinOptions);
+    var joinContent = new System.Net.Http.StringContent(joinJson, Encoding.UTF8);
+    joinContent.Headers.ContentType!.MediaType = "application/json";
 
-var joinResponse = await httpClient.PostAsync(
-    $"{baseUrl}/api/v1/join", joinContent, cts.Token);
-joinResponse.EnsureSuccessStatusCode();
-
-var joinJsonResult = await joinResponse.Content.ReadAsStringAsync(cts.Token);
-var joinResultOptions = new System.Text.Json.JsonSerializerOptions
+    var joinResponse = await httpClient.PostAsync(
+        $"{baseUrl}/api/v1/join", joinContent, cts.Token);
+    var joinBody = await joinResponse.Content.ReadAsStringAsync(cts.Token);
+    joinResult = GameApiClient.ParseJoinResponse(
+        (int)joinResponse.StatusCode, joinResponse.IsSuccessStatusCode, joinBody);
+}
+catch (OperationCanceledException) when (!cts.IsCancellationRequested)
 {
-    PropertyNameCaseInsensitive = true
-};
-var joinResult = System.Text.Json.JsonSerializer.Deserialize<JoinResponse>(
-    joinJsonResult, joinResultOptions)
-    ?? throw new InvalidOperationException("Failed to parse join response.");
+    // HttpClient timeout: TaskCanceledException derives from
+    // OperationCanceledException but is NOT a user interrupt.
+    Logger.WriteLine($"[AUTH] Registration failed: no response within {timeoutSeconds}s");
+    Logger.WriteLine("[EXIT] Client shut down gracefully.");
+    return 1;
+}
+catch (OperationCanceledException)
+{
+    Logger.WriteLine("[EXIT] Interrupted before the game started.");
+    return 0;
+}
+catch (Exception ex)
+{
+    Logger.WriteLine($"[AUTH] Registration failed: {ex.Message}");
+    if (GameApiClient.IsFatalJoinError(ex.Message))
+    {
+        Logger.WriteLine("[AUTH] Registration closed — cannot play this game.");
+    }
+    Logger.WriteLine("[EXIT] Client shut down gracefully.");
+    return 1;
+}
 
 Logger.WriteLine($"[AUTH] Registered as {joinResult.PlayerId}");
 
@@ -116,15 +147,33 @@ var apiClient = new GameApiClient(
     timeoutSeconds,
     name);
 
-// Connect WebSocket
-await apiClient.ConnectWebSocketAsync(cts.Token);
+var exitCode = 0;
+try
+{
+    // Connect WebSocket
+    await apiClient.ConnectWebSocketAsync(cts.Token);
 
-// Create and run game loop
-var gameLoop = new GameLoop(apiClient, strategy, maxRetries);
-await gameLoop.RunAsync(cts.Token);
+    // Create and run game loop
+    var gameLoop = new GameLoop(apiClient, strategy, maxRetries);
+    await gameLoop.RunAsync(cts.Token);
+}
+catch (OperationCanceledException) when (!cts.IsCancellationRequested)
+{
+    // HTTP timeout (TaskCanceledException), not a user interrupt.
+    Logger.WriteLine("[FATAL] Request timed out");
+    exitCode = 1;
+}
+catch (OperationCanceledException)
+{
+    Logger.WriteLine("[EXIT] Interrupted.");
+}
+catch (Exception ex)
+{
+    Logger.WriteLine($"[FATAL] {ex.Message}");
+    exitCode = 1;
+}
 
-// Cleanup
 apiClient.Dispose();
-httpClient.Dispose();
 
 Logger.WriteLine("[EXIT] Client shut down gracefully.");
+return exitCode;
