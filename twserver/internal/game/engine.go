@@ -507,10 +507,18 @@ func (e *Engine) Leaderboard() []PublicPlayer {
 	return out
 }
 
-func (e *Engine) Status() map[string]any {
+func (e *Engine) Status() Status {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return map[string]any{"match_id": e.matchID, "turn": e.turn, "max_turns": e.cfg.MaxTurns, "game_over": e.gameOver, "players": len(e.players), "max_players": e.cfg.MaxPlayers, "pending_actions": len(e.pending)}
+	return Status{
+		MatchID:        e.matchID,
+		Turn:           e.turn,
+		MaxTurns:       e.cfg.MaxTurns,
+		GameOver:       e.gameOver,
+		Players:        len(e.players),
+		MaxPlayers:     e.cfg.MaxPlayers,
+		PendingActions: len(e.pending),
+	}
 }
 
 // Turn returns the current turn number.

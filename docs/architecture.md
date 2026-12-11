@@ -68,6 +68,14 @@ Engine — единственный источник истины о состо�
 - **Result:** `Turn`, `PlayerID`, `Action`, `Accepted`, `Reason`
 - **PublicPlayer:** `ID`, `Name`, `X`, `Y`, `Score`, `Energy`, `Territory`, `Connected`, `Eliminated`
 
+**Граница публичного контракта (AGENTS §11):** публичные JSON-модели API —
+`Observation`, `PublicPlayer`, `Cell`, `Result`, `Status`, `Action`, `Point`,
+`Event`; они собираются движком field-by-field как view-представления.
+Внутренняя модель `Player` json-тегов не имеет и в JSON не сериализуется.
+Форма `status` закреплена типом `game.Status` и тестом `TestStatus_JSONKeys`
+(её читают клиенты Go/Python/C#). Изменение любого публичного поля — только
+через спецификацию (§4.1 корневых правил).
+
 **Правила Engine:**
 
 1. Все поля защищены `sync.RWMutex`.

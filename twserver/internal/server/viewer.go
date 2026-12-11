@@ -128,10 +128,10 @@ func (v *Viewer) buildViewerState() map[string]interface{} {
 	// Build minimal state when no players exist.
 	if len(leaderboard) == 0 {
 		return map[string]interface{}{
-			"match_id":  status["match_id"],
-			"turn":      status["turn"],
-			"max_turns": status["max_turns"],
-			"game_over": status["game_over"],
+			"match_id":  status.MatchID,
+			"turn":      status.Turn,
+			"max_turns": status.MaxTurns,
+			"game_over": status.GameOver,
 			"width":     40,
 			"height":    40,
 			"players":   []map[string]interface{}{},
@@ -178,10 +178,10 @@ func (v *Viewer) buildViewerState() map[string]interface{} {
 	}
 
 	return map[string]interface{}{
-		"match_id":    status["match_id"],
-		"turn":        status["turn"],
-		"max_turns":   status["max_turns"],
-		"game_over":   status["game_over"],
+		"match_id":    status.MatchID,
+		"turn":        status.Turn,
+		"max_turns":   status.MaxTurns,
+		"game_over":   status.GameOver,
 		"width":       obs.Width,
 		"height":      obs.Height,
 		"players":     players,

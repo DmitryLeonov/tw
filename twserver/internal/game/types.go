@@ -30,16 +30,32 @@ func (c Config) Mark(territory int) int {
 	return mark
 }
 
+// Player is the engine's internal participant state. It is never
+// serialized to JSON: public views are PublicPlayer and Observation,
+// built field by field by the engine (AGENTS §11).
 type Player struct {
-	ID         string `json:"player_id"`
-	Name       string `json:"name"`
-	Token      string `json:"-"`
-	X          int    `json:"x"`
-	Y          int    `json:"y"`
-	Energy     int    `json:"energy"`
-	Score      int    `json:"score"`
-	Connected  bool   `json:"connected"`
-	Eliminated bool   `json:"eliminated"`
+	ID         string
+	Name       string
+	Token      string
+	X          int
+	Y          int
+	Energy     int
+	Score      int
+	Connected  bool
+	Eliminated bool
+}
+
+// Status is the public match summary returned by /api/v1/leaderboard and
+// /api/v1/results (api-spec §5). The JSON keys are part of the API
+// contract consumed by the reference clients — change only via the spec.
+type Status struct {
+	MatchID        string `json:"match_id"`
+	Turn           int    `json:"turn"`
+	MaxTurns       int    `json:"max_turns"`
+	GameOver       bool   `json:"game_over"`
+	Players        int    `json:"players"`
+	MaxPlayers     int    `json:"max_players"`
+	PendingActions int    `json:"pending_actions"`
 }
 
 type Cell struct {

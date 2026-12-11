@@ -1,6 +1,8 @@
 package game
 
 import (
+	"encoding/json"
+	"sort"
 	"testing"
 	"time"
 )
@@ -25,8 +27,8 @@ func TestNewEngine_ClampsMaxPlayersToLowerBound(t *testing.T) {
 	for _, v := range []int{0, -5, 1} {
 		e := NewEngine(Config{MaxPlayers: v, MaxTurns: 5, Width: 10, Height: 10})
 		st := e.Status()
-		if st["max_players"] != 1 {
-			t.Fatalf("MaxPlayers=%d: expected max_players 1, got %v", v, st["max_players"])
+		if st.MaxPlayers != 1 {
+			t.Fatalf("MaxPlayers=%d: expected max_players 1, got %v", v, st.MaxPlayers)
 		}
 		if _, err := e.Join("A"); err != nil {
 			t.Fatalf("MaxPlayers=%d: first join: %v", v, err)
@@ -417,6 +419,38 @@ func TestResults_EmptyBeforeResolution(t *testing.T) {
 	results := e.Results()
 	if len(results) != 0 {
 		t.Errorf("expected 0 results, got %d", len(results))
+	}
+}
+
+// --- Status ---
+
+// TestStatus_JSONKeys pins the public JSON shape of Status: the
+// reference Go/Python/C# clients read these exact keys (api-spec §5).
+// Renaming or dropping a key must fail here and go through the spec.
+func TestStatus_JSONKeys(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice")
+	data, err := json.Marshal(e.Status())
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	want := []string{"game_over", "match_id", "max_players", "max_turns", "pending_actions", "players", "turn"}
+	if len(keys) != len(want) {
+		t.Fatalf("status keys = %v, want %v", keys, want)
+	}
+	for i := range want {
+		if keys[i] != want[i] {
+			t.Fatalf("status keys = %v, want %v", keys, want)
+		}
 	}
 }
 
