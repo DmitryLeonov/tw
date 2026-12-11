@@ -13,7 +13,7 @@ var commandArgs = Environment.GetCommandLineArgs();
 var configPath = "config.json";
 string? serverUrl = null;
 string? playerName = null;
-string strategyName = "Simple";
+string? strategyName = null;
 
 for (var i = 0; i < commandArgs.Length; i++)
 {
@@ -52,6 +52,9 @@ var baseUrl = serverUrl
 var name = playerName
            ?? configuration["PlayerName"]
            ?? "StudentBot";
+
+// CLI flag > config.json "Strategy" > default (AGENTS §11.4)
+strategyName = strategyName ?? configuration["Strategy"] ?? "Simple";
 
 var timeoutSeconds = int.Parse(
     configuration["HttpTimeoutSeconds"]
@@ -127,7 +130,8 @@ Logger.WriteLine($"[AUTH] Registered as {joinResult.PlayerId}");
 var apiClient = new GameApiClient(
     baseUrl,
     joinResult.Token,
-    timeoutSeconds);
+    timeoutSeconds,
+    name);
 
 // Connect WebSocket
 await apiClient.ConnectWebSocketAsync(cts.Token);

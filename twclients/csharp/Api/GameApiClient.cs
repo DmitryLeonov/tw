@@ -11,18 +11,20 @@ public class GameApiClient : IDisposable
     private readonly HttpClient _httpClient;
     private string _token;
     private readonly string _baseUrl;
-    private readonly string _playerName;
+    private string _playerName;
     private ClientWebSocket? _webSocket;
     private readonly ConcurrentQueue<string> _messageQueue = new();
     private Task? _readLoopTask;
     private CancellationTokenSource? _readLoopCts;
     private bool _disposed;
 
-    public GameApiClient(string baseUrl, string token, int timeoutSeconds)
+    public GameApiClient(string baseUrl, string token, int timeoutSeconds, string playerName)
     {
         _baseUrl = baseUrl.TrimEnd('/');
         _token = token;
-        _playerName = "Player";
+        // Real player name is required: GameLoop uses it for re-joining
+        // with a fresh token after the server invalidated the old one.
+        _playerName = playerName;
 
         _httpClient = new HttpClient
         {
