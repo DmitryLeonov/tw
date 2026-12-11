@@ -44,3 +44,6 @@ server_nobots.json
 # Dist
 dist/
 
+
+# Рабочие заметки аудита — не для репозитория
+TODO.md
