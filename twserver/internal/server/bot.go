@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"math/rand"
 	"sync"
 	"time"
@@ -29,11 +30,14 @@ type PlayerAgent interface {
 // It receives observations, calls Decide(), and submits the action back
 // through the RoundManager's event loop.
 type botPlayer struct {
-	agent      PlayerAgent
-	playerID   string
+	agent        PlayerAgent
+	playerID     string
 	roundManager *RoundManager
-	engine     *game.Engine
-	logger     *botLogger
+	engine       *game.Engine
+	logger       *botLogger
+	// decisionTimeout bounds a single strategy Decide call so a hung
+	// strategy cannot block the bot loop (twserver/AGENTS §6.1, §7).
+	decisionTimeout time.Duration
 }
 
 // botLogger records bot actions and results for the viewer history.
@@ -67,12 +71,50 @@ func (bl *botLogger) Entries() []BotLogEntry {
 }
 
 func newBotPlayer(agent PlayerAgent, playerID string, rm *RoundManager, engine *game.Engine, timeout time.Duration, logger *botLogger, turnDelay time.Duration, gameStarted <-chan struct{}) *botPlayer {
+	if timeout <= 0 {
+		timeout = defaultBotDecisionTimeout
+	}
 	return &botPlayer{
 		agent:           agent,
 		playerID:        playerID,
 		roundManager:    rm,
 		engine:          engine,
 		logger:          logger,
+		decisionTimeout: timeout,
+	}
+}
+
+// defaultBotDecisionTimeout bounds one strategy call when no timeout is configured.
+const defaultBotDecisionTimeout = 5 * time.Second
+
+// decide runs the strategy under a per-decision timeout derived from the
+// bot loop context. The strategy runs in its own goroutine, so a hung
+// Decide cannot block this bot's loop; the engine still validates any
+// action that arrives late — a timed-out turn simply gets a pass.
+func (bp *botPlayer) decide(ctx context.Context, obs *game.Observation) (*game.Action, error) {
+	dctx, cancel := context.WithTimeout(ctx, bp.decisionTimeout)
+	defer cancel()
+
+	type decision struct {
+		action *game.Action
+		err    error
+	}
+	done := make(chan decision, 1)
+	go func() {
+		action, err := bp.agent.Decide(dctx, obs)
+		done <- decision{action, err}
+	}()
+
+	select {
+	case d := <-done:
+		return d.action, d.err
+	case <-dctx.Done():
+		// Distinguish real strategy hang from bot loop shutdown: when the
+		// parent context is done, this is a normal cancel, not a timeout.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("bot decision timeout after %v", bp.decisionTimeout)
 	}
 }
 
@@ -109,10 +151,14 @@ func (bp *botPlayer) Run(ctx context.Context) {
 
 		// (no debug logging)
 
-		action, err := bp.agent.Decide(ctx, obs)
+		action, err := bp.decide(ctx, obs)
 		if err != nil {
+			if ctx.Err() != nil {
+				return // bot loop is being stopped — not a strategy failure
+			}
+			log.Printf("bot %s decision failed: %v", bp.agent.Name(), err)
 			bp.logger.Log(BotLogEntry{
-				Turn:  obs.Turn, PlayerID: bp.playerID, PlayerName: bp.agent.Name(),
+				Turn: obs.Turn, PlayerID: bp.playerID, PlayerName: bp.agent.Name(),
 				ActionType: "error", Accepted: false, Reason: err.Error(),
 			})
 			action = &game.Action{Type: "pass"}

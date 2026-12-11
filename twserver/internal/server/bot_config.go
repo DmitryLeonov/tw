@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // BotStrategy defines the available bot strategies.
@@ -20,17 +21,19 @@ const (
 
 // GameConfig is the top-level server configuration.
 type GameConfig struct {
-	Port              int    `json:"port"`
-	MaxPlayers        int    `json:"max_players"`
-	MaxTurns          int    `json:"max_turns"`
-	Width             int    `json:"width"`
-	Height            int    `json:"height"`
-	TurnDelay       string `json:"turn_delay"`
-	ResultsDir        string `json:"results_dir"`
-	LogsDir           string `json:"logs_dir"`
-	MarkRate          int    `json:"mark_rate"`
-	MarkThreshold     int    `json:"mark_threshold"`
-	BotsEnabled       bool   `json:"bots_enabled"`
+	Port          int    `json:"port"`
+	MaxPlayers    int    `json:"max_players"`
+	MaxTurns      int    `json:"max_turns"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+	TurnDelay     string `json:"turn_delay"`
+	ResultsDir    string `json:"results_dir"`
+	LogsDir       string `json:"logs_dir"`
+	MarkRate      int    `json:"mark_rate"`
+	MarkThreshold int    `json:"mark_threshold"`
+	BotsEnabled   bool   `json:"bots_enabled"`
+	// BotDecisionTimeout bounds one built-in bot strategy call, e.g. "5s".
+	BotDecisionTimeout string `json:"bot_decision_timeout"`
 }
 
 // LoadConfig reads and parses a JSON config file.
@@ -74,6 +77,12 @@ func LoadConfig(path string) (*GameConfig, error) {
 	}
 	if cfg.MarkThreshold <= 0 {
 		cfg.MarkThreshold = 5
+	}
+	if cfg.BotDecisionTimeout == "" {
+		cfg.BotDecisionTimeout = "5s"
+	}
+	if _, err := time.ParseDuration(cfg.BotDecisionTimeout); err != nil {
+		return nil, fmt.Errorf("invalid bot_decision_timeout %q: %w", cfg.BotDecisionTimeout, err)
 	}
 	return &cfg, nil
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -66,6 +65,9 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 	}
 
 	bm := NewBotManager(e, rm, agents)
+	if d, err := time.ParseDuration(cfg.BotDecisionTimeout); err == nil && d > 0 {
+		bm.SetDecisionTimeout(d)
+	}
 	v := NewViewer(e, bm)
 
 	s := &Server{
@@ -81,18 +83,18 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 
 	// Set game over handler: prompt Enter to stop.
 	rm.SetGameOverHandler(func() {
-		fmt.Println("\n=== Game over. Press Enter to stop the server. ===")
+		log.Printf("Game over. Press Enter to stop the server.")
 		scanner := bufio.NewScanner(os.Stdin)
 		scanner.Scan()
 		// The game may have already been stopped via the stop API while we
 		// waited for Enter — engine.IsGameOver() is false after Reset().
 		if !s.engine.IsGameOver() {
-			fmt.Println("Game already stopped. Waiting for start.")
+			log.Printf("Game already stopped. Waiting for start.")
 			return
 		}
-		fmt.Println("Stopping server...")
+		log.Printf("Stopping server...")
 		s.StopGame()
-		fmt.Println("Server stopped. Waiting for start.")
+		log.Printf("Server stopped. Waiting for start.")
 	})
 
 	v.StartMonitoring(ctx)
@@ -335,14 +337,20 @@ func (s *Server) Leaderboard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": s.engine.Status(), "leaderboard": s.engine.Leaderboard(), "results": s.engine.Results()})
 }
 
+// Results returns the final match results. GET /api/v1/results.
 func (s *Server) Results(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	board := s.engine.Leaderboard()
+	turn := 0
+	if len(board) > 0 {
+		turn = board[0].Score
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"turn":        s.engine.Leaderboard()[0].Score,
-		"leaderboard": s.engine.Leaderboard(),
+		"turn":        turn,
+		"leaderboard": board,
 		"results":     s.engine.Results(),
 	})
 }

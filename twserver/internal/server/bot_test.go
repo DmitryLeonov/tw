@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -250,5 +251,89 @@ func TestBot_DecideWithTimeout(t *testing.T) {
 	}
 	if action == nil {
 		t.Fatal("expected non-nil action")
+	}
+}
+
+// --- botPlayer decision timeout (twserver/AGENTS §6.1: per-bot timeout) ---
+
+// blockingAgent never returns until its context is cancelled.
+type blockingAgent struct{}
+
+func (blockingAgent) Name() string     { return "blocker" }
+func (blockingAgent) Strategy() string { return "blocking" }
+func (a blockingAgent) Decide(ctx context.Context, obs *game.Observation) (*game.Action, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// ignoringAgent hangs for up to 10s regardless of ctx (simulating a truly
+// stuck strategy) — the wrapper must still bound the decision so the bot
+// loop cannot block; the goroutine self-exits to avoid leaking in tests.
+type ignoringAgent struct{}
+
+func (ignoringAgent) Name() string     { return "hanger" }
+func (ignoringAgent) Strategy() string { return "hanging" }
+func (a ignoringAgent) Decide(ctx context.Context, obs *game.Observation) (*game.Action, error) {
+	time.Sleep(10 * time.Second)
+	return nil, fmt.Errorf("hanger finished late")
+}
+
+func TestBotPlayer_DecisionTimeout_BlockedByContext(t *testing.T) {
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	bp := newBotPlayer(blockingAgent{}, "p01", rm, engine, 100*time.Millisecond, &botLogger{}, 0, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := bp.decide(ctx, &game.Observation{Turn: 0})
+	if err == nil {
+		t.Fatal("expected error for blocked decision")
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("decide blocked too long: %v", time.Since(start))
+	}
+}
+
+func TestBotPlayer_DecisionTimeout_HungStrategyTimedOut(t *testing.T) {
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	bp := newBotPlayer(ignoringAgent{}, "p01", rm, engine, 100*time.Millisecond, &botLogger{}, 0, nil)
+
+	start := time.Now()
+	_, err := bp.decide(context.Background(), &game.Observation{Turn: 0})
+	if err == nil {
+		t.Fatal("expected timeout error for ctx-ignoring strategy")
+	}
+	if d := time.Since(start); d < 90*time.Millisecond || d > 1*time.Second {
+		t.Fatalf("decision timeout not enforced, elapsed=%v", d)
+	}
+}
+
+func TestBotPlayer_DecisionTimeout_NormalAgent(t *testing.T) {
+	agent, _ := CreateBot("simple-test", StrategySimple, 42)
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	bp := newBotPlayer(agent, "p01", rm, engine, 2*time.Second, &botLogger{}, 0, nil)
+
+	action, err := bp.decide(context.Background(), &game.Observation{Turn: 0, Energy: 5})
+	if err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	if action == nil {
+		t.Fatal("expected non-nil action")
+	}
+}
+
+func TestBotPlayer_DefaultDecisionTimeout(t *testing.T) {
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	bp := newBotPlayer(ignoringAgent{}, "p01", rm, engine, 0, &botLogger{}, 0, nil)
+	if bp.decisionTimeout != defaultBotDecisionTimeout {
+		t.Errorf("expected default %v, got %v", defaultBotDecisionTimeout, bp.decisionTimeout)
 	}
 }

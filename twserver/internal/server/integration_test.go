@@ -17,11 +17,11 @@ import (
 func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 	t.Helper()
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	srv := New(engine)
 	// Manually start the game so the round manager's run loop can proceed.
@@ -32,6 +32,7 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 	mux.HandleFunc("/health", srv.Health)
 	mux.HandleFunc("/state", srv.State)
 	mux.HandleFunc("/leaderboard", srv.Leaderboard)
+	mux.HandleFunc("/results", srv.Results)
 	ts := httptest.NewServer(mux)
 	cleanup := func() {
 		srv.Shutdown()
@@ -383,5 +384,32 @@ func TestIntegration_EventOrdering(t *testing.T) {
 	ev3 := readNext(t, ch1, 2*time.Second)
 	if ev3.Type != "OBSERVATION" {
 		t.Errorf("expected OBSERVATION, got %s", ev3.Type)
+	}
+}
+
+// --- Integration: Results with zero players must not panic ---
+
+func TestIntegration_ResultsNoPlayers(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	resp, err := http.Get(ts.URL + "/results")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var body struct {
+		Turn        int             `json:"turn"`
+		Leaderboard json.RawMessage `json:"leaderboard"`
+		Results     json.RawMessage `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Turn != 0 {
+		t.Errorf("expected turn 0 with no players, got %d", body.Turn)
 	}
 }

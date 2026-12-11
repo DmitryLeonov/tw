@@ -129,3 +129,47 @@ func TestLoadConfig_ResultsDirAbsolute(t *testing.T) {
 		t.Errorf("expected absolute path unchanged, got %s", cfg.ResultsDir)
 	}
 }
+
+func TestLoadConfig_BotDecisionTimeoutDefault(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.BotDecisionTimeout != "5s" {
+		t.Errorf("expected bot_decision_timeout default 5s, got %q", cfg.BotDecisionTimeout)
+	}
+}
+
+func TestLoadConfig_BotDecisionTimeoutOverride(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(path, []byte(`{"bot_decision_timeout": "2s"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.BotDecisionTimeout != "2s" {
+		t.Errorf("expected 2s, got %q", cfg.BotDecisionTimeout)
+	}
+}
+
+func TestLoadConfig_BotDecisionTimeoutInvalid(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(path, []byte(`{"bot_decision_timeout": "banana"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LoadConfig(path); err == nil {
+		t.Fatal("expected error for invalid bot_decision_timeout")
+	}
+}

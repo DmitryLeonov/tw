@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"twserver/internal/game"
 )
@@ -22,6 +23,8 @@ type BotManager struct {
 	wg           sync.WaitGroup
 	botIDs       map[string]bool
 	agents       []PlayerAgent // pre-built agent list from config
+	// decisionTimeout bounds each bot Decide call (0 -> default).
+	decisionTimeout time.Duration
 }
 
 // NewBotManager creates a new BotManager with a pre-built list of agents.
@@ -51,6 +54,13 @@ func (bm *BotManager) Shutdown() {
 	bm.bots = nil
 	bm.botIDs = make(map[string]bool)
 	bm.mu.Unlock()
+}
+
+// SetDecisionTimeout bounds every bot's single Decide call.
+func (bm *BotManager) SetDecisionTimeout(d time.Duration) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	bm.decisionTimeout = d
 }
 
 // ResetContext creates a fresh context for bots after Shutdown.
@@ -85,7 +95,7 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 
 		bm.roundManager.ConnectBot(player.ID)
 
-		bp := newBotPlayer(agent, player.ID, bm.roundManager, bm.engine, 0, bm.logger, 0, nil)
+		bp := newBotPlayer(agent, player.ID, bm.roundManager, bm.engine, bm.decisionTimeout, bm.logger, 0, nil)
 		bm.bots = append(bm.bots, bp)
 		bm.botIDs[player.ID] = true
 
