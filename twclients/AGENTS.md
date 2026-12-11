@@ -405,7 +405,14 @@ Log file: `logs_dir/player_name.log`.
 3. Если не game_over → `Join` с новым токеном.
 4. Переподключиться к WS с новым токеном.
 
-**Правило:** Все три клиента реализуют re-join. Go и C# проверяют строки ошибок (`registration is closed`, `game stopped`, `match is full`) для graceful exit.
+**Правило:** Все три клиента реализуют re-join. Фактические строки ошибок
+`Join` от сервера: `match is full`, `game stopped — restart to play
+again`, `player name "..." already registered as ...` (см. api-spec §3).
+Go и C# дополнительно (защитно) матчат устаревшую строку
+`registration is closed`, которую текущий сервер не возвращает — она
+оставлена для совместимости со старыми версиями сервера. Совпадение с
+любой из этих строк — fatal, клиент выходит gracefully; сетевые ошибки
+и таймауты — не fatal, re-join повторяется.
 
 ### 13.3 WebSocket ping/pong
 

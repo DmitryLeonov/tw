@@ -37,8 +37,13 @@ Body: {"name": "PlayerName"}
 **Ограничения:**
 - `name` — не более 4096 байт.
 - `name` trim-ится (пробелы по краям удаляются).
-- Регистрация закрыта после `StartGame()` или `StopGame()` (до следующего `Join`).
+- `name` должен быть уникален в рамках матча.
 - Максимум `max_players` игроков (по умолчанию 20).
+- Join возможен до начала матча (действия до первого хода ставятся в
+  очередь, см. §5) и после `stop` — после остановки матчи токены
+  инвалидируются, игроку нужен новый Join. При включённых ботах `start`
+  заполняет свободные слоты, поэтому поздний Join обычно упирается в
+  `match is full`.
 
 **Ответ (201 Created):**
 
@@ -58,7 +63,7 @@ Body: {"name": "PlayerName"}
 
 ```json
 {
-  "error": "registration is closed"
+  "error": "match is full"
 }
 ```
 
@@ -66,7 +71,15 @@ Body: {"name": "PlayerName"}
 
 ```json
 {
-  "error": "match is full"
+  "error": "player name \"Alice\" already registered as p01"
+}
+```
+
+или (если сервер находится в остановленном состоянии)
+
+```json
+{
+  "error": "game stopped — restart to play again"
 }
 ```
 
