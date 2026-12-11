@@ -99,10 +99,19 @@ if [ "$RUN_GO" = true ]; then
 fi
 
 # Build the C# client if dotnet is available (run.sh launches the published DLL).
+# Output must NOT be suppressed: a failed build used to be indistinguishable
+# from success, and the launch below would then run a STALE DLL (publish
+# keeps old artifacts). On failure, skip C# clients entirely.
 if [ "$RUN_CSHARP" = true ] && [ -n "$DOTNET_BIN" ]; then
   echo "=== Building C# client ==="
   cd "$CLIENTS_DIR/csharp"
-  "$DOTNET_BIN" publish -c Release > /dev/null 2>&1 || echo "WARNING: C# build failed, C# clients will be skipped"
+  if ! "$DOTNET_BIN" publish -c Release; then
+    echo "ERROR: C# build failed — C# clients will be skipped (stale DLL is NOT launched)." >&2
+    RUN_CSHARP=false
+  fi
+elif [ "$RUN_CSHARP" = true ]; then
+  echo "=== Skipping C# clients (dotnet not found) ==="
+  RUN_CSHARP=false
 fi
 
 # Start server
@@ -193,7 +202,7 @@ fi
 # Start C# clients (5 copies) — delayed because dotnet takes time to load
 if [ "$RUN_CSHARP" = true ]; then
   if [ -f "$CLIENTS_DIR/csharp/bin/Release/net10.0/publish/TerritoryWars.Client.dll" ]; then
-    echo "=== Starting $NUM_CSHARP C# clients (delayed 5s) ==="
+    echo "=== Starting $NUM_CSHARP C# clients (delayed 15s for dotnet startup) ==="
     sleep 15
     cd "$CLIENTS_DIR/csharp"
     for i in $(seq 1 $NUM_CSHARP); do
