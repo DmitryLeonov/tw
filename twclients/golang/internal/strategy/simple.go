@@ -106,8 +106,10 @@ func (s *SimpleStrategy) Decide(obs *models.Observation) *models.Action {
 		return &models.Action{Type: "expand", Target: &models.Point{X: target.X, Y: target.Y}}
 	}
 
-	// Priority 3: Fortify weakest cell (costs 2 energy).
-	if obs.Energy >= 2 {
+	// Priority 3: Fortify weakest cell (costs 2 energy). A player that owns
+	// nothing has no cell to fortify — pass instead of dereferencing nil
+	// (all-zero cells observation is malformed but must not crash the client).
+	if weakestCell != nil && obs.Energy >= 2 {
 		s.logger.Info("deciding fortify", "turn", obs.Turn, "x", weakestCell.X, "y", weakestCell.Y, "health", weakestCell.Health)
 		return &models.Action{Type: "fortify", Target: &models.Point{X: weakestCell.X, Y: weakestCell.Y}}
 	}
