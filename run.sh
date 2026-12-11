@@ -8,6 +8,7 @@
 #   ./run.sh --no-python  # skip Python clients
 #   ./run.sh --no-csharp  # skip C# clients
 #   ./run.sh --no-bots    # server without bots (clients play)
+#   ./run.sh --no-browser # do not open the viewer in the default browser
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVER_DIR="$SCRIPT_DIR/twserver"
@@ -48,6 +49,7 @@ RUN_GO=true
 RUN_PYTHON=true
 RUN_CSHARP=true
 RUN_FORCE_START=false
+RUN_BROWSER=true
 
 # Ensure logs directory exists
 mkdir -p "$SCRIPT_DIR/logs"
@@ -70,6 +72,7 @@ for arg in "$@"; do
     --no-csharp)   RUN_CSHARP=false ;;
     --no-bots)     RUN_BOTS=false ;;
     --force-start) RUN_FORCE_START=true ;;
+    --no-browser)  RUN_BROWSER=false ;;
     *)             echo "Unknown: $arg"; exit 1 ;;
   esac
 done
@@ -144,6 +147,17 @@ for i in $(seq 1 20); do
 done
 if [ "$READY" != true ]; then
   echo "WARNING: server did not answer /health within 10s — it may have failed to start or bind the port."
+fi
+
+# Open the viewer in the default browser (best effort, once the server answers).
+if [ "$RUN_BROWSER" = true ] && [ "$READY" = true ]; then
+  if command -v xdg-open > /dev/null 2>&1; then
+    xdg-open http://localhost:8080 > /dev/null 2>&1 &
+  elif command -v open > /dev/null 2>&1; then
+    open http://localhost:8080
+  else
+    echo "NOTE: no xdg-open/open found — open http://localhost:8080 in a browser manually."
+  fi
 fi
 
 # Start external clients
