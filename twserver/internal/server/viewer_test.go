@@ -15,11 +15,11 @@ import (
 func newTestViewerServer(t *testing.T) (*Viewer, *httptest.Server, func()) {
 	t.Helper()
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	bm := NewBotManager(engine, rm, nil)
@@ -255,11 +255,11 @@ func TestServeViewerHandler_Routes(t *testing.T) {
 
 func TestBuildViewerState(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	bm := NewBotManager(engine, rm, nil)
@@ -293,11 +293,11 @@ func TestBuildViewerState(t *testing.T) {
 
 func TestBuildViewerState_GameOver(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  2,
-		MaxTurns:    2,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       10,
-		Height:      10,
+		MaxPlayers: 2,
+		MaxTurns:   2,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      10,
+		Height:     10,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	bm := NewBotManager(engine, rm, nil)
@@ -329,11 +329,11 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 
 func TestViewerWithBots(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  6,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 6,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 

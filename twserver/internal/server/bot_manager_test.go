@@ -17,11 +17,11 @@ func mustCreateBot(name string, strategy BotStrategy, seed int64) PlayerAgent {
 
 func TestNewBotManager(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	bm := NewBotManager(engine, rm, nil)
@@ -36,11 +36,11 @@ func TestNewBotManager(t *testing.T) {
 
 func TestBotManager_StartBotsOnDemand(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 
@@ -70,11 +70,11 @@ func TestBotManager_StartBotsOnDemand(t *testing.T) {
 
 func TestBotManager_StartBotsOnDemand_ExceedsMaxPlayers(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 
@@ -93,11 +93,11 @@ func TestBotManager_StartBotsOnDemand_ExceedsMaxPlayers(t *testing.T) {
 
 func TestBotManager_Shutdown(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 
@@ -129,11 +129,11 @@ func TestBotManager_Shutdown(t *testing.T) {
 
 func TestBotManager_LogEntries(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	bm := NewBotManager(engine, rm, nil)
@@ -147,11 +147,11 @@ func TestBotManager_LogEntries(t *testing.T) {
 
 func TestBotManager_ConcurrentStartAndShutdown(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 

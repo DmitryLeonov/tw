@@ -155,9 +155,9 @@ func (e *Engine) Observation(playerID string) (*Observation, error) {
 		Width: e.cfg.Width, Height: e.cfg.Height, Energy: p.Energy, Score: p.Score,
 		AvailableActions: []string{"expand", "attack", "fortify", "pass"},
 		Cells:            make([]Cell, 0, len(e.cells)), Players: make([]PublicPlayer, 0, len(e.players)),
-		ExpandTargets:    e.expandTargets(playerID),
-		AttackTargets:    e.attackTargets(playerID),
-		FortifyTargets:   e.fortifyTargets(playerID),
+		ExpandTargets:  e.expandTargets(playerID),
+		AttackTargets:  e.attackTargets(playerID),
+		FortifyTargets: e.fortifyTargets(playerID),
 	}
 	for _, c := range e.cells {
 		o.Cells = append(o.Cells, *c)

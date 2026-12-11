@@ -8,11 +8,11 @@ import (
 func newTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	return NewEngine(Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 }
 
@@ -49,11 +49,11 @@ func TestJoin_DuplicateNameRejected(t *testing.T) {
 
 func TestJoin_FullMatch(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	_, err1 := e.Join("A")
 	if err1 != nil {
@@ -114,11 +114,11 @@ func TestSubmit_ReturnsAcceptedResult(t *testing.T) {
 
 func TestSubmit_GameOver(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    1,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -198,11 +198,11 @@ func TestResolveExpiredTurn_NoTimeout(t *testing.T) {
 
 func TestResolveExpiredTurn_AfterTimeout(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -218,11 +218,11 @@ func TestResolveExpiredTurn_AfterTimeout(t *testing.T) {
 
 func TestResolveExpiredTurn_AlreadyResolved(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  1,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 1,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	time.Sleep(200 * time.Millisecond)
@@ -238,11 +238,11 @@ func TestResolveExpiredTurn_AlreadyResolved(t *testing.T) {
 
 func TestTurnSignal_ClosedOnResolution(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -264,11 +264,11 @@ func TestTurnSignal_ClosedOnResolution(t *testing.T) {
 
 func TestTurnSignal_NewChannelAfterResolution(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -379,11 +379,11 @@ func TestIsGameOver_BeforeMaxTurns(t *testing.T) {
 
 func TestIsGameOver_AfterMaxTurns(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    2,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   2,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -403,11 +403,11 @@ func TestIsGameOver_AfterMaxTurns(t *testing.T) {
 
 func TestResultsForTurn(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
