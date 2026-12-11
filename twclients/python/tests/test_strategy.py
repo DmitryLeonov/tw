@@ -192,6 +192,24 @@ class TestSimpleStrategy:
         assert action.target.x == 5
         assert action.target.y == 5
 
+    def test_defensive_fortify_target_is_point_payload(self):
+        """The defensive fortify target must be a Point (x, y only) — same
+        contract as every other target and as the Go/C# clients. A Cell
+        object would leak owner/health/type into the wire payload."""
+        obs = make_observation(
+            owned_cells=[{"x": 5, "y": 5, "health": 2, "type": "base"}],
+            enemy_cells=[{"x": 4, "y": 5, "health": 3, "type": "normal"}],
+            neutral_cells=[],
+        )
+        action = self.strategy.decide(obs)
+        assert action.type == "fortify"
+        assert isinstance(action.target, Point)
+        assert action.to_dict() == {"type": "fortify", "target": {"x": 5, "y": 5}}
+        # Round-trip through the server-side shape must preserve the action.
+        restored = Action.from_dict(action.to_dict())
+        assert restored.type == "fortify"
+        assert restored.target == Point(5, 5)
+
     def test_passes_when_insufficient_energy_for_attack(self):
         """Strategy passes when energy < 2 and no expand possible."""
         obs = make_observation(

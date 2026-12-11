@@ -57,9 +57,12 @@ class SimpleStrategy(IGameStrategy):
         # losing all territory when under pressure from enemy counter-attacks.
         if weakest_health <= 3:
             # Priority 1: Fortify weakest cell (costs 2 energy).
+            # Target is a Point (x, y) — same as every other action target
+            # and as the Go/C# clients; passing the Cell object itself would
+            # serialize extra fields (owner/health/type) into the payload.
             if observation.energy >= 2:
                 logger.info("Fortifying (defensive, weakest=%d)", weakest_health)
-                return Action(type="fortify", target=weakest_cell)
+                return Action(type="fortify", target=Point(x=weakest_cell.x, y=weakest_cell.y))
             # Priority 2: Expand to recover territory (costs 1 energy).
             expand_target = self._find_expand_target(observation, owned)
             if expand_target is not None and observation.energy >= 1:
