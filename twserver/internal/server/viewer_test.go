@@ -22,6 +22,7 @@ func newTestViewerServer(t *testing.T) (*Viewer, *httptest.Server, func()) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
 	v := NewViewer(engine, bm)
 
@@ -262,6 +263,7 @@ func TestBuildViewerState(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
 	v := NewViewer(engine, bm)
 
@@ -300,6 +302,7 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 		Height:     10,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
 	v := NewViewer(engine, bm)
 
@@ -336,6 +339,7 @@ func TestViewerWithBots(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 
 	// Pre-build bot agents.
 	agents, err := BuildBotList(true, 6)

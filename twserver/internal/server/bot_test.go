@@ -282,6 +282,7 @@ func TestBotPlayer_DecisionTimeout_BlockedByContext(t *testing.T) {
 	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
 	gameStarted := make(chan struct{})
 	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
 	bp := newBotPlayer(blockingAgent{}, "p01", rm, engine, 100*time.Millisecond, &botLogger{}, 0, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -300,6 +301,7 @@ func TestBotPlayer_DecisionTimeout_HungStrategyTimedOut(t *testing.T) {
 	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
 	gameStarted := make(chan struct{})
 	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
 	bp := newBotPlayer(ignoringAgent{}, "p01", rm, engine, 100*time.Millisecond, &botLogger{}, 0, nil)
 
 	start := time.Now()
@@ -317,6 +319,7 @@ func TestBotPlayer_DecisionTimeout_NormalAgent(t *testing.T) {
 	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
 	gameStarted := make(chan struct{})
 	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
 	bp := newBotPlayer(agent, "p01", rm, engine, 2*time.Second, &botLogger{}, 0, nil)
 
 	action, err := bp.decide(context.Background(), &game.Observation{Turn: 0, Energy: 5})
@@ -332,6 +335,7 @@ func TestBotPlayer_DefaultDecisionTimeout(t *testing.T) {
 	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
 	gameStarted := make(chan struct{})
 	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
 	bp := newBotPlayer(ignoringAgent{}, "p01", rm, engine, 0, &botLogger{}, 0, nil)
 	if bp.decisionTimeout != defaultBotDecisionTimeout {
 		t.Errorf("expected default %v, got %v", defaultBotDecisionTimeout, bp.decisionTimeout)

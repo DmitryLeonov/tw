@@ -17,7 +17,10 @@ func newTestRoundManager(t *testing.T) (*RoundManager, *game.Engine) {
 		Width:      20,
 		Height:     20,
 	})
-	return NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }()), engine
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	// Game over writes a results file; keep test artifacts out of the repo.
+	rm.SetResultsDir(t.TempDir())
+	return rm, engine
 }
 
 // --- Connect / Disconnect ---
@@ -142,6 +145,7 @@ func TestSubmitAction_GameOver(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	defer rm.Shutdown()
 
 	engine.Join("Alice")
@@ -307,6 +311,7 @@ func TestGameOverHandler_CanStopWithoutDeadlock(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	defer rm.Shutdown()
 
 	stopped := make(chan struct{})
@@ -558,6 +563,10 @@ func TestSubmitAction_DropsClosedConnection(t *testing.T) {
 func TestRoundManager_ConcurrentControlRace(t *testing.T) {
 	rm, engine := newTestRoundManager(t)
 	engine.Join("Alice")
+	// Fixed temp dir: t.TempDir() must not be called from the racing
+	// goroutines (one dir per call would leak; t must stay on the test
+	// goroutine).
+	raceResultsDir := t.TempDir()
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
@@ -575,7 +584,7 @@ func TestRoundManager_ConcurrentControlRace(t *testing.T) {
 				rm.Resume()
 				rm.ConnectBot("p01")
 				rm.Generation("p01")
-				rm.SetResultsDir("results")
+				rm.SetResultsDir(raceResultsDir)
 				rm.SetGameOverHandler(func() {})
 				rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0}, nil)
 				<-rm.Ready()
@@ -609,6 +618,7 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 	// gameStarted is NOT closed: run() stays in the waiting phase and does
 	// not drain actionCh, so queue occupancy is deterministic.
 	rm := NewRoundManager(engine, make(chan struct{}))
+	rm.SetResultsDir(t.TempDir())
 	defer rm.Shutdown()
 
 	outbound := rm.register("p01", nil, false)

@@ -24,6 +24,7 @@ func TestNewBotManager(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
 
 	if bm == nil {
@@ -43,6 +44,7 @@ func TestBotManager_StartBotsOnDemand(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 
 	agents := []PlayerAgent{
 		mustCreateBot("Bot-1", StrategyRandom, 1),
@@ -77,6 +79,7 @@ func TestBotManager_StartBotsOnDemand_ExceedsMaxPlayers(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 
 	agents := []PlayerAgent{
 		mustCreateBot("Bot-1", StrategyRandom, 1),
@@ -100,6 +103,7 @@ func TestBotManager_Shutdown(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 
 	agents := []PlayerAgent{
 		mustCreateBot("Bot-1", StrategyRandom, 1),
@@ -136,6 +140,7 @@ func TestBotManager_LogEntries(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
 
 	// Log entries should be empty initially.
@@ -154,6 +159,7 @@ func TestBotManager_ConcurrentStartAndShutdown(t *testing.T) {
 		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 
 	agents := []PlayerAgent{
 		mustCreateBot("Bot-1", StrategyRandom, 1),

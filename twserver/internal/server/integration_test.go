@@ -24,6 +24,8 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 		Height:     20,
 	})
 	srv := New(engine)
+	// Game over writes a results file; keep test artifacts out of the repo.
+	srv.rounds.SetResultsDir(t.TempDir())
 	// Manually start the game so the round manager's run loop can proceed.
 	srv.StartGame()
 	mux := http.NewServeMux()
