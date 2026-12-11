@@ -91,7 +91,9 @@ twclients/csharp/
 ├── Strategy/
 │   ├── IGameStrategy.cs         # Интерфейс стратегии
 │   └── SimpleStrategy.cs        # Простая стратегия
-├── Tests/StrategyTests.cs       # Тесты стратегии
+├── Tests/
+│   ├── StrategyTests.cs         # Тесты стратегии (xUnit)
+│   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
 ├── config.json
 ├── build.sh / build.cmd         # Скрипты сборки
 ├── run.sh / run.cmd             # Скрипты запуска
@@ -446,16 +448,14 @@ cd twclients/python && uv run pytest tests/ -v
 
 ### 14.2 C#
 
-Тесты:
+Тесты в отдельном xUnit-проекте `Tests/TerritoryWars.Client.Tests.csproj`
+(xunit + Microsoft.NET.Test.Sdk, `ProjectReference` на основной проект;
+сам основной проект исключает `Tests/**` из своей компиляции):
 - `Tests/StrategyTests.cs` — Decide возвращает допустимый тип действия, пустые клетки, attack/expand/fortify/pass, оборонительный режим, ограничения по энергии.
 
-**Ограничение:** тестового проекта нет — файлы `Tests/**` исключены из сборки
-(`<Compile Remove="Tests\**" />`), пакет тестового фреймворка не подключён.
-Команда `dotnet test` не выполняет ничего. Чтобы тесты начали выполняться, нужен
-отдельный проект с xUnit.
-
 ```bash
-cd twclients/csharp && dotnet build && dotnet run -- --config config.json
+cd twclients/csharp && dotnet build && dotnet test Tests/
+cd twclients/csharp && dotnet run -- --config config.json
 ```
 
 ### 14.3 Go

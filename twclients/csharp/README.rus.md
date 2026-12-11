@@ -37,7 +37,9 @@ C#-клиент для игрового сервера Territory Wars, реал�
 - **IGameStrategy.cs** — Интерфейс стратегии. Определяет, как бот принимает решение о действии каждый ход.
 - **SimpleStrategy.cs** — Стратегия по умолчанию: оборонительный режим при здоровье слабойшей клетки ≤ 3 (fortify → expand → pass), иначе attack → expand → fortify → pass.
 - **Models/** — Классы данных, соответствующие JSON-контракту сервера.
-- **Tests/** — Юнит-тесты логики стратегии. Исключены из сборки (`<Compile Remove="Tests\**" />` в csproj), тестового проекта нет — `dotnet test` их не выполняет.
+- **Tests/** — Юнит-тесты логики стратегии. Отдельный xUnit-проект
+  (`Tests/TerritoryWars.Client.Tests.csproj`, ProjectReference на основной проект);
+  запуск: `dotnet test Tests/`. Основной проект исключает `Tests/**` из своей сборки.
 
 ## Установка
 
@@ -336,5 +338,6 @@ twclients/csharp/
 ├── build.sh / build.cmd          # Скрипты сборки
 ├── run.sh / run.cmd              # Скрипты запуска
 └── Tests/
-    └── StrategyTests.cs          # Юнит-тесты (исключены из билда, тестового проекта нет)
+    ├── StrategyTests.cs          # Юнит-тесты (xUnit)
+    └── TerritoryWars.Client.Tests.csproj  # Тестовый проект
 ```

@@ -24,7 +24,7 @@ This client connects to a Territory Wars game server, receives game state observ
 │  Observation, Cell, PublicPlayer, Action, etc.  │
 ├─────────────────────────────────────────────────┤
 │                  Tests/                          │
-│  StrategyTests (unit tests, excluded from build)│
+│  StrategyTests (xUnit project, dotnet test)     │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -37,7 +37,9 @@ This client connects to a Territory Wars game server, receives game state observ
 - **IGameStrategy.cs** — Strategy interface. Defines how a bot decides its action each turn.
 - **SimpleStrategy.cs** — Default strategy: defensive mode when the weakest owned cell has health ≤ 3 (fortify → expand → pass), otherwise attack → expand → fortify → pass.
 - **Models/** — Data classes matching the server's JSON API contract.
-- **Tests/** — Unit tests for strategy logic. They are excluded from the build (`<Compile Remove="Tests\**" />` in the csproj) and there is no test project, so `dotnet test` does not run them.
+- **Tests/** — Unit tests for strategy logic. Separate xUnit project
+  (`Tests/TerritoryWars.Client.Tests.csproj`, ProjectReference to the main project);
+  run with `dotnet test Tests/`. The main project excludes `Tests/**` from its own build.
 
 ## Installation
 
@@ -335,5 +337,6 @@ twclients/csharp/
 ├── build.sh / build.cmd          # Build scripts
 ├── run.sh / run.cmd              # Run scripts
 └── Tests/
-    └── StrategyTests.cs          # Unit tests (excluded from build, no test project)
+    ├── StrategyTests.cs          # Unit tests (xUnit)
+    └── TerritoryWars.Client.Tests.csproj  # Test project
 ```
