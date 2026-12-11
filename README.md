@@ -38,6 +38,12 @@ stale binaries. If a server from a previous session is still listening on
 (`kill -9 $(pgrep -f 'twserver/bin/server')`), since the server ignores
 SIGINT/SIGTERM by design.
 
+On Windows, `run.cmd` does the same and offers the identical numbered menu.
+If Windows Terminal (`wt`) is installed, the server and every client open in
+their own tab of a single Windows Terminal window — the server tab is created
+first and stays active, client tabs are created in the background. Without
+`wt`, each process gets its own console window.
+
 ### Manual start
 
 ```bash
@@ -206,7 +212,8 @@ done
 
 ## Interactive Console
 
-`run.sh` provides an interactive console after starting all processes:
+`run.sh` (and `run.cmd` on Windows — the menu is identical) provides an
+interactive console after starting all processes:
 
 ```
 === Server Console ===

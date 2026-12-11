@@ -9,6 +9,13 @@ REM   run.cmd --no-python  ^| skip Python clients
 REM   run.cmd --no-csharp  ^| skip C# clients
 REM   run.cmd --no-bots    ^| server without bots (clients play)
 REM   run.cmd --force-start| start game after clients register
+REM
+REM If Windows Terminal (wt) is installed, the server and every client run in
+REM their own tab of one Windows Terminal window; the server tab stays active,
+REM client tabs are created in the background (single wt call ending with
+REM "focus-tab -t 0"). Otherwise each process gets its own console window.
+REM The interactive menu at the end matches run.sh exactly
+REM (1 start, 2 stop, 3 pause, 4 resume, 5 state, 6 leaderboard, q quit).
 
 setlocal enabledelayedexpansion
 
@@ -71,15 +78,26 @@ if "%RUN_CSHARP%"=="true" (
     if errorlevel 1 echo WARNING: C# build failed, C# clients will be skipped
 )
 
+REM Windows Terminal gives one window with a tab per process; fall back to
+REM separate console windows when wt is not installed.
+set "USE_WT=false"
+where wt >nul 2>&1 && set "USE_WT=true"
+if "!USE_WT!"=="true" echo === Using Windows Terminal tabs ===
+
 REM Start server
 echo === Starting server ===
 if "%RUN_BOTS%"=="true" (
-    start "TW Server" /D "%SERVER_DIR%" "%SERVER_DIR%\bin\server.exe" -config "%SERVER_DIR%\config.json"
+    set "SERVER_CONFIG=%SERVER_DIR%\config.json"
     echo Server started [bots enabled]
 ) else (
-    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots": { "enabled": false } } > %TEMP%\server_nobots.json
-    start "TW Server" /D "%SERVER_DIR%" "%SERVER_DIR%\bin\server.exe" -config %TEMP%\server_nobots.json
-    echo Server started [no bots — clients play]
+    set "SERVER_CONFIG=%TEMP%\server_nobots.json"
+    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots": { "enabled": false } } > "!SERVER_CONFIG!"
+    echo Server started [no bots -- clients play]
+)
+if "!USE_WT!"=="true" (
+    wt -w tw new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!"
+) else (
+    start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
 )
 
 REM Wait for server
@@ -88,9 +106,14 @@ for /l %%i in (1,1,20) do (
     curl -s -m 2 http://localhost:8080/health >nul 2>&1 && echo Server is ready && goto :start_clients
     timeout /t 1 /nobreak >nul
 )
-echo Server may not be ready
+echo WARNING: server did not answer /health within 20s - it may have failed to start or bind the port.
 
 :start_clients
+REM In wt mode all client tabs are created in ONE wt call ending with
+REM "focus-tab -t 0": tabs appear in the background and the server tab
+REM (index 0, created first) stays active.
+if "!USE_WT!"=="true" goto :start_clients_wt
+
 REM Start Go clients
 if "%RUN_GO%"=="true" (
     echo === Starting %NUM_GO% Go clients ===
@@ -118,6 +141,36 @@ if "%RUN_CSHARP%"=="true" (
         echo   CSharpClient%%i started
     )
 )
+goto :clients_done
+
+:start_clients_wt
+set "WT_TABS="
+if "%RUN_GO%"=="true" (
+    echo === Starting %NUM_GO% Go clients ===
+    for /l %%i in (1,1,%NUM_GO%) do (
+        set "WT_TABS=!WT_TABS! new-tab --title GoClient%%i -d "%CLIENTS_DIR%\golang" cmd /c bin\client.exe --name GoClient%%i --config config.json ;"
+    )
+    echo   %NUM_GO% Go client tabs queued
+)
+if "%RUN_PYTHON%"=="true" (
+    echo === Starting %NUM_PYTHON% Python clients ===
+    for /l %%i in (1,1,%NUM_PYTHON%) do (
+        set "WT_TABS=!WT_TABS! new-tab --title PythonClient%%i -d "%CLIENTS_DIR%\python" cmd /c uv run python main.py --name PythonClient%%i --config config.json ;"
+    )
+    echo   %NUM_PYTHON% Python client tabs queued
+)
+if "%RUN_CSHARP%"=="true" (
+    echo === Starting %NUM_CSHARP% C# clients ===
+    for /l %%i in (1,1,%NUM_CSHARP%) do (
+        set "WT_TABS=!WT_TABS! new-tab --title CSharpClient%%i -d "%CLIENTS_DIR%\csharp" cmd /c dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name CSharpClient%%i --config config.json --strategy simple ;"
+    )
+    echo   %NUM_CSHARP% C# client tabs queued
+)
+REM Every entry in WT_TABS ends with " ;", so focus-tab directly follows the
+REM last new-tab. focus-tab -t is 0-based: -t 0 re-activates the server tab.
+wt -w tw !WT_TABS! focus-tab -t 0
+
+:clients_done
 
 REM If --force-start, wait for clients to register then start the game
 if "%RUN_FORCE_START%"=="true" (
@@ -146,10 +199,70 @@ echo C# clients:    %NUM_CSHARP% instances
 if "%RUN_BOTS%"=="true" (echo Bots:          server fills the remaining slots) else (echo Bots:          disabled --no-bots)
 echo.
 echo Viewer: http://localhost:8080/viewer
-echo Logs:   twserver\logs\server.log, twclients\{golang,python,csharp}\logs\<client_name>.log
-echo Press Ctrl+C to stop
+echo Logs:   twserver\logs\server.log, twclients\{golang,python,csharp}\logs\^<client_name^>.log
 
-REM Keep script alive
-:wait_loop
-timeout /t 5 /nobreak >nul
-goto :wait_loop
+REM Interactive console - sends commands to the server via REST API.
+REM Mirrors the run.sh console menu and the built-in server console commands.
+set "SERVER_URL=http://localhost:8080"
+
+:console_loop
+echo.
+echo === Server Console ===
+echo   1^) start  - start the game
+echo   2^) stop   - stop the game
+echo   3^) pause  - pause the game
+echo   4^) resume - resume the game
+echo   5^) state  - show game state
+echo   6^) leaderboard - show leaderboard
+echo   q^) quit   - stop all processes
+echo.
+set "CMD_OPT="
+set /p CMD_OPT=Command [1-6/q]: 
+if "!CMD_OPT!"=="1" goto :cmd_start
+if "!CMD_OPT!"=="2" goto :cmd_stop
+if "!CMD_OPT!"=="3" goto :cmd_pause
+if "!CMD_OPT!"=="4" goto :cmd_resume
+if "!CMD_OPT!"=="5" goto :cmd_state
+if "!CMD_OPT!"=="6" goto :cmd_leaderboard
+if /i "!CMD_OPT!"=="q" goto :cmd_quit
+if /i "!CMD_OPT!"=="quit" goto :cmd_quit
+echo Unknown command: !CMD_OPT!
+goto :console_loop
+
+:cmd_start
+echo Starting game...
+curl -s -m 10 -X POST !SERVER_URL!/api/v1/start || echo  FAIL
+goto :console_loop
+
+:cmd_stop
+echo Stopping game...
+curl -s -m 10 -X POST !SERVER_URL!/api/v1/stop || echo  FAIL
+goto :console_loop
+
+:cmd_pause
+echo Pausing game...
+curl -s -m 10 -X POST !SERVER_URL!/api/v1/pause || echo  FAIL
+goto :console_loop
+
+:cmd_resume
+echo Resuming game...
+curl -s -m 10 -X POST !SERVER_URL!/api/v1/resume || echo  FAIL
+goto :console_loop
+
+:cmd_state
+curl -s -m 10 !SERVER_URL!/api/v1/state
+goto :console_loop
+
+:cmd_leaderboard
+curl -s -m 10 !SERVER_URL!/api/v1/leaderboard
+goto :console_loop
+
+:cmd_quit
+echo Stopping all processes...
+curl -s -m 5 -X POST http://localhost:8080/api/v1/stop >nul 2>&1
+REM Kill the server and all clients we launched. The server ignores SIGTERM
+REM by design and in wt mode we do not own their PIDs, so match command lines.
+REM Patterns contain regex escapes so this PowerShell line cannot match itself.
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'bin\\server\.exe|client\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+echo All processes stopped.
+exit /b 0
