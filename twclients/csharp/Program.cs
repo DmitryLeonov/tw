@@ -44,33 +44,16 @@ var configuration = new ConfigurationBuilder()
     .AddEnvironmentVariables(prefix: "TERRITORYWARS_")
     .Build();
 
-// Resolve settings: CLI args > config file > defaults
-var baseUrl = serverUrl
-              ?? configuration["ServerUrl"]
-              ?? "http://localhost:8080";
-
-var name = playerName
-           ?? configuration["PlayerName"]
-           ?? "StudentBot";
-
-// CLI flag > config.json "Strategy" > default (AGENTS §11.4)
-strategyName = strategyName ?? configuration["Strategy"] ?? "Simple";
-
-var timeoutSeconds = int.Parse(
-    configuration["HttpTimeoutSeconds"]
-    ?? "10");
-
-var maxRetries = int.Parse(
-    configuration["MaxRetries"]
-    ?? "10");
-
-var logsDir = configuration["LogsDir"];
-var logFilePath = !string.IsNullOrWhiteSpace(logsDir)
-                   ? Path.Combine(logsDir, $"{name}.log")
-                   : (string?)null;
+// Resolve settings: CLI args > config file > defaults (see Config.cs, AGENTS §11.4)
+var cfg = ConfigLoader.Load(configuration, serverUrl, playerName, strategyName);
+var baseUrl = cfg.ServerUrl;
+var name = cfg.PlayerName;
+strategyName = cfg.Strategy;
+var timeoutSeconds = cfg.HttpTimeoutSeconds;
+var maxRetries = cfg.MaxRetries;
 
 // Initialize dual writer for Console + log file
-Logger.Init(logFilePath);
+Logger.Init(cfg.LogFilePath);
 
 Logger.WriteLine($"[CONFIG] Server: {baseUrl}");
 Logger.WriteLine($"[CONFIG] Player: {name}");

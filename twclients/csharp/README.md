@@ -318,6 +318,7 @@ twclients/csharp/
 ├── config.json
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file
+├── Config.cs                     # Settings resolution (CLI > config/env > defaults)
 ├── Api/
 │   └── GameApiClient.cs          # HTTP + WebSocket client
 ├── Game/

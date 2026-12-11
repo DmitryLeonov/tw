@@ -85,6 +85,7 @@ twclients/csharp/
 ├── Program.cs                   # Точка входа
 ├── TerritoryWars.Client.csproj
 ├── Logger.cs                    # Dual writer (Console + file)
+├── Config.cs                    # Разрешение настроек (CLI > config.json/env > defaults)
 ├── Api/GameApiClient.cs         # HTTP + WebSocket API
 ├── Game/GameLoop.cs             # Игровой цикл
 ├── Models/                      # Models (Observation, Cell, Action, etc.)
@@ -93,6 +94,7 @@ twclients/csharp/
 │   └── SimpleStrategy.cs        # Простая стратегия
 ├── Tests/
 │   ├── StrategyTests.cs         # Тесты стратегии (xUnit)
+│   ├── ConfigTests.cs           # Тесты конфигурации (xUnit)
 │   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
 ├── config.json
 ├── build.sh / build.cmd         # Скрипты сборки
@@ -452,6 +454,9 @@ cd twclients/python && uv run pytest tests/ -v
 (xunit + Microsoft.NET.Test.Sdk, `ProjectReference` на основной проект;
 сам основной проект исключает `Tests/**` из своей компиляции):
 - `Tests/StrategyTests.cs` — Decide возвращает допустимый тип действия, пустые клетки, attack/expand/fortify/pass, оборонительный режим, ограничения по энергии.
+- `Tests/ConfigTests.cs` — `ConfigLoader`: значения по умолчанию, чтение config.json,
+  переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные и
+  неположительные числа → defaults, путь лог-файла от имени игрока.
 
 ```bash
 cd twclients/csharp && dotnet build && dotnet test Tests/
