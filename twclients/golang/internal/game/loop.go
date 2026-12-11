@@ -207,12 +207,10 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *websocket.Conn, obs *m
 			break
 		}
 
-		// Wait for game to start (turn > 0) before sending actions.
-		if obs.Turn == 0 {
-			l.logger.Info("waiting for game to start (turn 0)...")
-			time.Sleep(1 * time.Second)
-			continue
-		}
+		// Turn 0 is the first playable turn: the engine accepts actions for it
+		// even before the game starts (they wait in the action queue until
+		// start). Do NOT wait for turn > 0 — that would hand bots a free
+		// first turn (twclients/AGENTS §6).
 
 		// Decide action.
 		action := l.strategy.Decide(obs)

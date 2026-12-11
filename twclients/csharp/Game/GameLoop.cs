@@ -50,18 +50,10 @@ public class GameLoop
                 Logger.WriteLine(
                     $"[GAME] Turn {observation.Turn} | Score: {observation.Score} | Energy: {observation.Energy}");
 
-                // Wait for game to start (turn > 0) before sending actions.
-                if (observation.Turn == 0)
-                {
-                    Logger.WriteLine("[INFO] Waiting for game to start (turn 0)...");
-                    await Task.Delay(1000, ct);
-                    observation = await _apiClient.GetObservationAsync(ct);
-                    if (observation.GameOver)
-                    {
-                        break;
-                    }
-                    continue;
-                }
+                // Turn 0 is the first playable turn: the engine accepts actions
+                // for it even before the game starts (they wait in the action
+                // queue until start). Do NOT wait for turn > 0 — that would
+                // hand bots a free first turn (twclients/AGENTS §6).
 
                 // Delegate to strategy to decide action
                 var action = _strategy.Decide(observation);

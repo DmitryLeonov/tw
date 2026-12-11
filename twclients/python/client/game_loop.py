@@ -57,14 +57,10 @@ class GameLoop:
 
             # --- Main loop ---
             while not observation.game_over:
-                # Wait for game to start (turn > 0) before sending actions.
-                if observation.turn == 0:
-                    logger.info("Waiting for game to start (turn 0)...")
-                    await asyncio.sleep(1)
-                    observation = await self._wait_for_observation()
-                    if observation is None:
-                        return
-                    continue
+                # Turn 0 is the first playable turn: the engine accepts
+                # actions for it even before the game starts (they wait in
+                # the action queue until start). Do NOT wait for turn > 0 —
+                # that would hand bots a free first turn (AGENTS §6).
 
                 # Decide action
                 action = self.strategy.decide(observation)
