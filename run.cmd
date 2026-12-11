@@ -9,6 +9,7 @@ REM   run.cmd --no-python  ^| skip Python clients
 REM   run.cmd --no-csharp  ^| skip C# clients
 REM   run.cmd --no-bots    ^| server without bots (clients play)
 REM   run.cmd --force-start| start game after clients register
+REM   run.cmd --no-browser | do not open the viewer in the default browser
 REM
 REM If Windows Terminal (wt) is installed, run.cmd reopens itself in a tab of
 REM a brand-new wt window ("wt -w new"): that console tab (with the menu) is
@@ -47,6 +48,7 @@ set RUN_GO=true
 set RUN_PYTHON=true
 set RUN_CSHARP=true
 set RUN_FORCE_START=false
+set RUN_BROWSER=true
 
 REM Parse flags (skip if no arguments)
 if "%*" neq "" (
@@ -56,6 +58,7 @@ if "%*" neq "" (
         if "%%a"=="--no-csharp" set RUN_CSHARP=false
         if "%%a"=="--no-bots" set RUN_BOTS=false
         if "%%a"=="--force-start" set RUN_FORCE_START=true
+        if "%%a"=="--no-browser" set RUN_BROWSER=false
     )
 )
 
@@ -139,10 +142,16 @@ if "!USE_WT!"=="true" (
 REM Wait for server
 echo Waiting for server to be ready...
 for /l %%i in (1,1,20) do (
-    curl -s -m 2 http://localhost:8080/health >nul 2>&1 && echo Server is ready && goto :start_clients
+    curl -s -m 2 http://localhost:8080/health >nul 2>&1 && goto :server_ready
     timeout /t 1 /nobreak >nul
 )
 echo WARNING: server did not answer /health within 20s - it may have failed to start or bind the port.
+goto :start_clients
+
+:server_ready
+echo Server is ready
+REM Open the viewer in the default browser once the server answers.
+if "%RUN_BROWSER%"=="true" start "" http://localhost:8080
 
 :start_clients
 REM In wt mode all client tabs are created in ONE wt call ending with

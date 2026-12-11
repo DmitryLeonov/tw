@@ -29,11 +29,16 @@ Territory Wars is a multiplayer game where players expand their territory on a t
 
 # Server + bots + clients, start game after registration
 ./run.sh --force-start
+
+# Same, but keep the browser closed
+./run.sh --no-browser
 ```
 
 The script builds the Go server and Go client before starting (plus the C#
 client via `dotnet publish` when `dotnet` is available), so it never launches
-stale binaries. If a server from a previous session is still listening on
+stale binaries. Once the server answers `/health`, the viewer is opened in the
+default browser (`http://localhost:8080`); disable this with `--no-browser`.
+If a server from a previous session is still listening on
 :8080, the script exits with an error — stop the old one first
 (`kill -9 $(pgrep -f 'twserver/bin/server')`), since the server ignores
 SIGINT/SIGTERM by design.
@@ -182,6 +187,7 @@ Action format:
 ./run.sh --no-python  # Skip Python clients
 ./run.sh --no-csharp  # Skip C# clients
 ./run.sh --force-start # Start game after clients register
+./run.sh --no-browser  # Do not open the viewer in the default browser
 ```
 
 At game start the server fills the remaining slots with built-in bots:
