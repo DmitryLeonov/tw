@@ -488,6 +488,13 @@ func (e *Engine) Status() map[string]any {
 	return map[string]any{"match_id": e.matchID, "turn": e.turn, "max_turns": e.cfg.MaxTurns, "game_over": e.gameOver, "players": len(e.players), "max_players": e.cfg.MaxPlayers, "pending_actions": len(e.pending)}
 }
 
+// Turn returns the current turn number.
+func (e *Engine) Turn() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.turn
+}
+
 // Players returns a copy of the players map.
 func (e *Engine) Players() map[string]*Player {
 	e.mu.RLock()

@@ -365,12 +365,10 @@ func (s *Server) Results(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	board := s.engine.Leaderboard()
-	turn := 0
-	if len(board) > 0 {
-		turn = board[0].Score
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"turn":        turn,
+		// Turn number, NOT the leader's score (previous bug: a leading
+		// player's score was reported as the turn).
+		"turn":        s.engine.Turn(),
 		"leaderboard": board,
 		"results":     s.engine.Results(),
 	})

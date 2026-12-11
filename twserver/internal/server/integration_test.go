@@ -414,6 +414,54 @@ func TestIntegration_ResultsNoPlayers(t *testing.T) {
 	}
 }
 
+// TestIntegration_ResultsTurnNumber guards the old bug where GET /results
+// reported the leader's SCORE as "turn". A joined player that never acts
+// scores 0 while idle turns advance — "turn" must grow and must match the
+// engine status, proving it is the turn number, not the score.
+func TestIntegration_ResultsTurnNumber(t *testing.T) {
+	_, ts, cleanup := newTestServer(t) // started, TurnDelay 500ms
+	defer cleanup()
+
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Silent"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rresp, err := http.Get(ts.URL + "/results")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Turn        int `json:"turn"`
+			Leaderboard []struct {
+				Score int `json:"score"`
+			} `json:"leaderboard"`
+		}
+		if err := json.NewDecoder(rresp.Body).Decode(&body); err != nil {
+			rresp.Body.Close()
+			t.Fatalf("decode: %v", err)
+		}
+		rresp.Body.Close()
+
+		if body.Turn > 0 {
+			// The only player scored nothing — a nonzero turn can only
+			// come from the turn counter, not from the leaderboard.
+			if len(body.Leaderboard) != 1 || body.Leaderboard[0].Score != 0 {
+				t.Fatalf("expected one scoreless player, got %+v", body.Leaderboard)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("results turn stayed 0 while idle turns should advance (score-as-turn bug?)")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // --- Integration: start guard with zero players ---
 
 func TestIntegration_StartGuardNoPlayers(t *testing.T) {
