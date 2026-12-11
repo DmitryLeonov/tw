@@ -11,14 +11,16 @@ REM   run.cmd --no-bots    ^| server without bots (clients play)
 REM   run.cmd --force-start| start game after clients register
 REM
 REM If Windows Terminal (wt) is installed, run.cmd reopens itself in a tab of
-REM a freshly created, uniquely named wt window: that console tab (with the
-REM menu) is created first, stays active, and the server and every client
-REM open in background tabs of the same window - each wt call ends with
-REM "focus-tab -t 0", returning focus to the console tab (tab 0).
+REM a brand-new wt window ("wt -w new"): that console tab (with the menu) is
+REM created first, stays active, and the server and every client open in
+REM background tabs of the same window. Inside a terminal tab "wt -w 0" always
+REM addresses the window hosting that tab, which is more reliable than window
+REM names (microsoft/terminal#17799: name lookup can miss and open stray
+REM windows instead of tabs). Each wt call ends with "focus-tab -t 0",
+REM returning focus to the console tab (tab 0).
 REM Without wt each process gets its own console window and run.cmd keeps
 REM running where it was started.
-REM Internal flag --in-wt (with --wt-window <name>) marks the reopened tab and
-REM prevents relaunch loops.
+REM Internal flag --in-wt marks the reopened tab and prevents relaunch loops.
 REM The interactive menu at the end matches run.sh exactly
 REM (1 start, 2 stop, 3 pause, 4 resume, 5 state, 6 leaderboard, q quit).
 
@@ -57,21 +59,21 @@ if "%*" neq "" (
     )
 )
 
-REM Internal: --in-wt marks the instance reopened inside the wt console tab;
-REM --wt-window <name> carries the name of the wt window created for it.
-set "TW_WIN="
-set "_PREV="
-for %%a in (%*) do (
-    if "%%a"=="--in-wt" set RUN_IN_WT=true
-    if "!_PREV!"=="--wt-window" set "TW_WIN=%%a"
-    set "_PREV=%%a"
-)
-if not defined TW_WIN set "TW_WIN=tw"
+REM Internal: --in-wt marks the instance reopened inside the wt console tab.
+for %%a in (%*) do if "%%a"=="--in-wt" set RUN_IN_WT=true
 
 REM Windows Terminal detection: when wt exists the script reopens itself in
 REM its tab (see relaunch below); otherwise each process gets its own window.
+REM wt is an app execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps;
+REM some systems drop that folder from PATH, so check it explicitly too.
 set "USE_WT=false"
+set "WT=wt"
 where wt >nul 2>&1 && set "USE_WT=true"
+if "!USE_WT!"=="false" if exist "%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe" (
+    set "USE_WT=true"
+    set "WT=%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe"
+)
+if "!USE_WT!"=="false" echo NOTE: Windows Terminal wt not found - processes will open in separate console windows.
 
 REM Refuse to run if a server from a previous session is still listening:
 REM the Go server ignores SIGINT/SIGTERM, so closing its window's Ctrl+C won't stop it.
@@ -81,20 +83,18 @@ curl -s -m 2 http://localhost:8080/health >nul 2>&1 && (
     exit /b 1
 )
 
-REM Self-relaunch into Windows Terminal: reopen this script (full flow:
-REM build, server, clients, menu console) in a tab of a freshly created,
-REM uniquely named wt window and let this outer instance exit. The unique
-REM window name guarantees this console tab is tab 0, so every later
-REM "focus-tab -t 0" can return focus from background tabs to this one.
+REM Self-relaunch into Windows Terminal: reopen this script (full flow: build,
+REM server, clients, menu console) in a tab of a brand-new wt window (-w new)
+REM and let this outer instance exit. The reopened instance is inside that
+REM window, so all its later "wt -w 0" calls address exactly this window.
 if not defined RUN_IN_WT (
     if "!USE_WT!"=="true" (
-        set "TW_WIN=tw!RANDOM!!RANDOM!"
         echo Reopening in a Windows Terminal window...
-        wt -w !TW_WIN! new-tab --title "TW Console" -d "%SCRIPT_DIR%" cmd /k call run.cmd --in-wt --wt-window !TW_WIN!
+        "%WT%" -w new new-tab --title "TW Console" -d "%SCRIPT_DIR%" cmd /k call "%~f0" --in-wt
         exit /b 0
     )
 )
-if defined RUN_IN_WT echo === Running in Windows Terminal tab of window !TW_WIN! ===
+if defined RUN_IN_WT echo === Running in a Windows Terminal window - other tabs open in background ===
 
 REM Build server
 echo === Building server ===
@@ -129,9 +129,9 @@ if "%RUN_BOTS%"=="true" (
     echo Server started [no bots -- clients play]
 )
 if "!USE_WT!"=="true" (
-    REM Server tab in the background: focus-tab -t 0 returns focus to this
-    REM console tab (tab 0 of the window created by the self-relaunch).
-    wt -w !TW_WIN! new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!" ; focus-tab -t 0
+    REM Server tab in the background: -w 0 is the window hosting this console
+    REM tab, and focus-tab -t 0 returns focus to that tab (tab 0).
+    "%WT%" -w 0 new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!" ; focus-tab -t 0
 ) else (
     start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
 )
@@ -203,8 +203,9 @@ if "%RUN_CSHARP%"=="true" (
     echo   %NUM_CSHARP% C# client tabs queued
 )
 REM Every entry in WT_TABS ends with " ;", so focus-tab directly follows the
-REM last new-tab. focus-tab -t is 0-based: -t 0 re-activates this console tab.
-wt -w !TW_WIN! !WT_TABS! focus-tab -t 0
+REM last new-tab. -w 0 keeps all tabs in this window; focus-tab -t is 0-based,
+REM so -t 0 re-activates this console tab.
+"%WT%" -w 0 !WT_TABS! focus-tab -t 0
 
 :clients_done
 
