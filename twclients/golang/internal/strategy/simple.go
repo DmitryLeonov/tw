@@ -10,10 +10,10 @@ import (
 // SimpleStrategy implements a basic heuristic-based decision loop.
 //
 // Priority order:
-//   1. Attack an adjacent enemy cell (if energy >= 2 and weakest cell health > 3).
-//   2. Expand into an adjacent neutral cell (if energy >= 1).
-//   3. Fortify the weakest owned cell (if energy >= 2).
-//   4. Pass.
+//  1. Attack an adjacent enemy cell (if energy >= 2 and weakest cell health > 3).
+//  2. Expand into an adjacent neutral cell (if energy >= 1).
+//  3. Fortify the weakest owned cell (if energy >= 2).
+//  4. Pass.
 //
 // Defensive fallback: when weakest cell health <= 3, attack is skipped.
 // Priority becomes: fortify weakest > expand > pass.

@@ -62,10 +62,10 @@ type JoinResponse struct {
 
 // Event is a server-to-client event received over WebSocket.
 type Event struct {
-	Type    string      `json:"type"`
-	Turn    int         `json:"turn,omitempty"`
-	Message string      `json:"message,omitempty"`
-	Results []Result    `json:"results,omitempty"`
+	Type    string   `json:"type"`
+	Turn    int      `json:"turn,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Results []Result `json:"results,omitempty"`
 }
 
 // Result is a single action result in a turn.
