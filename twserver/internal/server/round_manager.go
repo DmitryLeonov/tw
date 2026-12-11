@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,13 @@ type clientState struct {
 	// bot marks players that have no WebSocket connection (built-in bots).
 	// Events are not enqueued for them because nobody would drain the queue.
 	bot bool
+	// pending counts this player's actions sitting in the inbound queue but
+	// not yet processed by run(). Bounded per player so one flooding client
+	// cannot occupy the shared queue and delay everyone else's turns.
+	pending int
+	// overflowLogged suppresses a log flood from a persistently flooding
+	// client: the first rejection per connection generation is logged.
+	overflowLogged bool
 }
 
 // RoundManager is the single authoritative coordinator for game rounds.
@@ -72,6 +80,8 @@ type RoundManager struct {
 
 	resultsDir      string // directory for saving results files
 	gameOverHandler func() // called when game ends (max turns) — triggers full server stop
+
+	maxPending int // per-player inbound action cap (0 -> defaultMaxPendingActions)
 }
 
 type playerAction struct {
@@ -82,6 +92,12 @@ type playerAction struct {
 	// action if the player's current generation differs (stale connection).
 	gen int64
 }
+
+// defaultMaxPendingActions bounds how many actions of ONE player may sit in
+// the inbound queue unprocessed. A client exceeding it gets an ERROR per
+// rejected action (the shared queue stays fair for everyone else); the
+// first rejection per connection generation is logged.
+const defaultMaxPendingActions = 8
 
 func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManager {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -95,6 +111,7 @@ func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManag
 		ready:       make(chan struct{}),
 		pauseCh:     make(chan struct{}),
 		resultsDir:  "results",
+		maxPending:  defaultMaxPendingActions,
 	}
 	rm.wg.Add(1)
 	go rm.run()
@@ -351,6 +368,9 @@ mainLoop:
 			if cs == nil || cs.closed || cs.generation != pa.gen {
 				rm.mu.Unlock()
 				continue
+			}
+			if cs.pending > 0 {
+				cs.pending-- // action leaves the inbound queue
 			}
 			rm.mu.Unlock()
 
@@ -639,6 +659,28 @@ func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage, ou
 	}
 	gen := cs.generation
 	ctx := rm.ctx
+	maxPending := rm.maxPending
+	if maxPending <= 0 {
+		maxPending = defaultMaxPendingActions
+	}
+	if cs.pending >= maxPending {
+		// Per-player fairness cap: the shared inbound queue must not be
+		// occupied by one flooding client. Reject with ERROR (every action
+		// gets a response) and log only the first rejection per connection.
+		first := !cs.overflowLogged
+		cs.overflowLogged = true
+		rm.mu.Unlock()
+		if first {
+			log.Printf("player %s exceeded %d unprocessed actions — further actions rejected until the queue drains", playerID, maxPending)
+		}
+		rm.enqueue(playerID, game.Event{
+			Type:    "ERROR",
+			Turn:    msg.Turn,
+			Message: "too many pending actions — wait for the current turn to resolve",
+		})
+		return
+	}
+	cs.pending++
 	rm.mu.Unlock()
 
 	select {

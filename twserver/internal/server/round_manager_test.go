@@ -595,3 +595,41 @@ func TestRoundManager_ConcurrentControlRace(t *testing.T) {
 	wg.Wait()
 	rm.Shutdown()
 }
+
+// --- Per-player inbound cap (fairness of the shared action queue) ---
+
+func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	// gameStarted is NOT closed: run() stays in the waiting phase and does
+	// not drain actionCh, so queue occupancy is deterministic.
+	rm := NewRoundManager(engine, make(chan struct{}))
+	defer rm.Shutdown()
+
+	outbound := rm.register("p01", nil, false)
+
+	const overflow = 5
+	for i := 0; i < defaultMaxPendingActions+overflow; i++ {
+		rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound)
+	}
+
+	if n := len(rm.actionCh); n != defaultMaxPendingActions {
+		t.Errorf("expected %d queued actions, got %d", defaultMaxPendingActions, n)
+	}
+
+	// Every rejected action must still get an ERROR response.
+	var errs int
+	for len(outbound) > 0 {
+		if ev := <-outbound; ev.Type == "ERROR" {
+			errs++
+		}
+	}
+	if errs != overflow {
+		t.Errorf("expected %d ERROR responses, got %d", overflow, errs)
+	}
+}
