@@ -74,7 +74,8 @@ twclients/python/
 └── tests/
     ├── test_api.py
     ├── test_models.py
-    └── test_strategy.py
+    ├── test_strategy.py
+    └── test_game_loop.py
 ```
 
 ### 3.3 C#-клиент
@@ -438,6 +439,10 @@ cd twclients/python && uv run pytest tests/ -v
 - `test_api.py` — URL construction (http→ws, https→wss, trailing slash, port).
 - `test_models.py` — serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event).
 - `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback).
+- `test_game_loop.py` — игровой цикл на mock-API: reconnect с re-join под новым
+  токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на
+  неожиданной ошибке re-join, потеря соединения при ожидании OBSERVATION,
+  обновление токена в API-клиенте, настройка логирования (stdout + файл).
 
 ### 14.2 C#
 
@@ -457,8 +462,9 @@ cd twclients/csharp && dotnet build && dotnet run -- --config config.json
 
 Go-клиент имеет тесты загрузки конфигурации: `internal/config/config_test.go`
 (значения по умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
-Стратегия `SimpleStrategy` отдельных тестов не имеет и тестируется косвенно через
-серверные интеграционные тесты.
+Стратегия `SimpleStrategy` тестируется в `internal/strategy/simple_test.go`
+(приоритеты attack/expand/fortify/pass, пороги энергии, оборонительная ветка,
+торическая смежность, пустое владение).
 
 ```bash
 cd twclients/golang && go test ./...
