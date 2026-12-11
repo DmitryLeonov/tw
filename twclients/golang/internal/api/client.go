@@ -226,7 +226,9 @@ func (c *Client) ConnectWebSocket(ctx context.Context) (*websocket.Conn, error) 
 		wsFullURL = "ws://" + fullURL[len("http://"):]
 	}
 
-	c.logger.Info("WebSocket URL", "url", wsFullURL)
+	// Never log the full URL: it carries ?token=..., and tokens must not
+	// appear in stdout or log files. Log only the token-free endpoint.
+	c.logger.Info("WebSocket URL", "url", strings.Split(wsFullURL, "?")[0])
 
 	dialer := websocket.Dialer{
 		HandshakeTimeout: c.timeout,
