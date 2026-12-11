@@ -28,6 +28,13 @@ type Server struct {
 	gameStarted    chan struct{}
 }
 
+// maxRequestBodyBytes bounds the body of every HTTP request
+// (twserver/AGENTS §5 rule 4; api-spec "Общие положения": the body limit
+// is global, not per-endpoint). Join reads it while decoding; the
+// body-less console endpoints wrap it so a future handler change cannot
+// silently drop the limit.
+const maxRequestBodyBytes = 4096
+
 func New(e *game.Engine) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	gameStarted := make(chan struct{})
@@ -121,6 +128,9 @@ func (s *Server) Stop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden — console commands allowed from localhost only", http.StatusForbidden)
 		return
 	}
+	if !limitBody(w, r) {
+		return
+	}
 	log.Printf("Game stopped via /api/v1/stop — invalidating tokens and disconnecting clients")
 	s.StopGame()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "game stopped"})
@@ -178,6 +188,9 @@ func (s *Server) PauseHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden — console commands allowed from localhost only"})
 		return
 	}
+	if !limitBody(w, r) {
+		return
+	}
 	s.Pause()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "game paused"})
 }
@@ -190,6 +203,9 @@ func (s *Server) ResumeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isLocalhost(r.RemoteAddr) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden — console commands allowed from localhost only"})
+		return
+	}
+	if !limitBody(w, r) {
 		return
 	}
 	s.Resume()
@@ -302,7 +318,7 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
@@ -321,6 +337,9 @@ func (s *Server) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isLocalhost(r.RemoteAddr) {
 		http.Error(w, "forbidden — console commands allowed from localhost only", http.StatusForbidden)
+		return
+	}
+	if !limitBody(w, r) {
 		return
 	}
 	if err := s.canStartGame(); err != nil {
@@ -464,6 +483,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// limitBody enforces maxRequestBodyBytes on a request (api-spec "Общие
+// положения": the limit is global). It bounds r.Body with MaxBytesReader
+// and rejects an oversized declared body with 413 before the handler
+// does any work. Returns false when the response has already been
+// written. Endpoints that parse the body (Join) get the bound through
+// MaxBytesReader; body-less console endpoints are protected by the
+// declared-length check (an undeclared/chunked body is never read by
+// those handlers, so it cannot consume server resources).
+func limitBody(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	if r.ContentLength > maxRequestBodyBytes {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return false
+	}
+	return true
 }
 
 func intEnvDefault(key string, fallback int) int {

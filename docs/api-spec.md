@@ -6,7 +6,9 @@
 - Все JSON-поля используют `snake_case`.
 - Ответы сервера — `application/json`.
 - Токен передаётся через `Authorization: Bearer <token>` header или query parameter `?token=`.
-- Размер тела запроса ограничен 4096 байт (`http.MaxBytesReader`).
+- Размер тела запроса ограничен 4096 байт (`http.MaxBytesReader`) для всех
+  POST-эндпоинтов. Превышение объявленного размера (`Content-Length`) — `413`;
+  на эндпоинтах с JSON-телом превышение проявляется как ошибка парсинга — `400`.
 
 ## 2. Health Check
 

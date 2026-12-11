@@ -35,6 +35,10 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 	mux.HandleFunc("/state", srv.State)
 	mux.HandleFunc("/leaderboard", srv.Leaderboard)
 	mux.HandleFunc("/results", srv.Results)
+	mux.HandleFunc("/start", srv.Start)
+	mux.HandleFunc("/stop", srv.Stop)
+	mux.HandleFunc("/pause", srv.PauseHTTP)
+	mux.HandleFunc("/resume", srv.ResumeHTTP)
 	ts := httptest.NewServer(mux)
 	cleanup := func() {
 		srv.Shutdown()
@@ -556,4 +560,50 @@ func TestIntegration_IdleTurnsAdvance(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("turn did not advance within 5s while game was idle")
+}
+
+// --- Integration: global POST body size limit (api-spec "Общие положения") ---
+
+func TestIntegration_PostBodySizeLimit(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	// Declared oversized bodies must be rejected with 413 before the
+	// handler touches them (console endpoints ignore bodies entirely,
+	// so without the check the limit would be unenforced there).
+	// Fresh reader per request: a shared one is exhausted after the first POST.
+	for _, path := range []string{"/start", "/stop", "/pause", "/resume"} {
+		oversized := strings.NewReader(strings.Repeat("x", maxRequestBodyBytes+1))
+		resp, err := http.Post(ts.URL+path, "application/json", oversized)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Errorf("POST %s with oversized body: expected 413, got %d", path, resp.StatusCode)
+		}
+	}
+
+	// JSON-parsing endpoint: oversized body fails the bounded decode → 400.
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"`+strings.Repeat("x", maxRequestBodyBytes)+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("POST /join with oversized body: expected 400, got %d", resp.StatusCode)
+	}
+
+	// Normal (empty-body) console commands keep working.
+	for _, path := range []string{"/pause", "/resume"} {
+		resp, err := http.Post(ts.URL+path, "application/json", http.NoBody)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("POST %s with empty body: expected 200, got %d", path, resp.StatusCode)
+		}
+	}
 }
