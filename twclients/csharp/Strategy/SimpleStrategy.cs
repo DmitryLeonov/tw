@@ -48,7 +48,7 @@ public class SimpleStrategy : IGameStrategy
             // Priority 1: Fortify weakest cell (costs 2 energy).
             if (observation.Energy >= 2)
             {
-                Console.WriteLine($"[STRATEGY] Fortifying weak cell at ({weakestCell.X}, {weakestCell.Y}) health={weakestHealth}");
+                Logger.WriteLine($"[STRATEGY] Fortifying weak cell at ({weakestCell.X}, {weakestCell.Y}) health={weakestHealth}");
                 return new TerritoryWars.Models.Action
                 {
                     Type = "fortify",
@@ -60,14 +60,14 @@ public class SimpleStrategy : IGameStrategy
                 c.Owner == string.Empty);
             if (neutralCell != null && observation.Energy >= 1)
             {
-                Console.WriteLine($"[STRATEGY] Expanding to recover territory (weakest health={weakestHealth})");
+                Logger.WriteLine($"[STRATEGY] Expanding to recover territory (weakest health={weakestHealth})");
                 return new TerritoryWars.Models.Action
                 {
                     Type = "expand",
                     Target = new Point { X = neutralCell.X, Y = neutralCell.Y }
                 };
             }
-            Console.WriteLine($"[STRATEGY] Passing (defensive: weakest health={weakestHealth})");
+            Logger.WriteLine($"[STRATEGY] Passing (defensive: weakest health={weakestHealth})");
             return new TerritoryWars.Models.Action { Type = "pass" };
         }
 
@@ -76,7 +76,7 @@ public class SimpleStrategy : IGameStrategy
             c.Owner != string.Empty && c.Owner != observation.PlayerId);
         if (enemyCell != null)
         {
-            Console.WriteLine($"[STRATEGY] Attacking enemy at ({enemyCell.X}, {enemyCell.Y})");
+            Logger.WriteLine($"[STRATEGY] Attacking enemy at ({enemyCell.X}, {enemyCell.Y})");
             return new TerritoryWars.Models.Action
             {
                 Type = "attack",
@@ -89,7 +89,7 @@ public class SimpleStrategy : IGameStrategy
             c.Owner == string.Empty);
         if (neutralCell2 != null)
         {
-            Console.WriteLine($"[STRATEGY] Expanding to neutral at ({neutralCell2.X}, {neutralCell2.Y})");
+            Logger.WriteLine($"[STRATEGY] Expanding to neutral at ({neutralCell2.X}, {neutralCell2.Y})");
             return new TerritoryWars.Models.Action
             {
                 Type = "expand",
@@ -100,7 +100,7 @@ public class SimpleStrategy : IGameStrategy
         // Priority 3: Fortify our weakest cell if health <= 3
         if (weakestCell != null && weakestCell.Health <= 3)
         {
-            Console.WriteLine($"[STRATEGY] Fortifying our cell at ({weakestCell.X}, {weakestCell.Y})");
+            Logger.WriteLine($"[STRATEGY] Fortifying our cell at ({weakestCell.X}, {weakestCell.Y})");
             return new TerritoryWars.Models.Action
             {
                 Type = "fortify",
@@ -109,7 +109,7 @@ public class SimpleStrategy : IGameStrategy
         }
 
         // No valid action available
-        Console.WriteLine("[STRATEGY] Passing (no valid action)");
+        Logger.WriteLine("[STRATEGY] Passing (no valid action)");
         return new TerritoryWars.Models.Action { Type = "pass" };
     }
 

@@ -73,12 +73,12 @@ public class GameApiClient : IDisposable
         }
         catch (HttpRequestException ex)
         {
-            Console.WriteLine($"[ERROR] HTTP request failed: {ex.Message}");
+            Logger.WriteLine($"[ERROR] HTTP request failed: {ex.Message}");
             throw;
         }
         catch (TaskCanceledException)
         {
-            Console.WriteLine("[ERROR] Request timed out.");
+            Logger.WriteLine("[ERROR] Request timed out.");
             throw;
         }
     }
@@ -105,7 +105,7 @@ public class GameApiClient : IDisposable
         await _webSocket.SendAsync(segment, WebSocketMessageType.Text,
             true, ct);
 
-        Console.WriteLine($"[INFO] Submitted action: {json}");
+        Logger.WriteLine($"[INFO] Submitted action: {json}");
     }
 
     /// <summary>
@@ -134,12 +134,12 @@ public class GameApiClient : IDisposable
         }
         catch (HttpRequestException ex)
         {
-            Console.WriteLine($"[ERROR] Leaderboard request failed: {ex.Message}");
+            Logger.WriteLine($"[ERROR] Leaderboard request failed: {ex.Message}");
             throw;
         }
         catch (TaskCanceledException)
         {
-            Console.WriteLine("[ERROR] Leaderboard request timed out.");
+            Logger.WriteLine("[ERROR] Leaderboard request timed out.");
             throw;
         }
     }
@@ -195,7 +195,7 @@ public class GameApiClient : IDisposable
         var wsUri = $"{wsBase}/ws?token={_token}";
         _webSocket = new ClientWebSocket();
         await _webSocket.ConnectAsync(new Uri(wsUri), ct);
-        Console.WriteLine("[INFO] WebSocket connected.");
+        Logger.WriteLine("[INFO] WebSocket connected.");
 
         // Start background read loop to handle pings and buffer messages.
         // ClientWebSocket auto-responds to pings, but only if Receive is called.
@@ -223,7 +223,7 @@ public class GameApiClient : IDisposable
 
                 if (result.CloseStatus != null)
                 {
-                    Console.WriteLine("[WS] Connection closed by server.");
+                    Logger.WriteLine("[WS] Connection closed by server.");
                     break;
                 }
 
@@ -242,7 +242,7 @@ public class GameApiClient : IDisposable
                         new ArraySegment<byte>(buffer), ct);
                     if (result.CloseStatus != null)
                     {
-                        Console.WriteLine("[WS] Connection closed during fragment.");
+                        Logger.WriteLine("[WS] Connection closed during fragment.");
                         return;
                     }
                     sb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
@@ -260,7 +260,7 @@ public class GameApiClient : IDisposable
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[WS] Read loop error: {ex.Message}");
+                Logger.WriteLine($"[WS] Read loop error: {ex.Message}");
                 break;
             }
         }
@@ -315,7 +315,7 @@ public class GameApiClient : IDisposable
                 switch (evt.Type)
                 {
                     case "ERROR":
-                        Console.WriteLine($"[WS] ERROR (turn {evt.Turn}): {evt.Message}");
+                        Logger.WriteLine($"[WS] ERROR (turn {evt.Turn}): {evt.Message}");
                         return new ActionResponse
                         {
                             Rejected = true,
@@ -323,7 +323,7 @@ public class GameApiClient : IDisposable
                         };
 
                     case "ACTION_ACCEPTED":
-                        Console.WriteLine($"[WS] Action accepted at turn {evt.Turn}");
+                        Logger.WriteLine($"[WS] Action accepted at turn {evt.Turn}");
                         return new ActionResponse { Accepted = true };
 
                     case "OBSERVATION":
