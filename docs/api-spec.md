@@ -688,7 +688,7 @@ GET /api/v1/viewer/history
 | Поле | По умолчанию |
 |------|-------------|
 | `port` | 8080 |
-| `max_players` | 20 |
+| `max_players` | 20 (минимум 1; значения < 1 приводятся к 1) |
 | `max_turns` | 200 |
 | `width` | 40 |
 | `height` | 40 |

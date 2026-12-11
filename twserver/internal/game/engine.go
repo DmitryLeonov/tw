@@ -36,8 +36,12 @@ type Engine struct {
 }
 
 func NewEngine(cfg Config) *Engine {
-	if cfg.MaxPlayers < 2 {
-		cfg.MaxPlayers = 30
+	// Lower bound 1: an explicit max_players: 1 is a legitimate solo match
+	// (useful for tests/debugging) and must be honoured. Only invalid
+	// values (< 1) are clamped — previously they were silently replaced
+	// by 30, turning a misconfigured max_players into a 30-slot match.
+	if cfg.MaxPlayers < 1 {
+		cfg.MaxPlayers = 1
 	}
 	if cfg.MaxTurns <= 0 {
 		cfg.MaxTurns = 200

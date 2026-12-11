@@ -18,6 +18,25 @@ func newTestEngine(t *testing.T) *Engine {
 
 // --- Join / Authenticate ---
 
+func TestNewEngine_ClampsMaxPlayersToLowerBound(t *testing.T) {
+	// Invalid max_players (< 1) clamps to 1 — not to 30 (old behavior:
+	// a misconfiguration silently opened 30 slots). An explicit
+	// max_players: 1 is a legitimate solo match and must be honoured.
+	for _, v := range []int{0, -5, 1} {
+		e := NewEngine(Config{MaxPlayers: v, MaxTurns: 5, Width: 10, Height: 10})
+		st := e.Status()
+		if st["max_players"] != 1 {
+			t.Fatalf("MaxPlayers=%d: expected max_players 1, got %v", v, st["max_players"])
+		}
+		if _, err := e.Join("A"); err != nil {
+			t.Fatalf("MaxPlayers=%d: first join: %v", v, err)
+		}
+		if _, err := e.Join("B"); err == nil {
+			t.Fatalf("MaxPlayers=%d: second join must fail (match is full)", v)
+		}
+	}
+}
+
 func TestJoin_ReturnsPlayerWithToken(t *testing.T) {
 	e := newTestEngine(t)
 	p, err := e.Join("Alice")
