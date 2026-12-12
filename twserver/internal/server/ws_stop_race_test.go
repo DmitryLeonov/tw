@@ -85,6 +85,74 @@ func TestStopGame_WSRegistrationAfterStopDoesNotLeak(t *testing.T) {
 	}
 }
 
+// TestWSHandler_ReconnectKeepsPlayerConnected (audit #150): the deferred
+// cleanup of a WS handler marked the player disconnected unconditionally,
+// even when its generation had already been superseded by a reconnect. The
+// stale handler then left connected:false in the viewer, Observation.players
+// and the leaderboard for the rest of the match. The generation fence that
+// Disconnect already applied must also fence SetConnected(false).
+func TestWSHandler_ReconnectKeepsPlayerConnected(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2, MaxTurns: 200, TurnDelay: 100 * time.Millisecond, Width: 10, Height: 10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+	ts := httptest.NewServer(testMux(srv))
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	// Registration closes once the match starts (audit #79), so join first.
+	id, token := joinPlayer(t, ts, "Reconnector")
+	if _, err := srv.StartGame(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	conn1, err := dialWSRaw(ts, token)
+	if err != nil {
+		t.Fatalf("first dial: %v", err)
+	}
+
+	// Reconnect with the same token: register() closes the old outbound,
+	// the old handler's writer sends the close frame and the stale handler
+	// returns — its deferred cleanup now runs while the new connection
+	// (a newer generation) is already live.
+	conn2, err := dialWSRaw(ts, token)
+	if err != nil {
+		t.Fatalf("reconnect dial: %v", err)
+	}
+	defer conn2.Close()
+
+	conn1.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		if _, _, err := conn1.ReadMessage(); err != nil {
+			break
+		}
+	}
+	_ = conn1.Close()
+
+	// The stale handler's defer runs right after its reader exits. Poll
+	// the leaderboard: connected must never flip to false while the
+	// reconnected socket is live.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		connected := false
+		for _, p := range srv.engine.Leaderboard() {
+			if p.ID == id {
+				connected = p.Connected
+			}
+		}
+		if !connected {
+			t.Fatal("stale WS handler marked the reconnected player disconnected (audit #150)")
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // dialWSRaw is dialWS without the t.Fatalf: a rejected upgrade (401) is a
 // legitimate outcome of the race and must not fail the test from a
 // non-test goroutine.

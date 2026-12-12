@@ -637,8 +637,15 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 
 		if started {
-			s.rounds.Disconnect(p.ID, gen)
-			s.engine.SetConnected(p.ID, false)
+			// SetConnected(false) is fenced by the same generation check as
+			// Disconnect: after a reconnect the old handler's deferred
+			// cleanup must not mark the live connection's player
+			// disconnected (audit #150) — that stale "connected:false"
+			// stayed visible in the viewer, Observation.players and the
+			// leaderboard for the rest of the match.
+			if s.rounds.Disconnect(p.ID, gen) {
+				s.engine.SetConnected(p.ID, false)
+			}
 		}
 		_ = conn.Close()
 	}()

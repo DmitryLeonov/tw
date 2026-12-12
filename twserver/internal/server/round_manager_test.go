@@ -108,6 +108,31 @@ func TestDisconnect_StaleGenerationIgnored(t *testing.T) {
 	}
 }
 
+// TestDisconnect_ReturnsWhetherGenerationWasCurrent (audit #150): the
+// bool return lets the WS handler fence its deferred SetConnected(false)
+// on the same generation check as Disconnect — true only for the
+// generation that is still current.
+func TestDisconnect_ReturnsWhetherGenerationWasCurrent(t *testing.T) {
+	rm, _ := newTestRoundManager(t)
+	defer rm.Shutdown()
+
+	_, gen1 := rm.Connect("p01")
+	if !rm.Disconnect("p01", gen1) {
+		t.Fatal("Disconnect must return true for the current generation")
+	}
+	if rm.Disconnect("p01", gen1) {
+		t.Error("Disconnect must return false once the connection is already closed")
+	}
+
+	_, gen2 := rm.Connect("p01")
+	if rm.Disconnect("p01", gen1) {
+		t.Error("Disconnect must return false for a stale generation after a reconnect")
+	}
+	if !rm.Disconnect("p01", gen2) {
+		t.Error("Disconnect must return true for the new current generation")
+	}
+}
+
 // TestConnect_GenerationIsAtomicWithRegistration (audit #38): the WS
 // handler used to read the generation back in a second call after Connect.
 // A concurrent reconnect between the two calls handed the old handler the

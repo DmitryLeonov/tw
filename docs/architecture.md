@@ -108,7 +108,7 @@ RoundManager — единственный координатор раундов.
 | `NewRoundManager(engine, gameStarted)` | Создание RoundManager |
 | `Connect(playerID) (chan game.Event, int64)` | Подключение WS-игрока, возвращает outbound channel и generation |
 | `ConnectBot(playerID) int64` | Подключение встроенного бота (без WS), возвращает generation |
-| `Disconnect(playerID, generation)` | Отключение с проверкой generation |
+| `Disconnect(playerID, generation) bool` | Отключение с проверкой generation; `true` — только если generation ещё актуален (фенс для отложенной очистки WS-хендлера) |
 | `Forget(playerID)` | Снятие регистрации клиента |
 | `SubmitAction(playerID, msg)` | Постановка действия в общую inbound очередь (с поколением соединения) |
 | `SetActionOutcome(h)` | Колбэк результата действия для BotManager |

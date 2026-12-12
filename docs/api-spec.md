@@ -642,7 +642,10 @@ ws://localhost:8080/ws?token=<token>
 
 - При каждом переподключении generation монотонно увеличивается.
 - Старые соединения игнорируются (generation mismatch).
-- `Disconnect(playerID, generation)` — отключение с проверкой generation.
+- `Disconnect(playerID, generation)` — отключение с проверкой generation;
+  возвращает `true` только если generation ещё актуален — по этому же фенсу
+  отложенная очистка WS-хендлера снимает флаг `connected` (при реконнекте
+  старый хендлер не помечает живое соединение отключённым, audit #150).
 
 **Политика отключения (разрыв WS):**
 

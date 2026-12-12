@@ -315,12 +315,18 @@ func (rm *RoundManager) register(playerID string, bot bool) (chan game.Event, in
 // Disconnect marks a connection as closed. If this is still the current
 // connection for the player (generation match), the channel is closed.
 // Stale connections are silently ignored.
-func (rm *RoundManager) Disconnect(playerID string, gen int64) {
+// Disconnect closes the outbound channel of the given generation and fences
+// the generation. Returns true only when the given generation is still the
+// current one — the caller can then also touch shared player state (e.g. the
+// engine connected flag). A stale handler whose player already reconnected
+// gets false and must leave that state alone (audit #150, same fence as
+// DisconnectAndForget from audit #80).
+func (rm *RoundManager) Disconnect(playerID string, gen int64) bool {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	cs := rm.clients[playerID]
 	if cs == nil || cs.generation != gen || cs.closed {
-		return
+		return false
 	}
 	cs.closed = true
 	close(cs.outbound)
@@ -335,6 +341,7 @@ func (rm *RoundManager) Disconnect(playerID string, gen int64) {
 	// is removed, subsequent actions from this playerID are silently
 	// dropped. The entry stays so reconnect via Connect() works
 	// and the run() loop can still see the player.
+	return true
 }
 
 // Forget drops the connection bookkeeping of a player that no longer exists
