@@ -631,6 +631,22 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A match that ended naturally keeps its players and tokens until the
+	// operator stops it, but its event loop has already exited: an action
+	// arriving here would sit in the inbound queue forever and the client
+	// would wait for a verdict that can never be produced (the pending
+	// counter would not even drop, so the flood cap would answer
+	// "too many pending actions" for a game that is simply over). The
+	// handshake is refused the way /join is refused after the start; the
+	// client learns the real state from the HTTP state check it performs
+	// on a failed handshake (twclients/AGENTS §13.2, audit #177).
+	if s.engine.IsGameOver() {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "game is over — stop the match before reconnecting",
+		})
+		return
+	}
+
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
