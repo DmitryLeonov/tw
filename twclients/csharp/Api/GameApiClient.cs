@@ -433,7 +433,12 @@ public class GameApiClient : IDisposable
     /// </summary>
     public async Task<ActionResponse> WaitForActionResponseAsync(int turn, CancellationToken ct)
     {
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // Disposed with the method (§8 «все горутины имеют определённый
+        // жизненный цикл»): the linked source registers itself on the
+        // match-lifetime token, so an undisposed one stays reachable until
+        // the parent is released — one registration per turn for the whole
+        // match (audit #195).
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(10));
 
         var options = new JsonSerializerOptions
