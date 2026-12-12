@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +36,11 @@ type Server struct {
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 	gameStarted    chan struct{}
+	// stdinClosed is set by the console loop when stdin reaches EOF or is
+	// not readable at all. The game-over handler uses it to decide whether
+	// waiting for Enter makes sense: with no stdin there is nobody to press
+	// it, so the game is stopped immediately (twserver/AGENTS §15.5).
+	stdinClosed bool
 }
 
 // maxRequestBodyBytes bounds the body of every HTTP request
@@ -113,20 +117,21 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 		gameStarted:    gameStarted,
 	}
 
-	// Set game over handler: prompt Enter to stop.
+	// Game over: the server waits for Enter to stop (twserver/AGENTS §15.5).
+	// The Console goroutine is the sole stdin owner, so this handler must NOT
+	// read stdin itself — a second bufio.Scanner on os.Stdin would steal
+	// bytes from the console loop and the Enter press would reach neither
+	// reader reliably. The console loop turns Enter into StopGame; if stdin
+	// is closed (headless run, redirected /dev/null) nobody can press it and
+	// the game is stopped right away.
 	rm.SetGameOverHandler(func() {
-		log.Printf("Game over. Press Enter to stop the server.")
-		scanner := bufio.NewScanner(os.Stdin)
-		scanner.Scan()
-		// The game may have already been stopped via the stop API while we
-		// waited for Enter — engine.IsGameOver() is false after Reset().
-		if !s.engine.IsGameOver() {
-			log.Printf("Game already stopped. Waiting for start.")
+		if s.stdinIsClosed() {
+			log.Printf("Game over. Console stdin is closed — stopping the server.")
+			s.StopGame()
+			log.Printf("Server stopped. Waiting for start.")
 			return
 		}
-		log.Printf("Stopping server...")
-		s.StopGame()
-		log.Printf("Server stopped. Waiting for start.")
+		log.Printf("Game over. Press Enter to stop the server.")
 	})
 
 	v.StartMonitoring(ctx)
@@ -271,6 +276,21 @@ func (s *Server) resetGameStartedLocked() {
 	ch := make(chan struct{})
 	s.rounds.SetGameStarted(ch)
 	s.gameStarted = ch
+}
+
+// markStdinClosed records that stdin reached EOF, i.e. no console command or
+// Enter can ever arrive. Called by the console loop before it exits.
+func (s *Server) markStdinClosed() {
+	s.mu.Lock()
+	s.stdinClosed = true
+	s.mu.Unlock()
+}
+
+// stdinIsClosed reports whether the console has given up on stdin.
+func (s *Server) stdinIsClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stdinClosed
 }
 
 // GetViewer returns the Viewer instance, or nil if not configured.
