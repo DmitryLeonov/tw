@@ -10,14 +10,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"twserver/internal/game"
 )
 
 // clientState tracks per-player WebSocket connection state including a
 // generation counter that invalidates stale connections on reconnect.
+// The socket itself is owned by the WS handler in server.go: RoundManager
+// only closes the outbound queue, and the handler's writer goroutine drains
+// it, sends the close frame and closes the connection (audit #148).
 type clientState struct {
-	conn       *websocket.Conn
 	outbound   chan game.Event
 	generation int64
 	closed     bool
@@ -250,8 +251,8 @@ func (rm *RoundManager) reportOutcome(playerID string, turn int, actionType stri
 // If the player already has a connection, the old one is invalidated
 // (its generation is superseded). Returns the outbound event channel
 // that the WS writer goroutine reads from.
-func (rm *RoundManager) Connect(conn *websocket.Conn, playerID string) (chan game.Event, int64) {
-	ch, gen := rm.register(playerID, conn, false)
+func (rm *RoundManager) Connect(playerID string) (chan game.Event, int64) {
+	ch, gen := rm.register(playerID, false)
 
 	// Send CONNECTED and initial OBSERVATION.
 	rm.enqueue(playerID, game.Event{
@@ -275,7 +276,7 @@ func (rm *RoundManager) Connect(conn *websocket.Conn, playerID string) (chan gam
 // ConnectBot registers a built-in bot (no WebSocket) and returns its
 // connection generation.
 func (rm *RoundManager) ConnectBot(playerID string) int64 {
-	_, gen := rm.register(playerID, nil, true)
+	_, gen := rm.register(playerID, true)
 	return gen
 }
 
@@ -286,7 +287,7 @@ func (rm *RoundManager) ConnectBot(playerID string) int64 {
 // this generation for Disconnect/DisconnectAndForget: reading it back
 // afterwards is racy — a concurrent reconnect replaces the entry and the
 // stale handler would then evict the live connection (audit #38).
-func (rm *RoundManager) register(playerID string, conn *websocket.Conn, bot bool) (chan game.Event, int64) {
+func (rm *RoundManager) register(playerID string, bot bool) (chan game.Event, int64) {
 	rm.mu.Lock()
 
 	// Invalidate old connection if one exists (reconnect).
@@ -301,7 +302,6 @@ func (rm *RoundManager) register(playerID string, conn *websocket.Conn, bot bool
 
 	ch := make(chan game.Event, 256)
 	rm.clients[playerID] = &clientState{
-		conn:       conn,
 		outbound:   ch,
 		generation: gen,
 		closed:     false,
@@ -861,15 +861,18 @@ func (rm *RoundManager) cleanupAll() {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 
-	// Close all WS connections. No GAME_OVER needed — clients get
+	// Close all outbound queues. Do NOT close the sockets here: the WS
+	// writer goroutine owns the socket — it drains the queued events
+	// (including the GAME_OVER enqueued by broadcastGameOver just before
+	// this call), sends the close frame and only then the connection is
+	// closed (server.go). Closing here discarded the pending GAME_OVER
+	// and left clients with an abnormal 1006 close (audit #148).
+	// On the Stop path no GAME_OVER is queued — clients get
 	// "unauthorized" on reconnect because tokens were invalidated by Stop().
 	for _, cs := range rm.clients {
 		if !cs.closed {
 			cs.closed = true
 			close(cs.outbound)
-			if cs.conn != nil {
-				cs.conn.Close()
-			}
 		}
 	}
 	rm.clients = make(map[string]*clientState)

@@ -31,7 +31,7 @@ func TestConnect_SendsConnectedAndObservation(t *testing.T) {
 
 	engine.Join("Alice")
 
-	outbound, _ := rm.Connect(nil, "p01") // conn is nil but enqueue doesn't use it directly
+	outbound, _ := rm.Connect("p01")
 
 	// Drain events.
 	var events []game.Event
@@ -67,13 +67,13 @@ func TestConnect_GenerationIncrements(t *testing.T) {
 	rm, _ := newTestRoundManager(t)
 	defer rm.Shutdown()
 
-	_, gen1 := rm.Connect(nil, "p01")
+	_, gen1 := rm.Connect("p01")
 	if gen1 != 0 {
 		t.Errorf("expected generation == 0 for first connect, got %d", gen1)
 	}
 
 	// Simulate reconnect — generation should increment.
-	_, gen2 := rm.Connect(nil, "p01")
+	_, gen2 := rm.Connect("p01")
 	if gen2 <= gen1 {
 		t.Errorf("expected generation %d > %d, got %d", gen2, gen1, gen2)
 	}
@@ -83,10 +83,10 @@ func TestDisconnect_StaleGenerationIgnored(t *testing.T) {
 	rm, _ := newTestRoundManager(t)
 	defer rm.Shutdown()
 
-	_, gen1 := rm.Connect(nil, "p01")
+	_, gen1 := rm.Connect("p01")
 
 	// Reconnect to get a new generation.
-	outbound2, gen2 := rm.Connect(nil, "p01")
+	outbound2, gen2 := rm.Connect("p01")
 	if gen2 <= gen1 {
 		t.Fatalf("reconnect must increment the generation, got %d -> %d", gen1, gen2)
 	}
@@ -118,10 +118,10 @@ func TestConnect_GenerationIsAtomicWithRegistration(t *testing.T) {
 	rm, _ := newTestRoundManager(t)
 	defer rm.Shutdown()
 
-	outbound1, gen1 := rm.Connect(nil, "p01")
+	outbound1, gen1 := rm.Connect("p01")
 
 	// A reconnect lands before the old handler "captures" its generation.
-	outbound2, gen2 := rm.Connect(nil, "p01")
+	outbound2, gen2 := rm.Connect("p01")
 	if gen2 <= gen1 {
 		t.Fatalf("second connect must get a newer generation: %d -> %d", gen1, gen2)
 	}
@@ -156,8 +156,8 @@ func TestSubmitAction_SendsEvent(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1, _ := rm.Connect(nil, "p01")
-	rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect("p01")
+	rm.Connect("p02")
 
 	// Drain initial CONNECTED + OBSERVATION events.
 	for len(outbound1) > 0 {
@@ -197,8 +197,8 @@ func TestSubmitAction_GameOver(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1, _ := rm.Connect(nil, "p01")
-	outbound2, _ := rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect("p01")
+	outbound2, _ := rm.Connect("p02")
 
 	// Drain initial CONNECTED + OBSERVATION events.
 	for len(outbound1) > 0 {
@@ -279,7 +279,7 @@ func TestRestart_ReadyChannelNoDoubleClose(t *testing.T) {
 	defer rm.Shutdown()
 
 	engine.Join("Alice")
-	rm.Connect(nil, "p01")
+	rm.Connect("p01")
 	time.Sleep(100 * time.Millisecond)
 
 	// Two full stop/restart cycles, mirroring repeated stop/start games.
@@ -313,7 +313,7 @@ func TestStop_ForcedDoesNotInvokeGameOverHandler(t *testing.T) {
 	})
 
 	engine.Join("Alice")
-	rm.Connect(nil, "p01")
+	rm.Connect("p01")
 
 	// Give the loop a turn to start processing.
 	time.Sleep(100 * time.Millisecond)
@@ -369,8 +369,8 @@ func TestGameOverHandler_CanStopWithoutDeadlock(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1, _ := rm.Connect(nil, "p01")
-	outbound2, _ := rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect("p01")
+	outbound2, _ := rm.Connect("p02")
 	for len(outbound1) > 0 {
 		<-outbound1
 	}
@@ -398,8 +398,8 @@ func TestSubmitAction_EventOrdering(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1, _ := rm.Connect(nil, "p01")
-	rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect("p01")
+	rm.Connect("p02")
 
 	// Drain initial CONNECTED + OBSERVATION events.
 	for len(outbound1) > 0 {
@@ -481,7 +481,7 @@ func TestEnqueue_FullQueue(t *testing.T) {
 	defer rm.Shutdown()
 	rm.SetResultsDir(t.TempDir())
 
-	outbound, gen1 := rm.Connect(nil, "p01")
+	outbound, gen1 := rm.Connect("p01")
 
 	// Drain the CONNECTED and OBSERVATION events, then fill the channel
 	// to its exact capacity.
@@ -531,7 +531,7 @@ func TestEnqueue_FullQueue(t *testing.T) {
 
 	// A reconnect gets a fresh generation — the stale one must not be
 	// handed out again.
-	if _, gen2 := rm.Connect(nil, "p01"); gen2 <= gen1 {
+	if _, gen2 := rm.Connect("p01"); gen2 <= gen1 {
 		t.Errorf("reconnect generation = %d, want > %d", gen2, gen1)
 	}
 }
@@ -545,8 +545,8 @@ func TestRoundManager_ConcurrentSubmit(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1, _ := rm.Connect(nil, "p01")
-	rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect("p01")
+	rm.Connect("p02")
 
 	// Submit from multiple goroutines concurrently.
 	var wg sync.WaitGroup
@@ -589,10 +589,10 @@ func TestRun_DropsStaleGenerationAction(t *testing.T) {
 	engine.Join("Alice") // player p01 in the engine
 
 	// First connection becomes stale after the second register.
-	_, staleGen := rm.register("p01", nil, false)
+	_, staleGen := rm.register("p01", false)
 	// register returns the outbound channel and its generation; the
 	// second call supersedes the first.
-	current, curGen := rm.register("p01", nil, false)
+	current, curGen := rm.register("p01", false)
 	if curGen <= staleGen {
 		t.Fatalf("expected generation to increase, got %d -> %d", staleGen, curGen)
 	}
@@ -708,7 +708,7 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 	rm.SetResultsDir(t.TempDir())
 	defer rm.Shutdown()
 
-	outbound, _ := rm.register("p01", nil, false)
+	outbound, _ := rm.register("p01", false)
 
 	const overflow = 5
 	for i := 0; i < defaultMaxPendingActions+overflow; i++ {
@@ -753,7 +753,7 @@ func TestPause_FreezesTurnClock(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	rm.Connect(nil, "p01")
+	rm.Connect("p01")
 
 	<-rm.Ready()
 	time.Sleep(200 * time.Millisecond) // consume part of turn 0's window
@@ -799,7 +799,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	outbound, _ := rm.Connect(nil, "p01")
+	outbound, _ := rm.Connect("p01")
 	<-rm.Ready()
 
 	rm.Pause()
@@ -853,7 +853,7 @@ func TestPause_HeartbeatKeepsClientsAlive(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	outbound, _ := rm.Connect(nil, "p01")
+	outbound, _ := rm.Connect("p01")
 	<-rm.Ready()
 
 	rm.Pause()
@@ -895,7 +895,7 @@ func TestDisconnect_GenerationFence(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	_, gen1 := rm.Connect(nil, "p01")
+	_, gen1 := rm.Connect("p01")
 	<-rm.Ready()
 
 	// Pause the loop so the queued action is NOT processed before the
@@ -908,7 +908,7 @@ func TestDisconnect_GenerationFence(t *testing.T) {
 
 	rm.Disconnect("p01", gen1)
 
-	outbound2, gen2 := rm.Connect(nil, "p01")
+	outbound2, gen2 := rm.Connect("p01")
 	if gen2 == gen1 {
 		t.Fatalf("reconnect must get a new generation (both are %d)", gen2)
 	}
@@ -992,7 +992,7 @@ func TestRun_TimeoutResolvesTurn(t *testing.T) {
 	defer rm.Shutdown()
 	rm.SetResultsDir(t.TempDir())
 
-	outbound, _ := rm.Connect(nil, "p01")
+	outbound, _ := rm.Connect("p01")
 	// Drain the CONNECTED/OBSERVATION pair delivered at Connect.
 	for len(outbound) > 0 {
 		<-outbound
@@ -1050,8 +1050,8 @@ func TestRun_DisconnectMidTurnStillResolves(t *testing.T) {
 	defer rm.Shutdown()
 	rm.SetResultsDir(t.TempDir())
 
-	out1, _ := rm.Connect(nil, "p01")
-	_, gen2 := rm.Connect(nil, "p02")
+	out1, _ := rm.Connect("p01")
+	_, gen2 := rm.Connect("p02")
 	for len(out1) > 0 {
 		<-out1
 	}

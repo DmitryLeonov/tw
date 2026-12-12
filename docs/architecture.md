@@ -106,7 +106,7 @@ RoundManager — единственный координатор раундов.
 | Метод | Описание |
 |-------|----------|
 | `NewRoundManager(engine, gameStarted)` | Создание RoundManager |
-| `Connect(conn, playerID) (chan game.Event, int64)` | Подключение WS-игрока, возвращает outbound channel и generation |
+| `Connect(playerID) (chan game.Event, int64)` | Подключение WS-игрока, возвращает outbound channel и generation |
 | `ConnectBot(playerID) int64` | Подключение встроенного бота (без WS), возвращает generation |
 | `Disconnect(playerID, generation)` | Отключение с проверкой generation |
 | `Forget(playerID)` | Снятие регистрации клиента |

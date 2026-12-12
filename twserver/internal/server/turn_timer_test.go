@@ -84,7 +84,7 @@ func TestRun_TurnTimersAreStoppedOnRearm(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	outbound, _ := rm.Connect(nil, "p01")
+	outbound, _ := rm.Connect("p01")
 
 	close(gameStarted)
 	<-rm.Ready()
@@ -133,7 +133,7 @@ func TestPause_StopsTurnTimerImmediately(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	rm.Connect(nil, "p01")
+	rm.Connect("p01")
 
 	close(gameStarted)
 	<-rm.Ready()

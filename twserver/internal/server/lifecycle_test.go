@@ -95,7 +95,7 @@ func TestServer_ConcurrentStartStopStorm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("join after storm: %v", err)
 	}
-	srv.rounds.Connect(nil, player.ID)
+	srv.rounds.Connect(player.ID)
 
 	turn0 := srv.engine.Turn()
 	deadline := time.Now().Add(3 * time.Second)

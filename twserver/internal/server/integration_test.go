@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -968,4 +969,56 @@ func TestIntegration_StopStartCycle(t *testing.T) {
 	}
 	startGame(t, ts)
 	waitForCond(t, 5*time.Second, func() bool { return srv.engine.Turn() >= 1 }, "turns to advance after restart")
+}
+
+// TestIntegration_GameOverDeliveredOverWebSocket (audit #148): when the
+// match ends naturally the server must deliver GAME_OVER over the
+// WebSocket and end the connection with a close frame. cleanupAll used to
+// close the socket right after closing the outbound queue — the writer
+// goroutine never got to drain the queue, so GAME_OVER was lost (live
+// probe: 0/3 delivered) and clients saw an abrupt 1006 close instead of
+// the close frame.
+func TestIntegration_GameOverDeliveredOverWebSocket(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+	defer srv.Shutdown()
+	ts := httptest.NewServer(testMux(srv))
+	defer ts.Close()
+
+	_, token := joinPlayer(t, ts, "Watcher")
+	conn := dialWS(t, ts, token)
+	defer conn.Close()
+
+	startGame(t, ts)
+
+	// Read until the server ends the connection.
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	sawGameOver := false
+	var readErr error
+	for {
+		var ev game.Event
+		if err := conn.ReadJSON(&ev); err != nil {
+			readErr = err
+			break
+		}
+		if ev.Type == "GAME_OVER" {
+			sawGameOver = true
+		}
+	}
+	if !sawGameOver {
+		t.Error("GAME_OVER was never delivered over the WebSocket")
+	}
+	// The connection must end with a WebSocket close frame (the writer
+	// drains the queue and sends it), not an abrupt TCP reset.
+	var ce *websocket.CloseError
+	if !errors.As(readErr, &ce) {
+		t.Errorf("connection ended without a close frame: %v", readErr)
+	}
 }

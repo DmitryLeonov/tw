@@ -92,7 +92,11 @@ RoundManager (`twserver/internal/server/round_manager.go`) является це
    отбрасывает действия с устаревшим поколением; на outbound-пути поколение
    сверяет `Disconnect`.
 4. Bounded outbound queue (capacity 256) — переполнение → disconnect.
-5. `cleanupAll()` — закрывает все WS-соединения при `StopGame`.
+5. `cleanupAll()` — закрывает все outbound-очереди при `StopGame` и после
+   естественного завершения матча. Сокеты здесь не закрывает: очередь
+   дренирует writer-goroutine WS-хендлера, она же шлёт close-кадр и
+   закрывает соединение — иначе последние события (например `GAME_OVER`,
+   поставленный в очередь `broadcastGameOver`) терялись (audit #148).
 
 Не допускать:
 - двойной обработки одного действия;

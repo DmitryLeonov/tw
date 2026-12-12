@@ -605,7 +605,7 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 	// fetching it in a second call could capture a concurrent reconnect's
 	// generation and the deferred cleanup would evict the live connection
 	// (audit #38).
-	outbound, gen := s.rounds.Connect(conn, p.ID)
+	outbound, gen := s.rounds.Connect(p.ID)
 	s.mu.Unlock()
 
 	defer func() {
@@ -645,6 +645,11 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 				if !open {
 					conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 					_ = conn.WriteMessage(websocket.CloseMessage, []byte{})
+					// The queue is drained and the close frame is out —
+					// release the socket now instead of leaving it until
+					// the reader's deadline (cleanupAll no longer closes
+					// it, audit #148). Idempotent with the deferred Close.
+					_ = conn.Close()
 					return
 				}
 				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
