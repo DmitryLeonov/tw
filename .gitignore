@@ -33,6 +33,9 @@ Thumbs.db
 nohup.out
 /tmp/
 
+# PID files (manual/probe leftovers, never part of the repo — audit #136)
+*.pid
+
 # Results
 results/
 
