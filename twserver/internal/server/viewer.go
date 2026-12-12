@@ -134,6 +134,24 @@ func (v *Viewer) broadcastHistory() {
 	}
 }
 
+// minimalState returns a cell-less snapshot for the moments when no
+// per-player Observation is available (no players registered yet, or every
+// candidate disappeared between Leaderboard() and Observation()).
+// Dimensions come from the engine, not constants (twserver/AGENTS §7, §10).
+func (v *Viewer) minimalState(status game.Status) map[string]interface{} {
+	cfg := v.engine.Config()
+	return map[string]interface{}{
+		"match_id":  status.MatchID,
+		"turn":      status.Turn,
+		"max_turns": status.MaxTurns,
+		"game_over": status.GameOver,
+		"width":     cfg.Width,
+		"height":    cfg.Height,
+		"players":   []map[string]interface{}{},
+		"cells":     []map[string]interface{}{},
+	}
+}
+
 // buildViewerState constructs a viewer-friendly DTO from the engine state.
 func (v *Viewer) buildViewerState() map[string]interface{} {
 	status := v.engine.Status()
@@ -141,22 +159,23 @@ func (v *Viewer) buildViewerState() map[string]interface{} {
 
 	// Build minimal state when no players exist.
 	if len(leaderboard) == 0 {
-		// Dimensions must come from the engine, not constants: the viewer
-		// reflects actual engine state (twserver/AGENTS §7, §10).
-		cfg := v.engine.Config()
-		return map[string]interface{}{
-			"match_id":  status.MatchID,
-			"turn":      status.Turn,
-			"max_turns": status.MaxTurns,
-			"game_over": status.GameOver,
-			"width":     cfg.Width,
-			"height":    cfg.Height,
-			"players":   []map[string]interface{}{},
-			"cells":     []map[string]interface{}{},
-		}
+		return v.minimalState(status)
 	}
 
-	obs, _ := v.engine.Observation(leaderboard[0].ID)
+	// Players can vanish between Leaderboard() and Observation() (a
+	// concurrent StopGame clears them). Try every candidate and fall back
+	// to the minimal snapshot: dereferencing a nil Observation would panic
+	// inside the monitoring goroutine and take the whole process down.
+	var obs *game.Observation
+	for _, p := range leaderboard {
+		if o, err := v.engine.Observation(p.ID); err == nil {
+			obs = o
+			break
+		}
+	}
+	if obs == nil {
+		return v.minimalState(status)
+	}
 
 	botIDs := v.botManager.BotIDs()
 

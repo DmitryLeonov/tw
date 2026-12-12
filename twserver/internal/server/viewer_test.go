@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -541,4 +542,84 @@ func TestViewer_ClientRemoval(t *testing.T) {
 	if resp2.StatusCode != http.StatusOK {
 		t.Errorf("expected 200 after client disconnect, got %d", resp2.StatusCode)
 	}
+}
+
+func TestMinimalState_Shape(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   7,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      14,
+		Height:     13,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	bm := NewBotManager(engine, rm, nil)
+	v := NewViewer(engine, bm)
+
+	// The fallback snapshot must carry real engine dimensions and empty
+	// players/cells — the shape the SSE frontend can always render.
+	state := v.minimalState(engine.Status())
+	if state["width"] != 14 || state["height"] != 13 {
+		t.Errorf("expected engine dimensions 14x13, got %vx%v", state["width"], state["height"])
+	}
+	if state["max_turns"] != 7 {
+		t.Errorf("expected max_turns 7, got %v", state["max_turns"])
+	}
+	if cells, ok := state["cells"].([]map[string]interface{}); !ok || len(cells) != 0 {
+		t.Errorf("expected empty cells slice, got %v", state["cells"])
+	}
+	if players, ok := state["players"].([]map[string]interface{}); !ok || len(players) != 0 {
+		t.Errorf("expected empty players slice, got %v", state["players"])
+	}
+}
+
+// TestBuildViewerState_ConcurrentWithClearPlayers: production can clear
+// players (StopGame) between Leaderboard() and Observation() inside
+// buildViewerState. A nil Observation must fall back to the minimal
+// snapshot instead of panicking in the monitoring goroutine.
+func TestBuildViewerState_ConcurrentWithClearPlayers(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   200,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+	bm := NewBotManager(engine, rm, nil)
+	v := NewViewer(engine, bm)
+
+	// Churn goroutine: continuously clear players while the main loop
+	// re-registers one and takes snapshots — maximizes the window where
+	// the leaderboard is non-empty but Observation fails.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			engine.ClearPlayers()
+		}
+	}()
+
+	for i := 0; i < 500; i++ {
+		// The churn goroutine may or may not have cleared P1 yet; a
+		// duplicate-name error just means the player still exists — both
+		// states are valid inputs for the snapshot.
+		engine.Join("P1") //nolint:errcheck // duplicate name is expected here
+		state := v.buildViewerState()
+		if state == nil {
+			t.Fatalf("buildViewerState returned nil at iteration %d", i)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }
