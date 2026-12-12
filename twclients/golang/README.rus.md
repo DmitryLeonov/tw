@@ -104,7 +104,7 @@ go build -o bin/client ./cmd/client/
 
 Flags:
   --config string    Путь к JSON-файлу конфига (default "config.json")
-  --log-level string Уровень логирования: DEBUG, INFO, WARN, ERROR
+  --log-level string Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR
   --name string      Имя игрока
   --server string    URL игрового сервера (например, http://localhost:8080)
 ```
@@ -134,7 +134,7 @@ Flags:
 | `server` | string | `http://localhost:8080` | URL игрового сервера |
 | `player_name` | string | `StudentBot` | Отображаемое имя игрока |
 | `http_timeout` | int | `10` | Таймаут HTTP-запроса и WebSocket-хендшейка в секундах |
-| `log_level` | string | `INFO` | Уровень логирования: DEBUG, INFO, WARN, ERROR |
+| `log_level` | string | `INFO` | Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; неизвестное значение → INFO с предупреждением в логе) |
 | `logs_dir` | string | `""` (без файла) | Каталог для `logs_dir/имя_игрока.log` |
 | `strategy` | string | `simple` | Используемая стратегия (сейчас: `simple`) |
 | `max_retries` | int | `10` | Максимум переподключений WebSocket перед завершением клиента |

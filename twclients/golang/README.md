@@ -104,7 +104,7 @@ go build -o bin/client ./cmd/client/
 
 Flags:
   --config string    Path to config JSON file (default "config.json")
-  --log-level string Log level: DEBUG, INFO, WARN, ERROR
+  --log-level string Log level: DEBUG, INFO, WARN, WARNING, ERROR
   --name string      Player name
   --server string    Game server URL (e.g. http://localhost:8080)
 ```
@@ -134,7 +134,7 @@ Edit `config.json`:
 | `server` | string | `http://localhost:8080` | Game server URL |
 | `player_name` | string | `StudentBot` | Display name for your player |
 | `http_timeout` | int | `10` | HTTP request and WebSocket handshake timeout, in seconds |
-| `log_level` | string | `INFO` | Log level: DEBUG, INFO, WARN, ERROR |
+| `log_level` | string | `INFO` | Log level: DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; unknown → INFO with a warning in the log) |
 | `logs_dir` | string | `""` (no file) | Directory for `logs_dir/player_name.log` |
 | `strategy` | string | `simple` | Strategy to use (currently: `simple`) |
 | `max_retries` | int | `10` | Maximum WebSocket reconnects before the client exits |

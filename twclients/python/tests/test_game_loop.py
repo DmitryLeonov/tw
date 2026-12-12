@@ -281,6 +281,52 @@ def test_setup_logging_adds_stream_and_file_handler(tmp_path):
         root.level = saved_level
 
 
+def test_setup_logging_accepts_shared_level_values():
+    """log_level accepts DEBUG, INFO, WARN, WARNING, ERROR — the same set as
+    the Go client (twclients/AGENTS §11, audit #147). The old getattr()
+    lookup had no WARN, so the Go value silently degraded to INFO."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        root.handlers.clear()
+        setup_logging("WARN")
+        assert root.level == logging.WARNING
+    finally:
+        for h in root.handlers:
+            if isinstance(h, logging.FileHandler):
+                h.close()
+        root.handlers = saved_handlers
+        root.level = saved_level
+
+
+def test_setup_logging_unknown_level_warns_and_falls_back_to_info():
+    """A log_level outside the shared set (DEBUG, INFO, WARN, WARNING, ERROR)
+    must fall back to INFO and say so in the log, not fail silently. The old
+    getattr() lookup also accepted CRITICAL/FATAL/NOTSET — values the Go
+    client does not have (audit #147)."""
+    root = logging.getLogger()
+    main_logger = logging.getLogger("main")
+    saved_handlers, saved_level = root.handlers[:], root.level
+    saved_main_handlers = main_logger.handlers[:]
+    records = []
+    capture = logging.Handler()
+    capture.emit = records.append
+    main_logger.addHandler(capture)
+    try:
+        root.handlers.clear()
+        setup_logging("CRITICAL")
+        assert root.level == logging.INFO
+        assert any("unknown log_level" in r.getMessage() for r in records), \
+            "unknown log_level must be reported in the log"
+    finally:
+        main_logger.handlers = saved_main_handlers
+        for h in root.handlers:
+            if isinstance(h, logging.FileHandler):
+                h.close()
+        root.handlers = saved_handlers
+        root.level = saved_level
+
+
 class PassStrategy:
     """Stub strategy: always pass, so submit counts are deterministic."""
 

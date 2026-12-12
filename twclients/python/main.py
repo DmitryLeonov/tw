@@ -82,7 +82,7 @@ examples:
         "--log-level",
         type=str,
         default=None,
-        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        choices=["DEBUG", "INFO", "WARN", "WARNING", "ERROR"],
         help="Logging level. Overrides config.",
     )
     return parser.parse_args()
@@ -114,9 +114,25 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
     return config
 
 
+# Accepted log_level values — the shared log_level key must mean the same
+# thing in the Go and Python clients (twclients/AGENTS §11, audit #147).
+# WARN is accepted as an alias of WARNING (the Go/slog name); anything
+# else falls back to INFO with a warning instead of the old getattr()
+# lookup that silently accepted CRITICAL/NOTSET and silently swallowed
+# typos.
+_LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARN": logging.WARNING,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+}
+
+
 def setup_logging(level: str, log_file: str = "") -> None:
     """Configure the logging system with optional file output."""
-    numeric_level = getattr(logging, level.upper(), logging.INFO)
+    normalized = str(level).upper()
+    numeric_level = _LOG_LEVELS.get(normalized, logging.INFO)
 
     # basicConfig must run BEFORE adding the file handler: it is a no-op
     # when the root logger already has handlers, so calling it afterwards
@@ -126,6 +142,11 @@ def setup_logging(level: str, log_file: str = "") -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+
+    if normalized not in _LOG_LEVELS:
+        logging.getLogger("main").warning(
+            "unknown log_level %r — using INFO (accepted: %s)",
+            level, ", ".join(_LOG_LEVELS))
 
     if log_file:
         from pathlib import Path

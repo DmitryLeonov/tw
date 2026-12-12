@@ -94,7 +94,7 @@ uv run python main.py --config config.json --log-level DEBUG
 | `--server` | URL сервера (например, `http://localhost:8080`) | `http://localhost:8080` |
 | `--name` | Имя игрока | `StudentBot` |
 | `--config` | Путь к JSON-файлу конфига | (нет) |
-| `--log-level` | Уровень логирования: DEBUG, INFO, WARNING, ERROR | `INFO` |
+| `--log-level` | Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR | `INFO` |
 
 ### Файл конфигурации
 
@@ -117,7 +117,7 @@ uv run python main.py --config config.json --log-level DEBUG
 | `server` | `http://localhost:8080` | Базовый URL сервера |
 | `player_name` | `StudentBot` | Имя игрока для регистрации |
 | `http_timeout` | `10` | Таймаут HTTP-запроса в секундах |
-| `log_level` | `INFO` | DEBUG, INFO, WARNING, ERROR |
+| `log_level` | `INFO` | DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; неизвестное значение → INFO с предупреждением в логе) |
 | `strategy` | `simple` | Название стратегии (см. ниже) |
 | `max_retries` | `10` | Максимум переподключений WebSocket перед завершением |
 | `logs_dir` | `""` (без файла) | Каталог для `logs_dir/имя_игрока.log` |

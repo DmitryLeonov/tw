@@ -59,7 +59,7 @@ func run(ctx context.Context, args []string) int {
 	server := fs.String("server", "", "Game server URL (e.g. http://localhost:8080)")
 	name := fs.String("name", "", "Player name")
 	configPath := fs.String("config", "config.json", "Path to config JSON file")
-	logLevel := fs.String("log-level", "", "Log level: DEBUG, INFO, WARN, ERROR")
+	logLevel := fs.String("log-level", "", "Log level: DEBUG, INFO, WARN, WARNING, ERROR")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -165,17 +165,25 @@ func joinServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*
 
 // setupLogger creates a slog.Logger configured with the given log level
 // and optional log file. Output is duplicated to both stdout and the file.
+// Accepted values (AGENTS §11 — the shared log_level key must mean the
+// same thing in Go and Python, audit #147): DEBUG, INFO, WARN, WARNING,
+// ERROR. WARNING is Python's name for the warn level; an unknown value
+// falls back to INFO and says so in the log instead of failing silently.
 func setupLogger(level string, logFile string) *slog.Logger {
 	var logLevel slog.Level
+	known := true
 	switch strings.ToUpper(level) {
 	case "DEBUG":
 		logLevel = slog.LevelDebug
-	case "WARN":
+	case "INFO":
+		logLevel = slog.LevelInfo
+	case "WARN", "WARNING":
 		logLevel = slog.LevelWarn
 	case "ERROR":
 		logLevel = slog.LevelError
 	default:
 		logLevel = slog.LevelInfo
+		known = false
 	}
 
 	mw := &multiWriter{out: os.Stdout}
@@ -192,9 +200,15 @@ func setupLogger(level string, logFile string) *slog.Logger {
 		}
 	}
 
-	return slog.New(slog.NewTextHandler(mw, &slog.HandlerOptions{
+	logger := slog.New(slog.NewTextHandler(mw, &slog.HandlerOptions{
 		Level: logLevel,
 	}))
+	if !known {
+		logger.Warn("unknown log_level — using INFO",
+			"log_level", level,
+			"accepted", "DEBUG, INFO, WARN, WARNING, ERROR")
+	}
+	return logger
 }
 
 // signalContext creates a context that is cancelled when SIGINT or SIGTERM

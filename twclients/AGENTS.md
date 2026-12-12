@@ -352,6 +352,13 @@ CLI-флаги: `--server`, `--name`, `--config`, `--log-level`.
 
 CLI-аргументы: `--server`, `--name`, `--config`, `--log-level`.
 
+**Значения `log_level`:** общий ключ `log_level` (Go и Python) принимает один и
+тот же набор: `DEBUG, INFO, WARN, WARNING, ERROR`, где `WARN` и `WARNING` —
+синонимы (уровень предупреждений). Недопустимое значение в обоих клиентах
+означает одно и то же: откат на `INFO` с предупреждением в логе, а не молчаливая
+подмена (audit #147). В C#-клиенте ключа `log_level` нет — его `Logger` пишет
+все сообщения без фильтра по уровню.
+
 ### 11.3 C#-клиент
 
 ```json
@@ -522,7 +529,9 @@ cd twclients/python && uv run pytest tests/ -v
   обновление токена в API-клиенте, 2-секундный бэк-офф между ретраями
   `_recover` (§13.1), флэпающее соединение без продвижения хода останавливается
   по `max_reconnects`, а продвижение хода пополняет бюджет реконнектов
-  (§13.1, audit #128), настройка логирования (stdout + файл).
+  (§13.1, audit #128), настройка логирования (stdout + файл), общий набор
+  значений `log_level` (`WARN` = `WARNING`) и откат на `INFO` с предупреждением
+  для неизвестного значения (§11, audit #147).
 
 ### 14.2 C#
 
@@ -577,7 +586,10 @@ cd twclients/csharp && dotnet run -- --config config.json
 Тесты Go-клиента:
 - `cmd/client/main_test.go` — коды выхода `run(ctx, args)`: 0 при отмене
   контекста (Ctrl+C — штатная остановка, паритет с Python/C#, audit #129),
-  1 при отказе join, неизвестной стратегии и битом config.json (mock-сервер).
+  1 при отказе join, неизвестной стратегии и битом config.json (mock-сервер);
+  паритет уровней `setupLogger` — общий набор `DEBUG, INFO, WARN, WARNING,
+  ERROR` и откат на `INFO` с предупреждением для неизвестного значения
+  (§11, audit #147).
 - `internal/config/config_test.go` — загрузка конфигурации (значения по
   умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
 - `internal/strategy/simple_test.go` — стратегия `SimpleStrategy`

@@ -95,7 +95,7 @@ uv run python main.py --config config.json --log-level DEBUG
 | `--server`  | Server URL (e.g. `http://localhost:8080`) | `http://localhost:8080` |
 | `--name`    | Player name                       | `StudentBot`         |
 | `--config`  | Path to JSON config file          | (none)               |
-| `--log-level` | Logging level: DEBUG, INFO, WARNING, ERROR | `INFO` |
+| `--log-level` | Logging level: DEBUG, INFO, WARN, WARNING, ERROR | `INFO` |
 
 ### Configuration File
 
@@ -118,7 +118,7 @@ The `config.json` file already contains an example configuration:
 | `server` | `http://localhost:8080` | Server base URL |
 | `player_name` | `StudentBot` | Player name for registration |
 | `http_timeout` | `10` | HTTP timeout in seconds |
-| `log_level` | `INFO` | DEBUG, INFO, WARNING, ERROR |
+| `log_level` | `INFO` | DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; unknown → INFO with a warning in the log) |
 | `strategy` | `simple` | Strategy name (see below) |
 | `max_retries` | `10` | Maximum WebSocket reconnects before the client exits |
 | `logs_dir` | `""` (no file) | Directory for `logs_dir/player_name.log` |

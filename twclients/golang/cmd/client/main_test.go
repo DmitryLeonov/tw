@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,5 +128,59 @@ func TestRunExitsOneOnMalformedConfig(t *testing.T) {
 	}
 	if code := run(context.Background(), []string{"--config", path}); code != 1 {
 		t.Errorf("exit code = %d, want 1 for a malformed config", code)
+	}
+}
+
+// TestSetupLoggerLevelParity (audit #147, AGENTS §11): the shared log_level
+// key must accept the same values in Go and Python — DEBUG, INFO, WARN,
+// WARNING, ERROR. The old setupLogger knew only DEBUG/WARN/ERROR, so the
+// Python value "WARNING" silently became INFO; unknown values now also say
+// so in the log instead of failing silently. Levels are asserted through
+// what actually reaches the log file (Go 1.22 slog has no Logger.Enabled).
+func TestSetupLoggerLevelParity(t *testing.T) {
+	tests := []struct {
+		level       string // configured log_level
+		wantVisible []string
+		wantHidden  []string
+		warnUnknown bool // log must contain the "unknown log_level" notice
+	}{
+		{level: "DEBUG", wantVisible: []string{"DEBUG", "INFO", "WARN", "ERROR"}},
+		{level: "INFO", wantVisible: []string{"INFO", "WARN", "ERROR"}, wantHidden: []string{"DEBUG"}},
+		{level: "WARN", wantVisible: []string{"WARN", "ERROR"}, wantHidden: []string{"DEBUG", "INFO"}},
+		// WARNING is the Python name — old Go code fell through to INFO.
+		{level: "WARNING", wantVisible: []string{"WARN", "ERROR"}, wantHidden: []string{"DEBUG", "INFO"}},
+		{level: "ERROR", wantVisible: []string{"ERROR"}, wantHidden: []string{"DEBUG", "INFO", "WARN"}},
+		// Unknown value: INFO behaviour plus an explicit warning in the log.
+		{level: "TRACE", wantVisible: []string{"INFO", "WARN"}, wantHidden: []string{"DEBUG"}, warnUnknown: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.level, func(t *testing.T) {
+			logFile := filepath.Join(t.TempDir(), "bot.log")
+			logger := setupLogger(tc.level, logFile)
+
+			logger.Debug("d")
+			logger.Info("i")
+			logger.Warn("w")
+			logger.Error("e")
+
+			data, err := os.ReadFile(logFile)
+			if err != nil {
+				t.Fatalf("reading log file: %v", err)
+			}
+			text := string(data)
+			for _, lvl := range tc.wantVisible {
+				if !strings.Contains(text, "level="+lvl) {
+					t.Errorf("log_level %q: %s record missing from the log file:\n%s", tc.level, lvl, text)
+				}
+			}
+			for _, lvl := range tc.wantHidden {
+				if strings.Contains(text, "level="+lvl) {
+					t.Errorf("log_level %q: %s record must not reach the log file:\n%s", tc.level, lvl, text)
+				}
+			}
+			if tc.warnUnknown && !strings.Contains(text, "unknown log_level") {
+				t.Errorf("log_level %q: unknown value must warn in the log instead of silently using INFO:\n%s", tc.level, text)
+			}
+		})
 	}
 }
