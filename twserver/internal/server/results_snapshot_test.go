@@ -1,0 +1,129 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"twserver/internal/game"
+)
+
+// TestSaveResultsWritesTextAndSnapshot: every match save leaves a text table
+// and an HTML snapshot of the viewer page under the same basename. File names
+// carry seconds — minute granularity let two matches ending in the same
+// minute overwrite each other's record (audit #112).
+func TestSaveResultsWritesTextAndSnapshot(t *testing.T) {
+	e := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 1000, TurnDelay: 20 * time.Millisecond, Width: 10, Height: 10})
+	s := New(e)
+	dir := t.TempDir()
+	s.rounds.SetResultsDir(dir)
+	t.Cleanup(s.Shutdown)
+
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := s.StartGame(); !started || err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	for e.Turn() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.StopGame()
+
+	texts, _ := filepath.Glob(filepath.Join(dir, "results.*.txt"))
+	htmls, _ := filepath.Glob(filepath.Join(dir, "results.*.html"))
+	if len(texts) != 1 || len(htmls) != 1 {
+		t.Fatalf("expected one .txt and one .html results file, got %v / %v", texts, htmls)
+	}
+	name := filepath.Base(texts[0])
+	if !regexp.MustCompile(`^results\.\d{6}\.\d{6}\.txt$`).MatchString(name) {
+		t.Errorf("results file name %q is not YYMMDD.HHMMSS", name)
+	}
+	if base := strings.TrimSuffix(filepath.Base(htmls[0]), ".html"); base != strings.TrimSuffix(name, ".txt") {
+		t.Errorf("snapshot %q does not share the basename of %q", htmls[0], name)
+	}
+
+	// Two matches started back to back must not overwrite each other: with
+	// the old minute-granularity name both landed in one file.
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := s.StartGame(); !started || err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	for e.Turn() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.StopGame()
+	texts, _ = filepath.Glob(filepath.Join(dir, "results.*.txt"))
+	if len(texts) < 2 {
+		t.Errorf("two matches left %d results files, want 2 (name collision)", len(texts))
+	}
+}
+
+// TestRenderSnapshotHTML: the snapshot is the viewer page with the frozen
+// state embedded — opening it must not need a server.
+func TestRenderSnapshotHTML(t *testing.T) {
+	state := map[string]interface{}{
+		"match_id": "abc",
+		"turn":     7,
+		"players":  []map[string]interface{}{{"id": "p01", "name": "Alice"}},
+		"cells":    []map[string]interface{}{},
+	}
+	history := []map[string]interface{}{{"turn": 1, "player_name": "Alice", "accepted": true}}
+
+	out, err := renderSnapshotHTML(state, history)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !bytes.Contains(out, []byte("window.SNAPSHOT")) {
+		t.Error("snapshot data is not embedded in the page")
+	}
+	if !bytes.Contains(out, []byte("Alice")) {
+		t.Error("frozen state content is missing")
+	}
+	if bytes.Count(out, []byte("<script")) != bytes.Count(out, []byte("</script>")) {
+		t.Error("unbalanced script tags in the snapshot")
+	}
+	// The payload script must run before the page's own IIFE: the page is
+	// one immediately-invoked function whose init checks window.SNAPSHOT.
+	if bytes.Index(out, []byte("window.SNAPSHOT = ")) > bytes.Index(out, []byte("(function()")) {
+		t.Error("snapshot data is embedded after the page script starts")
+	}
+
+	// A player name carrying markup must not close the embedded script tag.
+	// Inside a script element only the raw sequence "</script" is dangerous;
+	// the renderer escapes every "</", so the output must contain no more
+	// closing tags than the original page plus the injected data block.
+	evil := map[string]interface{}{
+		"players": []map[string]interface{}{{"id": "p01", "name": "x</script><script>alert(1)</script>"}},
+	}
+	out, err = renderSnapshotHTML(evil, nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	page, err := viewerFS.ReadFile("viewer.html")
+	if err != nil {
+		t.Fatalf("read embedded page: %v", err)
+	}
+	if want, n := bytes.Count(page, []byte("</script"))+1, bytes.Count(out, []byte("</script")); n != want {
+		t.Errorf("player name broke out of the embedded script block: %d closing script tags, want %d", n, want)
+	}
+	// The embedded payload must still be valid JSON.
+	start := bytes.Index(out, []byte("window.SNAPSHOT = "))
+	if start < 0 {
+		t.Fatal("snapshot payload not found")
+	}
+	end := bytes.Index(out[start:], []byte(";\n"))
+	if end < 0 {
+		t.Fatal("snapshot payload is unterminated")
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(out[start+len("window.SNAPSHOT = "):start+end], &decoded); err != nil {
+		t.Errorf("embedded snapshot payload is not valid JSON: %v", err)
+	}
+}

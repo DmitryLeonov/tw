@@ -61,6 +61,7 @@ func New(e *game.Engine) *Server {
 	gameStarted := make(chan struct{})
 	rm := NewRoundManager(e, gameStarted)
 	bm := NewBotManager(e, rm, nil)
+	rm.SetBotBookkeeping(bm)
 	v := NewViewer(e, bm)
 
 	return &Server{
@@ -100,6 +101,7 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 	}
 
 	bm := NewBotManager(e, rm, agents)
+	rm.SetBotBookkeeping(bm)
 	if d, err := time.ParseDuration(cfg.BotDecisionTimeout); err == nil && d > 0 {
 		bm.SetDecisionTimeout(d)
 	}

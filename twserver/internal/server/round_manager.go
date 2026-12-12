@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -85,6 +84,11 @@ type RoundManager struct {
 
 	resultsDir      string // directory for saving results files
 	gameOverHandler func() // called when game ends (max turns) — triggers full server stop
+
+	// bots supplies the bot bookkeeping (bot IDs + action history) for the
+	// HTML results snapshot. Optional: a hand-built RoundManager without a
+	// BotManager still writes the text table and a board-only snapshot.
+	bots botBookkeeping
 
 	// resultsSaved records that the CURRENT match already has its results
 	// printed and saved by the game-over path (broadcastGameOver). StopGame
@@ -197,6 +201,15 @@ func (rm *RoundManager) SetResultsDir(dir string) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	rm.resultsDir = dir
+}
+
+// SetBotBookkeeping wires the bot manager whose IDs and action history go
+// into the HTML results snapshot. Wire it once at construction; the results
+// writer reads it under rm.mu.
+func (rm *RoundManager) SetBotBookkeeping(b botBookkeeping) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	rm.bots = b
 }
 
 // SetGameOverHandler sets the callback called when the game ends naturally.
@@ -717,6 +730,7 @@ func (rm *RoundManager) PrintResults() {
 
 	rm.mu.Lock()
 	resultsDir := rm.resultsDir
+	bots := rm.bots
 	rm.mu.Unlock()
 
 	st := rm.engine.Status()
@@ -762,19 +776,38 @@ func (rm *RoundManager) PrintResults() {
 
 	fmt.Print(text)
 
-	// Save to file: results.YYMMDD.HHMM.txt (layout "060102.1504")
-	ts := time.Now().Local().Format("060102.1504")
-	filename := fmt.Sprintf("results.%s.txt", ts)
-	path := filepath.Join(resultsDir, filename)
+	// One timestamp for the whole record: the text table and the HTML
+	// snapshot of the viewer page belong to the same match (audit #112).
+	// Seconds matter — with the old minute granularity two matches ending
+	// in the same minute overwrote each other's record.
+	stamp := resultsTimestamp()
 	if err := os.MkdirAll(resultsDir, 0755); err != nil {
 		log.Printf("Warning: failed to create results dir %s: %v", resultsDir, err)
 		return
 	}
-	if err := os.WriteFile(path, []byte(text), 0644); err != nil {
-		log.Printf("Warning: failed to save results to %s: %v", path, err)
+
+	textPath := uniqueResultsPath(resultsDir, stamp, "txt")
+	if err := os.WriteFile(textPath, []byte(text), 0644); err != nil {
+		log.Printf("Warning: failed to save results to %s: %v", textPath, err)
 		return
 	}
-	log.Printf("Results saved to %s", path)
+	log.Printf("Results saved to %s", textPath)
+
+	// HTML snapshot: the viewer page with the state frozen at save time, so
+	// the finished match can be reviewed later without a running server.
+	// A snapshot failure never invalidates the text record above.
+	state, entries := snapshotStateAndHistory(rm.engine, bots)
+	page, err := renderSnapshotHTML(state, entries)
+	if err != nil {
+		log.Printf("Warning: failed to render results snapshot: %v", err)
+		return
+	}
+	htmlPath := uniqueResultsPath(resultsDir, stamp, "html")
+	if err := os.WriteFile(htmlPath, page, 0644); err != nil {
+		log.Printf("Warning: failed to save results snapshot to %s: %v", htmlPath, err)
+		return
+	}
+	log.Printf("Results snapshot saved to %s", htmlPath)
 }
 
 func (rm *RoundManager) cleanupAll() {

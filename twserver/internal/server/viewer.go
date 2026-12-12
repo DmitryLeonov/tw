@@ -96,7 +96,7 @@ func (v *Viewer) broadcastState() {
 	}
 	v.mu.RUnlock()
 
-	state := v.buildViewerState()
+	state := v.viewerState()
 	data, _ := json.Marshal(state)
 
 	for _, c := range clients {
@@ -132,12 +132,18 @@ func (v *Viewer) broadcastHistory() {
 	}
 }
 
+// viewerState is the Viewer-side adapter of the shared state builder: it
+// feeds the bot bookkeeping and returns the payload for SSE/JSON responses.
+func (v *Viewer) viewerState() map[string]interface{} {
+	return buildViewerState(v.engine, v.botManager.BotIDs(), v.botManager.LogEntries())
+}
+
 // minimalState returns a cell-less snapshot for the moments when no
 // per-player Observation is available (no players registered yet, or every
 // candidate disappeared between Leaderboard() and Observation()).
 // Dimensions come from the engine, not constants (twserver/AGENTS §7, §10).
-func (v *Viewer) minimalState(status game.Status) map[string]interface{} {
-	cfg := v.engine.Config()
+func minimalState(engine *game.Engine, status game.Status) map[string]interface{} {
+	cfg := engine.Config()
 	return map[string]interface{}{
 		"match_id":  status.MatchID,
 		"turn":      status.Turn,
@@ -150,14 +156,18 @@ func (v *Viewer) minimalState(status game.Status) map[string]interface{} {
 	}
 }
 
-// buildViewerState constructs a viewer-friendly DTO from the engine state.
-func (v *Viewer) buildViewerState() map[string]interface{} {
-	status := v.engine.Status()
-	leaderboard := v.engine.Leaderboard()
+// buildViewerState assembles the viewer snapshot payload (state + history)
+// from the engine and the bot bookkeeping. It is a function rather than a
+// Viewer method because the results writer (RoundManager) needs the very
+// same payload for the HTML results snapshot — one implementation, no
+// second state builder (twserver/AGENTS §9).
+func buildViewerState(engine *game.Engine, botIDs map[string]bool, entries []BotLogEntry) map[string]interface{} {
+	status := engine.Status()
+	leaderboard := engine.Leaderboard()
 
 	// Build minimal state when no players exist.
 	if len(leaderboard) == 0 {
-		return v.minimalState(status)
+		return minimalState(engine, status)
 	}
 
 	// Players can vanish between Leaderboard() and Observation() (a
@@ -166,16 +176,14 @@ func (v *Viewer) buildViewerState() map[string]interface{} {
 	// inside the monitoring goroutine and take the whole process down.
 	var obs *game.Observation
 	for _, p := range leaderboard {
-		if o, err := v.engine.Observation(p.ID); err == nil {
+		if o, err := engine.Observation(p.ID); err == nil {
 			obs = o
 			break
 		}
 	}
 	if obs == nil {
-		return v.minimalState(status)
+		return minimalState(engine, status)
 	}
-
-	botIDs := v.botManager.BotIDs()
 
 	// Build player list with bot info.
 	players := make([]map[string]interface{}, 0, len(leaderboard))
@@ -221,7 +229,7 @@ func (v *Viewer) buildViewerState() map[string]interface{} {
 		"players":     players,
 		"bot_players": botOnly,
 		"cells":       cells,
-		"history":     v.botManager.LogEntries(),
+		"history":     entries,
 	}
 }
 
@@ -259,7 +267,7 @@ func (v *Viewer) ServeState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := v.buildViewerState()
+	state := v.viewerState()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(state)
 }
@@ -292,7 +300,7 @@ func (v *Viewer) ServeEvents(w http.ResponseWriter, r *http.Request) {
 	v.mu.Unlock()
 
 	// Send initial state.
-	state := v.buildViewerState()
+	state := v.viewerState()
 	data, _ := json.Marshal(state)
 	fmt.Fprintf(w, "event: state\ndata: %s\n\n", string(data))
 	flusher.Flush()

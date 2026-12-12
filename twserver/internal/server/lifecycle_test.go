@@ -334,8 +334,8 @@ func newResultsTestServer(t *testing.T, maxTurns int) (*Server, string) {
 
 // saveCounter is a goroutine-safe log sink: the run() goroutine writes the
 // "Results saved to ..." line, the test reads the count. Saves are counted
-// through the log because results files are named to minute granularity
-// (results.YYMMDD.HHMM.txt), so two saves in the same minute share a name.
+// through the log because it is written exactly once per results record,
+// independently of file naming.
 type saveCounter struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -372,7 +372,11 @@ func waitForSaves(c *saveCounter, want int, timeout time.Duration) bool {
 	return c.count() >= want
 }
 
-func listResultsFiles(t *testing.T, dir string) []string {
+// listResultsTexts lists the text results records in dir. The HTML snapshot
+// written next to each record (audit #112) is filtered out: these tests
+// assert one save = one match record, and the snapshot pairing is covered
+// by TestSaveResultsWritesTextAndSnapshot.
+func listResultsTexts(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -380,7 +384,9 @@ func listResultsFiles(t *testing.T, dir string) []string {
 	}
 	var names []string
 	for _, e := range entries {
-		names = append(names, e.Name())
+		if strings.HasPrefix(e.Name(), "results.") && strings.HasSuffix(e.Name(), ".txt") {
+			names = append(names, e.Name())
+		}
 	}
 	return names
 }
@@ -419,7 +425,7 @@ func TestStopGameDuringMatchSavesResults(t *testing.T) {
 	if n := saves.count(); n != 1 {
 		t.Errorf("expected exactly 1 results save for a stopped match, got %d", n)
 	}
-	files := listResultsFiles(t, resultsDir)
+	files := listResultsTexts(t, resultsDir)
 	if len(files) != 1 {
 		t.Fatalf("stopped match left %d results files, want 1", len(files))
 	}
@@ -456,7 +462,7 @@ func TestStopGameBeforeStartWritesNoResults(t *testing.T) {
 	if n := saves.count(); n != 0 {
 		t.Errorf("stopping before the match started saved %d results files, want 0", n)
 	}
-	if files := listResultsFiles(t, resultsDir); len(files) != 0 {
+	if files := listResultsTexts(t, resultsDir); len(files) != 0 {
 		t.Errorf("unexpected results files: %v", files)
 	}
 }
@@ -543,7 +549,7 @@ func TestShutdownDuringMatchSavesResults(t *testing.T) {
 	if n := saves.count(); n != 1 {
 		t.Errorf("quitting during a running match saved %d results files, want 1", n)
 	}
-	files := listResultsFiles(t, resultsDir)
+	files := listResultsTexts(t, resultsDir)
 	if len(files) != 1 {
 		t.Fatalf("stopped match left %d results files, want 1", len(files))
 	}
@@ -588,7 +594,7 @@ func TestStopGameWritesResultsIntoConfigDir(t *testing.T) {
 	}
 	srv.StopGame()
 
-	files := listResultsFiles(t, filepath.Join(dir, DefaultResultsDir))
+	files := listResultsTexts(t, filepath.Join(dir, DefaultResultsDir))
 	if len(files) != 1 {
 		t.Fatalf("expected one results file in %s/%s, got %v", dir, DefaultResultsDir, files)
 	}

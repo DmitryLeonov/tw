@@ -274,7 +274,7 @@ func TestBuildViewerState(t *testing.T) {
 		t.Fatalf("Join: %v", err)
 	}
 
-	state := v.buildViewerState()
+	state := v.viewerState()
 
 	if state["width"] != 20 {
 		t.Errorf("expected width 20, got %v", state["width"])
@@ -309,7 +309,7 @@ func TestBuildViewerState_NoPlayersUsesEngineDimensions(t *testing.T) {
 
 	// No players registered (before first join / after stop): the snapshot
 	// must still report the real engine dimensions, not hardcoded defaults.
-	state := v.buildViewerState()
+	state := v.viewerState()
 	if state["width"] != 12 {
 		t.Errorf("expected width 12, got %v", state["width"])
 	}
@@ -350,7 +350,7 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}})
 	time.Sleep(200 * time.Millisecond)
 
-	state := v.buildViewerState()
+	state := v.viewerState()
 	if state["game_over"] != true {
 		t.Errorf("expected game_over true, got %v", state["game_over"])
 	}
@@ -393,7 +393,7 @@ func TestViewerWithBots(t *testing.T) {
 	}
 
 	// Check viewer state includes bot players.
-	state := v.buildViewerState()
+	state := v.viewerState()
 	players, ok := state["players"].([]map[string]interface{})
 	if !ok {
 		t.Fatal("expected players to be a slice")
@@ -552,14 +552,10 @@ func TestMinimalState_Shape(t *testing.T) {
 		Width:      14,
 		Height:     13,
 	})
-	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
-	rm.SetResultsDir(t.TempDir())
-	bm := NewBotManager(engine, rm, nil)
-	v := NewViewer(engine, bm)
 
 	// The fallback snapshot must carry real engine dimensions and empty
 	// players/cells — the shape the SSE frontend can always render.
-	state := v.minimalState(engine.Status())
+	state := minimalState(engine, engine.Status())
 	if state["width"] != 14 || state["height"] != 13 {
 		t.Errorf("expected engine dimensions 14x13, got %vx%v", state["width"], state["height"])
 	}
@@ -615,7 +611,7 @@ func TestBuildViewerState_ConcurrentWithClearPlayers(t *testing.T) {
 		// duplicate-name error just means the player still exists — both
 		// states are valid inputs for the snapshot.
 		engine.Join("P1") //nolint:errcheck // duplicate name is expected here
-		state := v.buildViewerState()
+		state := v.viewerState()
 		if state == nil {
 			t.Fatalf("buildViewerState returned nil at iteration %d", i)
 		}

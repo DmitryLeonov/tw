@@ -724,7 +724,19 @@
 
   // --- Init ---
   window.addEventListener('resize', resizeCanvas);
-  connectSSE();
+  if (window.SNAPSHOT) {
+    // Snapshot mode: this file was written by the server as the match record
+    // (results.YYMMDD.HHMMSS.html). It renders the frozen state embedded in
+    // window.SNAPSHOT and never connects to the live server.
+    gameState = window.SNAPSHOT.state || null;
+    historyEntries = window.SNAPSHOT.history || [];
+    if (gameState) gameState.history = historyEntries;
+    statusDot.className = 'disconnected';
+    statusText.textContent = 'Snapshot';
+    render();
+  } else {
+    connectSSE();
+  }
 })();
 </script>
 </body>

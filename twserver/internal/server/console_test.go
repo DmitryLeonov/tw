@@ -220,6 +220,11 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 		entries, err := os.ReadDir(resultsDir)
 		if err == nil {
 			for _, e := range entries {
+				// Text record only: each save also writes a paired HTML
+				// snapshot (audit #112) which sorts first by name.
+				if !strings.HasSuffix(e.Name(), ".txt") {
+					continue
+				}
 				if b, err := os.ReadFile(resultsDir + "/" + e.Name()); err == nil && len(b) > 0 {
 					content = b
 					break
