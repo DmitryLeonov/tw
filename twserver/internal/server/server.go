@@ -147,7 +147,11 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 		gameStarted:    gameStarted,
 	}
 
-	// Game over: the server waits for Enter to stop (twserver/AGENTS §15.5).
+	// Game over: the server waits for Enter to stop the GAME (twserver/AGENTS
+	// §15.5). Enter runs StopGame — clients are disconnected, tokens
+	// invalidated, registration reopens — and the server process keeps
+	// running in the waiting-for-start state, so the wording must not promise
+	// to stop the process (audit #167).
 	// The Console goroutine is the sole stdin owner, so this handler must NOT
 	// read stdin itself — a second bufio.Scanner on os.Stdin would steal
 	// bytes from the console loop and the Enter press would reach neither
@@ -156,12 +160,12 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 	// the game is stopped right away.
 	rm.SetGameOverHandler(func() {
 		if s.stdinIsClosed() {
-			log.Printf("Game over. Console stdin is closed — stopping the server.")
+			log.Printf("Game over. Console stdin is closed — stopping the game.")
 			s.StopGame()
-			log.Printf("Server stopped. Waiting for start.")
+			log.Printf("Game stopped. Waiting for start.")
 			return
 		}
-		log.Printf("Game over. Press Enter to stop the server.")
+		log.Printf("Game over. Press Enter to stop the game — the server will switch to waiting for the next match.")
 	})
 
 	v.StartMonitoring(ctx)

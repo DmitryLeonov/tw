@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,9 +50,53 @@ func waitEngineState(e *game.Engine, cond func() bool, timeout time.Duration) bo
 	return cond()
 }
 
+// syncBuf is a log.Writer() target safe to read from the test goroutine
+// while server goroutines keep logging (the wording tests capture the log
+// stream while the game-over handler and the console loop write to it).
+type syncBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// waitForLog polls the captured stream until substr shows up.
+func waitForLog(b *syncBuf, substr string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if strings.Contains(b.String(), substr) {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return strings.Contains(b.String(), substr)
+}
+
+// captureLog redirects the standard logger into a syncBuf for the duration
+// of the test.
+func captureLog(t *testing.T) *syncBuf {
+	t.Helper()
+	b := &syncBuf{}
+	oldOut := log.Writer()
+	log.SetOutput(b)
+	t.Cleanup(func() { log.SetOutput(oldOut) })
+	return b
+}
+
 // TestConsole_EnterAfterGameOverStopsServer: the console loop is the sole
 // owner of stdin (twserver/AGENTS §15.5). Enter (an empty line) once the game
-// is over must stop the server. Previously gameOverHandler ran a second
+// is over must stop the game — StopGame, the server process keeps running
+// and waits for the next match. Previously gameOverHandler ran a second
 // bufio.Scanner on os.Stdin, so the Enter press was consumed by the console
 // loop and the server stayed stuck in the game-over state.
 func TestConsole_EnterAfterGameOverStopsServer(t *testing.T) {
@@ -91,6 +138,77 @@ func TestConsole_EnterAfterGameOverStopsServer(t *testing.T) {
 	}
 }
 
+// TestConsole_GameOverWording (audit #167): the game-over messages promised
+// "Press Enter to stop the server" and logged "Server stopped. Waiting for
+// start." although the server process keeps running — Enter runs StopGame
+// and switches the server into the waiting-for-the-next-match state
+// (registration reopens, clients re-join per twclients/AGENTS §13.4).
+// The wording must describe exactly that.
+func TestConsole_GameOverWording(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	// NewWithConfig installs the game-over prompt handler (New() does not).
+	cfg := &GameConfig{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		Width:      10,
+		Height:     10,
+		TurnDelay:  "50ms",
+		ResultsDir: t.TempDir(),
+	}
+	srv := NewWithConfig(engine, cfg)
+	defer srv.Shutdown()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	// The prompt and the Enter branch go through log.Printf — capture the
+	// log stream for the whole match.
+	logs := captureLog(t)
+
+	keys := startConsoleWithFakeStdin(t, srv)
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("expected StartGame to report a fresh start, got started=%v err=%v", started, err)
+	}
+	if !waitEngineState(engine, engine.IsGameOver, 5*time.Second) {
+		t.Fatal("game did not reach game over")
+	}
+	if !waitForLog(logs, "Game over.", 5*time.Second) {
+		t.Fatal("game over prompt was never logged")
+	}
+
+	prompt := logs.String()
+	if !strings.Contains(prompt, "Press Enter to stop the game") {
+		t.Errorf("game over prompt must say Enter stops the GAME, got:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "stop the server") {
+		t.Errorf("game over prompt still promises to stop the server:\n%s", prompt)
+	}
+
+	if _, err := keys.Write([]byte("\n")); err != nil {
+		t.Fatalf("write enter: %v", err)
+	}
+	if !waitEngineState(engine, func() bool { return !engine.IsGameOver() }, 5*time.Second) {
+		t.Fatal("Enter after game over did not stop the game")
+	}
+	if !waitForLog(logs, "Game stopped. Waiting for start.", 5*time.Second) {
+		t.Fatal("Enter branch never logged the waiting-for-start line")
+	}
+	out := logs.String()
+	if !strings.Contains(out, "Stopping game...") {
+		t.Errorf("Enter branch missing \"Stopping game...\" in:\n%s", out)
+	}
+	if strings.Contains(out, "Server stopped") {
+		t.Errorf("Enter branch logs \"Server stopped\" although the process keeps running:\n%s", out)
+	}
+}
+
 // TestConsole_StdinClosedStopsGameOnGameOver: with stdin at EOF (headless run,
 // redirected /dev/null) nobody can press Enter, so the game-over handler must
 // stop the match itself instead of waiting forever (twserver/AGENTS §15.5).
@@ -128,6 +246,10 @@ func TestConsole_StdinClosedStopsGameOnGameOver(t *testing.T) {
 		t.Fatal("console did not mark stdin closed after EOF")
 	}
 
+	// Audit #167: the auto-stop branch must describe the game stop, not a
+	// server shutdown — the process keeps running in the waiting state.
+	logs := captureLog(t)
+
 	if started, err := srv.StartGame(); !started || err != nil {
 		t.Fatalf("expected StartGame to report a fresh start, got started=%v err=%v", started, err)
 	}
@@ -143,6 +265,18 @@ func TestConsole_StdinClosedStopsGameOnGameOver(t *testing.T) {
 		st := engine.Status()
 		t.Fatalf("game over with closed stdin did not stop the match (turn=%d players=%d gameOver=%v)",
 			st.Turn, st.Players, st.GameOver)
+	}
+	waitForLog(logs, "Game stopped. Waiting for start.", 5*time.Second)
+	out := logs.String()
+	for _, want := range []string{"Console stdin is closed — stopping the game", "Game stopped. Waiting for start."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("closed-stdin game over missing %q in:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"stopping the server", "Server stopped"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("closed-stdin game over still says %q although the process keeps running:\n%s", bad, out)
+		}
 	}
 }
 

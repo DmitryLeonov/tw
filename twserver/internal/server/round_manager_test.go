@@ -410,7 +410,7 @@ func TestStop_ForcedDoesNotInvokeGameOverHandler(t *testing.T) {
 // Regression test: the game over handler is invoked from the run() goroutine
 // and may itself call Stop() (like the server's StopGame does after waiting
 // for Enter). It must run on its own goroutine, otherwise run() waits for
-// wg.Wait() of itself and the server hangs on "Stopping server...".
+// wg.Wait() of itself and the server hangs on "Stopping game...".
 func TestGameOverHandler_CanStopWithoutDeadlock(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,

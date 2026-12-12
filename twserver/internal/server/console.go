@@ -30,23 +30,25 @@ func (s *Server) Console() {
 			// the game is already over (twserver/AGENTS §15.5).
 			s.markStdinClosed()
 			if s.engine.IsGameOver() {
-				log.Printf("Console stdin closed while the game is over — stopping the server.")
+				log.Printf("Console stdin closed while the game is over — stopping the game.")
 				s.StopGame()
-				log.Printf("Server stopped. Waiting for start.")
+				log.Printf("Game stopped. Waiting for start.")
 			}
 			break
 		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			// Console is the sole stdin owner (twserver/AGENTS §15.5):
-			// Enter while the game is over stops the server. Before game
-			// over an empty line does nothing. If the game was already
-			// stopped via the API, IsGameOver() is false and Enter is a
-			// no-op — matching the previous "already stopped" behavior.
+			// Enter while the game is over stops the game (StopGame) and
+			// puts the server back into the waiting-for-start state — the
+			// process keeps running (audit #167). Before game over an
+			// empty line does nothing. If the game was already stopped via
+			// the API, IsGameOver() is false and Enter is a no-op —
+			// matching the previous "already stopped" behavior.
 			if s.engine.IsGameOver() {
-				log.Printf("Stopping server...")
+				log.Printf("Stopping game...")
 				s.StopGame()
-				log.Printf("Server stopped. Waiting for start.")
+				log.Printf("Game stopped. Waiting for start.")
 			}
 			continue
 		}
