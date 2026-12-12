@@ -6,7 +6,7 @@ import logging
 import pytest
 
 from client.game_loop import DISCONNECTED, GameLoop
-from client.models import Action, Event, JoinResponse, Observation
+from client.models import Action, Event, JoinResponse, Observation, PublicPlayer
 from main import setup_logging
 
 
@@ -768,3 +768,37 @@ def test_wait_for_next_game_stops_when_server_disappears(monkeypatch):
     assert api.joins == 3, f"expected 3 failed re-join attempts, got {api.joins}"
     assert api.submits == 1  # only game 1 was played
     assert api.closed
+
+
+def test_final_report_goes_through_the_logger(caplog, capsys):
+    """AGENTS §11: client output must reach the log file as well as the
+    console. _print_final_state/_print_leaderboard used print(), which
+    bypassed the dual writer — the final report of a match existed only in
+    the terminal while Go and C# logged the same block (audit #197)."""
+
+    class ReportApi:
+        player_name = "StudentBot"
+
+        @staticmethod
+        def get_leaderboard():
+            return {
+                "status": {"turn": 7, "game_over": True},
+                "leaderboard": [{"player_id": "p1", "score": 12}],
+            }
+
+    loop = GameLoop(api_client=ReportApi(), strategy=PassStrategy())
+    obs = make_observation(game_over=True, turn=7)
+    obs.players = [PublicPlayer(player_id="p1", x=1, y=2, score=12)]
+
+    with caplog.at_level(logging.INFO, logger="client.game_loop"):
+        loop._print_final_state(obs)
+        loop._print_leaderboard()
+
+    for expected in ("GAME OVER", "Match ID:   m1", "p1: score=12",
+                     "Leaderboard:", "Game status:"):
+        assert expected in caplog.text, f"{expected!r} missing from the log"
+
+    # print() would put the same lines in stdout instead of log records.
+    out = capsys.readouterr().out
+    assert "GAME OVER" not in out
+    assert "Leaderboard" not in out

@@ -410,36 +410,42 @@ class GameLoop:
             continue
 
     def _print_final_state(self, observation: Observation) -> None:
-        """Print the final game state."""
-        print("\n" + "=" * 50)
-        print("GAME OVER")
-        print("=" * 50)
-        print(f"Match ID:   {observation.match_id}")
-        print(f"Your ID:    {observation.player_id}")
-        print(f"Final Turn: {observation.turn}")
-        print(f"Your Score: {observation.score}")
-        print(f"Cells Owned: {len(observation.get_owned_cells())}")
-        print("-" * 50)
+        """Log the final game state.
 
-        # Print all players
+        Routed through the logger instead of print(): §11 requires the
+        client output to reach both the console and the log file, and
+        print() bypassed the dual writer — the final report was visible
+        only in the terminal, while Go and C# log the same block (#197).
+        """
+        logger.info("=" * 50)
+        logger.info("GAME OVER")
+        logger.info("=" * 50)
+        logger.info("Match ID:   %s", observation.match_id)
+        logger.info("Your ID:    %s", observation.player_id)
+        logger.info("Final Turn: %s", observation.turn)
+        logger.info("Your Score: %s", observation.score)
+        logger.info("Cells Owned: %s", len(observation.get_owned_cells()))
+        logger.info("-" * 50)
+
+        # All players, highest score first.
         for player in sorted(observation.players, key=lambda p: p.score, reverse=True):
             marker = " <-- YOU" if player.player_id == observation.player_id else ""
             status = "eliminated" if player.eliminated else ("connected" if player.connected else "disconnected")
-            print(
-                f"  {player.player_id}: score={player.score} "
-                f"pos=({player.x},{player.y}) status={status}{marker}"
+            logger.info(
+                "  %s: score=%s pos=(%s,%s) status=%s%s",
+                player.player_id, player.score, player.x, player.y, status, marker,
             )
-        print("=" * 50 + "\n")
+        logger.info("=" * 50)
 
     def _print_leaderboard(self) -> None:
-        """Print the current leaderboard from the HTTP API."""
+        """Log the current leaderboard from the HTTP API (see #197)."""
         try:
             data = self.api_client.get_leaderboard()
             status = data.get("status", {})
             leaderboard = data.get("leaderboard", [])
-            print("\nLeaderboard:")
+            logger.info("Leaderboard:")
             for rank, player in enumerate(leaderboard, 1):
-                print(f"  {rank}. {player['player_id']}: score={player['score']}")
-            print(f"\nGame status: {status}")
+                logger.info("  %s. %s: score=%s", rank, player['player_id'], player['score'])
+            logger.info("Game status: %s", status)
         except Exception as exc:
             logger.warning("Could not fetch leaderboard: %s", exc)
