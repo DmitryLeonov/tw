@@ -26,9 +26,12 @@ public class GameLoopTests
     /// everything else — including the /ws handshake and /api/v1/state —
     /// answers 401, the shape the server takes after StopGame invalidated
     /// all tokens. With liveState=true /api/v1/state answers a valid
-    /// running observation instead.
+    /// running observation instead. With serveWebSocket=true the /ws
+    /// handshake succeeds and the socket stays open. The third tuple
+    /// element reports how many /ws handshakes were served.
     /// </summary>
-    private static (string baseUrl, HttpListener listener) StartMockServer(bool liveState = false)
+    private static (string baseUrl, HttpListener listener, Func<int> wsHandshakes)
+        StartMockServer(bool liveState = false, bool serveWebSocket = false)
     {
         int port;
         var probe = new TcpListener(IPAddress.Loopback, 0);
@@ -39,6 +42,8 @@ public class GameLoopTests
         var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         listener.Start();
+
+        int wsCount = 0;
 
         _ = Task.Run(async () =>
         {
@@ -54,7 +59,19 @@ public class GameLoopTests
                     return; // listener stopped
                 }
 
-                if (ctx.Request.Url!.AbsolutePath == "/api/v1/join")
+                if (ctx.Request.IsWebSocketRequest)
+                {
+                    Interlocked.Increment(ref wsCount);
+                    if (serveWebSocket)
+                    {
+                        // Handshake succeeds and the socket stays open —
+                        // the client's recovery branch completes.
+                        await ctx.AcceptWebSocketAsync(null);
+                        continue;
+                    }
+                    ctx.Response.StatusCode = 401;
+                }
+                else if (ctx.Request.Url!.AbsolutePath == "/api/v1/join")
                 {
                     ctx.Response.StatusCode = 500;
                     var body = Encoding.UTF8.GetBytes("""{"error":"internal mock failure"}""");
@@ -81,13 +98,13 @@ public class GameLoopTests
             }
         });
 
-        return ($"http://127.0.0.1:{port}", listener);
+        return ($"http://127.0.0.1:{port}", listener, () => Volatile.Read(ref wsCount));
     }
 
     [Fact]
     public async Task RunAsync_TerminatesAfterMaxReconnects_OnHttp401()
     {
-        var (baseUrl, listener) = StartMockServer();
+        var (baseUrl, listener, _) = StartMockServer();
         try
         {
             using var api = new GameApiClient(baseUrl, "stale-token", 5, "TestBot");
@@ -136,7 +153,7 @@ public class GameLoopTests
     [Fact]
     public async Task RunAsync_AppliesTwoSecondBackoff_BetweenFailedAttempts()
     {
-        var (baseUrl, listener) = StartMockServer();
+        var (baseUrl, listener, _) = StartMockServer();
         try
         {
             using var api = new GameApiClient(baseUrl, "stale-token", 5, "TestBot");
@@ -163,6 +180,62 @@ public class GameLoopTests
     }
 
     /// <summary>
+    /// Audit #140: the backoff must be charged for EVERY failed recovery
+    /// attempt, not only for a failed re-join. Mock: the /ws handshake
+    /// succeeds and stays open, /api/v1/state serves a valid live
+    /// observation — the recovery branch (dial + observation) completes
+    /// every time. What keeps failing is the loop body itself, so the old
+    /// code ran attempt after attempt with no pause at all and burned
+    /// max_reconnects in milliseconds instead of ~20 s (AGENTS §13.1.5).
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_AppliesBackoff_WhenRecoverySucceedsButTheLoopKeepsFailing()
+    {
+        var (baseUrl, listener, wsHandshakes) =
+            StartMockServer(liveState: true, serveWebSocket: true);
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "some-token", 5, "TestBot");
+            var loop = new GameLoop(api, new ThrowingStrategy(), maxRetries: 3);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+            var sw = Stopwatch.StartNew();
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(30)));
+            sw.Stop();
+
+            Assert.True(run.IsCompleted,
+                "game loop never terminated on the always-failing loop body (audit #140)");
+            Assert.False(run.IsFaulted); // graceful stop via max reconnects
+
+            // The recovery branch really ran repeatedly: every failed attempt
+            // re-dialled the WebSocket and re-fetched the observation.
+            Assert.True(wsHandshakes() >= 2,
+                $"only {wsHandshakes()} WebSocket handshakes — the recovery branch never ran");
+
+            // maxRetries=3 → two backoff sleeps ≈ 4 s. The old code paid no
+            // delay on this path and stopped within milliseconds.
+            Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(3),
+                $"recovery attempts ran without the backoff delay: {sw.Elapsed.TotalSeconds:F1}s (audit #140)");
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// Strategy stub that fails on every turn — models the loop body
+    /// breaking while the connection itself stays healthy (audit #140).
+    /// </summary>
+    private sealed class ThrowingStrategy : IGameStrategy
+    {
+        public TerritoryWars.Models.Action Decide(TerritoryWars.Models.Observation observation)
+            => throw new InvalidOperationException("strategy failure");
+    }
+
+    /// <summary>
     /// Strategy stub that always passes — the action type the old loop
     /// never submitted over the WebSocket (audit #50).
     /// </summary>
@@ -179,7 +252,7 @@ public class GameLoopTests
         // changes; the WebSocket handshake fails (401). The only way the
         // loop can terminate is by submitting the pass, hitting the WS
         // error, and running through the bounded recovery path.
-        var (baseUrl, listener) = StartMockServer(liveState: true);
+        var (baseUrl, listener, _) = StartMockServer(liveState: true);
         try
         {
             using var api = new GameApiClient(baseUrl, "some-token", 5, "TestBot");

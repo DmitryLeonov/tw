@@ -162,6 +162,24 @@ public class GameLoop
                     break;
                 }
 
+                // Backoff parity (AGENTS §13.1.5, audit #140): the delay is
+                // charged for every failed attempt, not only for a failed
+                // re-join. Go sleeps after each failure before the next dial
+                // (loop.go), Python sleeps in _recover between recovery
+                // retries. Here the sleep sat in the re-join failure branch
+                // only, so a server that accepts the WS upgrade while
+                // everything else keeps failing (the audit #90 shape) reached
+                // max_reconnects in milliseconds instead of ~20 s.
+                try
+                {
+                    await Task.Delay(_reconnectDelay, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    Logger.WriteLine("[GAME] Game loop cancelled.");
+                    break;
+                }
+
                 Logger.WriteLine("[GAME] Connection problem — attempting recovery...");
                 try
                 {
@@ -203,7 +221,10 @@ public class GameLoop
                             break;
                         }
                         Logger.WriteLine($"[GAME] Re-join also failed: {joinEx.Message}");
-                        await Task.Delay(_reconnectDelay, ct);
+                        // The backoff for this attempt was already charged
+                        // above; the dial + re-join chain is one attempt
+                        // (parity with Go's connectOrReconnect and Python's
+                        // _recover, audit #140).
                         continue;
                     }
                 }
