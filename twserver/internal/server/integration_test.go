@@ -697,3 +697,163 @@ func TestIntegration_JoinClosedAfterStart(t *testing.T) {
 		t.Fatalf("join after stop: expected 201, got %d", resp.StatusCode)
 	}
 }
+
+// --- Integration: disconnect policy (audit #80) ---
+
+// joinPlayer registers a participant through the HTTP API and returns its
+// id and token.
+func joinPlayer(t *testing.T, ts *httptest.Server, name string) (string, string) {
+	t.Helper()
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"`+name+`"}`))
+	if err != nil {
+		t.Fatalf("join %s: %v", name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("join %s: expected 201, got %d", name, resp.StatusCode)
+	}
+	var jr struct {
+		PlayerID string `json:"player_id"`
+		Token    string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&jr); err != nil {
+		t.Fatalf("join %s decode: %v", name, err)
+	}
+	return jr.PlayerID, jr.Token
+}
+
+// leaderboardNames fetches /leaderboard and returns the participant names.
+func leaderboardNames(t *testing.T, ts *httptest.Server) []string {
+	t.Helper()
+	resp, err := http.Get(ts.URL + "/leaderboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Leaderboard []struct {
+			Name      string `json:"name"`
+			Territory int    `json:"territory"`
+		} `json:"leaderboard"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("leaderboard decode: %v", err)
+	}
+	names := make([]string, 0, len(body.Leaderboard))
+	for _, p := range body.Leaderboard {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+// TestWS_DisconnectBeforeStartRemovesPlayer: a client that connects during
+// the registration phase and leaves without ever playing must not squat a
+// slot — the registration (name, token, spawn cell) is undone.
+func TestWS_DisconnectBeforeStartRemovesPlayer(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	_, token := joinPlayer(t, ts, "Ghost")
+
+	conn := dialWS(t, ts, token)
+	conn.Close()
+
+	// The leaderboard must drop the player.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		names := leaderboardNames(t, ts)
+		if len(names) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("player still registered after pre-start disconnect: %v", names)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// The token is invalidated: /state must answer 401.
+	sreq, err := http.NewRequest(http.MethodGet, ts.URL+"/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sreq.Header.Set("Authorization", "Bearer "+token)
+	sresp, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp.Body.Close()
+	if sresp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("old token after pre-start disconnect: expected 401, got %d", sresp.StatusCode)
+	}
+
+	// The name and slot are free again.
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Ghost"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Errorf("rejoin with the same name: expected 201, got %d", resp.StatusCode)
+	}
+}
+
+// TestWS_DisconnectDuringMatchKeepsPlayer: a participant that drops while
+// the match runs stays in the statistics — leaderboard entry, territory and
+// a valid token for reconnecting.
+func TestWS_DisconnectDuringMatchKeepsPlayer(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	_, token := joinPlayer(t, ts, "Tank")
+	startGame(t, ts)
+
+	conn := dialWS(t, ts, token)
+	time.Sleep(100 * time.Millisecond) // let CONNECTED/OBSERVATION flow
+	conn.Close()
+	time.Sleep(300 * time.Millisecond) // let the server process the disconnect
+
+	names := leaderboardNames(t, ts)
+	if len(names) != 1 || names[0] != "Tank" {
+		t.Fatalf("mid-match disconnect must keep the player, leaderboard=%v", names)
+	}
+
+	// The token still works — the player may reconnect.
+	sreq, err := http.NewRequest(http.MethodGet, ts.URL+"/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sreq.Header.Set("Authorization", "Bearer "+token)
+	sresp, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		t.Errorf("token after mid-match disconnect: expected 200, got %d", sresp.StatusCode)
+	}
+
+	// Reconnect works and the territory (base cell) is intact.
+	conn2 := dialWS(t, ts, token)
+	defer conn2.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var body struct {
+			Leaderboard []struct {
+				Name      string `json:"name"`
+				Territory int    `json:"territory"`
+			} `json:"leaderboard"`
+		}
+		rresp, err := http.Get(ts.URL + "/leaderboard")
+		if err == nil {
+			json.NewDecoder(rresp.Body).Decode(&body)
+			rresp.Body.Close()
+			if len(body.Leaderboard) == 1 && body.Leaderboard[0].Territory >= 1 {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("territory not preserved after mid-match disconnect")
+}

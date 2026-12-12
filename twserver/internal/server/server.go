@@ -325,6 +325,11 @@ func (s *Server) canStartGame() error {
 func (s *Server) gameHasStarted() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.gameHasStartedLocked()
+}
+
+// gameHasStartedLocked is gameHasStarted for callers already holding s.mu.
+func (s *Server) gameHasStartedLocked() bool {
 	select {
 	case <-s.gameStarted:
 		return true
@@ -543,8 +548,27 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 	gen := s.rounds.Generation(p.ID)
 
 	defer func() {
-		s.rounds.Disconnect(p.ID, gen)
-		s.engine.SetConnected(p.ID, false)
+		// Disconnect policy (audit #80):
+		//  - during the match: the player stays registered — territory,
+		//    score and the reconnect option survive (turns pass for them);
+		//  - before the match started: the registration is undone — slot,
+		//    token and spawn cell are released, so a drive-by client cannot
+		//    squat a slot.
+		// The decision and the removal run under s.mu: StartGame counts
+		// human players and spawns bots under the same lock, so a client
+		// cannot be removed halfway through the start.
+		s.mu.Lock()
+		started := s.gameHasStartedLocked()
+		if !started && s.rounds.DisconnectAndForget(p.ID, gen) {
+			s.engine.RemovePlayer(p.ID)
+			log.Printf("Player %s (%s) disconnected before the game started — registration removed", p.ID, p.Name)
+		}
+		s.mu.Unlock()
+
+		if started {
+			s.rounds.Disconnect(p.ID, gen)
+			s.engine.SetConnected(p.ID, false)
+		}
 		_ = conn.Close()
 	}()
 

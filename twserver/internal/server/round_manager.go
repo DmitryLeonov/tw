@@ -747,6 +747,25 @@ func (rm *RoundManager) cleanupAll() {
 	rm.gen++
 }
 
+// DisconnectAndForget drops a pre-start participant entirely: the outbound
+// channel is closed, the clientState entry is deleted (not kept as in
+// Disconnect) and the generation is fenced. Returns true only when the
+// given generation is still the current one — a stale handler must never
+// evict a player who already reconnected (audit #80).
+func (rm *RoundManager) DisconnectAndForget(playerID string, gen int64) bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	cs := rm.clients[playerID]
+	if cs == nil || cs.generation != gen || cs.closed {
+		return false
+	}
+	cs.closed = true
+	close(cs.outbound)
+	rm.gen++
+	delete(rm.clients, playerID)
+	return true
+}
+
 // Generation returns the current generation number for a player's connection.
 // Used by the WS handler to invalidate stale connections on disconnect.
 func (rm *RoundManager) Generation(playerID string) int64 {
