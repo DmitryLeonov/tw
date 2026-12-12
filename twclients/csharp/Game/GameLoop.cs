@@ -86,7 +86,9 @@ public class GameLoop
                 };
 
                 await _apiClient.SubmitActionAsync(message, ct);
-                var target = action.Type == "pass" ? "none" : $"({action.Target.X}, {action.Target.Y})";
+                // Target is null for pass (audit #143) — print it the same
+                // way whether the action came without a target or as pass.
+                var target = action.Target is { } t ? $"({t.X}, {t.Y})" : "none";
                 Logger.WriteLine($"[INFO] Submitted action: {action.Type} → {target}");
 
                 // Wait for the server verdict on this submission (ERROR or

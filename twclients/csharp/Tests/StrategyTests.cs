@@ -82,8 +82,8 @@ public class StrategyTests
 
         // Assert
         Assert.Equal("fortify", action.Type);
-        Assert.Equal(2, action.Target.X);
-        Assert.Equal(0, action.Target.Y);
+        Assert.Equal(2, action.Target!.X);
+        Assert.Equal(0, action.Target!.Y);
     }
 
     [Fact]
@@ -126,8 +126,8 @@ public class StrategyTests
 
         // Assert
         Assert.Equal("expand", action.Type);
-        Assert.Equal(0, action.Target.X);
-        Assert.Equal(1, action.Target.Y);
+        Assert.Equal(0, action.Target!.X);
+        Assert.Equal(1, action.Target!.Y);
     }
 
     [Fact]
@@ -152,10 +152,10 @@ public class StrategyTests
         // Assert
         if (action.Type != "pass")
         {
-            Assert.True(action.Target.X >= 0 && action.Target.X < width,
-                $"X coordinate {action.Target.X} out of bounds [0, {width})");
-            Assert.True(action.Target.Y >= 0 && action.Target.Y < height,
-                $"Y coordinate {action.Target.Y} out of bounds [0, {height})");
+            Assert.True(action.Target!.X >= 0 && action.Target!.X < width,
+                $"X coordinate {action.Target!.X} out of bounds [0, {width})");
+            Assert.True(action.Target!.Y >= 0 && action.Target!.Y < height,
+                $"Y coordinate {action.Target!.Y} out of bounds [0, {height})");
         }
     }
 
@@ -177,8 +177,8 @@ public class StrategyTests
 
         // Assert
         Assert.Equal("attack", action.Type);
-        Assert.Equal(1, action.Target.X);
-        Assert.Equal(0, action.Target.Y);
+        Assert.Equal(1, action.Target!.X);
+        Assert.Equal(0, action.Target!.Y);
     }
 
     [Fact]
@@ -239,8 +239,8 @@ public class StrategyTests
 
         // Assert
         Assert.Equal("fortify", action.Type);
-        Assert.Equal(0, action.Target.X);
-        Assert.Equal(0, action.Target.Y);
+        Assert.Equal(0, action.Target!.X);
+        Assert.Equal(0, action.Target!.Y);
     }
 
     // --- Helper Methods ---

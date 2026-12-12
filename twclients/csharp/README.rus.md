@@ -346,5 +346,6 @@ twclients/csharp/
     ├── GameLoopTests.cs          # Игровой цикл на mock-API (xUnit)
     ├── ActionResponseTests.cs    # Результат действия, mock WS (xUnit)
     ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, endpoint из join (xUnit)
+    ├── ActionSerializationTests.cs  # Wire-формат ACTION (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Тестовый проект
 ```

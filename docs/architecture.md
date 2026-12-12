@@ -501,6 +501,7 @@ cd twclients/csharp && dotnet test Tests/
 | `Tests/GameLoopTests.cs` | Игровой цикл на mock-API: завершение после max reconnects при HTTP 401, pass-ход без бесконечного опроса |
 | `Tests/ActionResponseTests.cs` | WaitForActionResponseAsync: timeout не считается принятым, ERROR из очереди, очистка очереди при реконнекте, `Dispose()` без зависания при безмолвном сервере (mock WS), сопоставление событий с ожидаемым ходом — остатки прошлых ходов отбрасываются, ход вперёд = принятие (audit #125), реконнект закрывает сокет предыдущего соединения (audit #126) |
 | `Tests/WebSocketConnectionTests.cs` | Установка WS-соединения: handshake ограничен `http_timeout` (mock принимает TCP и молчит на upgrade, audit #141); dial по пути из `websocket_url` join-ответа, пустое значение → `/ws` (audit #142) |
+| `Tests/ActionSerializationTests.cs` | Wire-формат `ACTION`: `pass` без ключа `target`, целевое действие с `target` — паритет с Go/Python (audit #143) |
 | `Tests/ProjectHygieneTests.cs` | csproj клиента не содержит неиспользуемый пакет `Microsoft.Extensions.Logging.*` (логирование — собственный `Logger.cs`, audit #130) |
 
 ## 10. Расхождения между клиентами

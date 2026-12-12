@@ -99,6 +99,7 @@ twclients/csharp/
 │   ├── GameLoopTests.cs         # Игровой цикл на mock-API (xUnit)
 │   ├── ActionResponseTests.cs   # Ожидание результата действия, mock WS (xUnit)
 │   ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, адрес из join-ответа (xUnit)
+│   ├── ActionSerializationTests.cs # Wire-формат ACTION (xUnit)
 │   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
 ├── config.json
 ├── build.sh / build.cmd         # Скрипты сборки
@@ -556,6 +557,9 @@ cd twclients/python && uv run pytest tests/ -v
   audit #141); dial идёт по пути из `websocket_url` join-ответа (mock
   считает, какой путь запросили), пустое значение → откат на `/ws` (§15,
   audit #142).
+- `Tests/ActionSerializationTests.cs` — wire-формат `ACTION`: `pass` без ключа
+  `target`, целевое действие с `"target":{"x":…,"y":…}` — паритет с
+  `omitempty` в Go и опущенным ключом в Python (§15, audit #143).
 - `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
   пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
   `Logger.cs`, audit #130).
@@ -624,6 +628,13 @@ join-ответа (api-spec §3), а не из захардкоженного `/
 (конструктор, куда Program.cs передаёт значение из join-ответа, и `JoinAsync`
 при re-join). Пустое значение даёт откат на `/ws`. Игнорирование поля делает
 модель мёртвой и ломает клиента при другом endpoint сервера (audit #142).
+
+**Поле `target` в действии:** для `pass` ключ `target` на провод не
+отправляется — Go использует `*Point` + `omitempty`, Python опускает ключ при
+`target=None`, в C# `Target` — `Point?` с
+`JsonIgnore(Condition = WhenWritingNull)`. Нулевая координата `{x:0,y:0}`
+вместо отсутствия поля — расхождение протокола, даже если сервер обрабатывает
+`pass` до валидации цели (audit #143).
 
 ## 16. Учебная направленность
 
