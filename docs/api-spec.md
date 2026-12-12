@@ -697,14 +697,15 @@ GET /viewer
 
 **Ответ:** HTML-страница (`viewer.html`, встроен через `//go:embed`).
 
-**Headers:**
+**Headers (для страницы и SPA-фолбэка):**
 - `Content-Type: text/html; charset=utf-8`
 - `Cache-Control: no-cache, no-store, must-revalidate`
 - `Pragma: no-cache`
 - `Expires: 0`
 
 Неизвестный путь вне `/api/v1/` (например `/foo`) тоже получает страницу
-вьюера — это SPA-фолбэк. Неизвестный путь с префиксом `/api/v1/`, включая
+вьюера — это SPA-фолбэк, он отдаёт тот же HTML с тем же набором заголовков
+(audit #160). Неизвестный путь с префиксом `/api/v1/`, включая
 пути под `/api/v1/viewer/`, отвечает JSON-404 из §1, а не HTML (audit #115).
 
 ### 12.2 Состояние игры (State)

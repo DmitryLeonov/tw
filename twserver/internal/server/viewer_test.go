@@ -619,3 +619,37 @@ func TestBuildViewerState_ConcurrentWithClearPlayers(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// TestViewerSPAFallbackCarriesNoCacheHeaders (audit #160): api-spec §12.1
+// declares the no-cache header set for the viewer page, and the SPA
+// fallback serves the same page on unknown non-API paths. The fallback
+// used its own write path without those headers, so a browser could cache
+// the fallback copy of the page while /viewer stayed fresh.
+func TestViewerSPAFallbackCarriesNoCacheHeaders(t *testing.T) {
+	_, ts, cleanup := newTestViewerServer(t)
+	defer cleanup()
+
+	for _, path := range []string{"/viewer", "/some/unknown/spa/path"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status %d, want 200", path, resp.StatusCode)
+		}
+		if !strings.Contains(string(body), "<html") {
+			t.Errorf("GET %s: body is not the viewer page", path)
+		}
+		for h, want := range map[string]string{
+			"Cache-Control": "no-cache, no-store, must-revalidate",
+			"Pragma":        "no-cache",
+			"Expires":       "0",
+		} {
+			if got := resp.Header.Get(h); got != want {
+				t.Errorf("GET %s: %s = %q, want %q (audit #160)", path, h, got, want)
+			}
+		}
+	}
+}

@@ -234,8 +234,11 @@ func buildViewerState(engine *game.Engine, botIDs map[string]bool, entries []Bot
 	}
 }
 
-// ServeIndex serves the viewer HTML page.
-func (v *Viewer) ServeIndex(w http.ResponseWriter, r *http.Request) {
+// writeViewerHTML writes the embedded viewer page with the §12.1 headers.
+// Every path that hands out viewer HTML — the index routes and the SPA
+// fallback — must carry the no-cache set: a cached page keeps polling a
+// stale state stream layout after a viewer redeploy (audit #160).
+func (v *Viewer) writeViewerHTML(w http.ResponseWriter) {
 	file, err := viewerFS.Open("viewer.html")
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
@@ -254,6 +257,11 @@ func (v *Viewer) ServeIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Expires", "0")
 	_, _ = w.Write(data)
+}
+
+// ServeIndex serves the viewer HTML page.
+func (v *Viewer) ServeIndex(w http.ResponseWriter, r *http.Request) {
+	v.writeViewerHTML(w)
 }
 
 // ServeViewer serves the viewer page at /viewer.
@@ -348,23 +356,11 @@ func (v *Viewer) ServeHistory(w http.ResponseWriter, r *http.Request) {
 
 // ServeStatic serves the embedded viewer page. It is the fallback for
 // unknown non-API paths (audit #115): viewer.html is the only embedded
-// asset, so there are no other static files to serve.
+// asset, so there are no other static files to serve. The response must
+// carry the same §12.1 no-cache headers as the index routes — the fallback
+// hands out the same page (audit #160).
 func (v *Viewer) ServeStatic(w http.ResponseWriter, r *http.Request) {
-	file, err := viewerFS.Open("viewer.html")
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	defer file.Close()
-
-	data, err := io.ReadAll(file)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(data)
+	v.writeViewerHTML(w)
 }
 
 // ServeViewerAssets serves the viewer HTML as a template with data injection.
