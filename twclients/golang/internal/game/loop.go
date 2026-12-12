@@ -177,14 +177,14 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *websocket.Conn, obs *m
 	go func() {
 		defer close(done)
 		for {
-			msgType, data, err := conn.ReadMessage()
+			_, data, err := conn.ReadMessage()
 			if err != nil {
 				return
 			}
-			// Respond to pings with pongs.
-			if msgType == websocket.PingMessage {
-				_ = conn.WriteMessage(websocket.PongMessage, data)
-			}
+			// Control frames never reach this loop: gorilla's ReadMessage
+			// hands pings to the ping handler installed in
+			// ConnectWebSocket, which sends the pong serialized against
+			// action writes (audit #52).
 			// Check for GAME_OVER event.
 			var evt models.Event
 			if err := json.Unmarshal(data, &evt); err == nil && evt.Type == "GAME_OVER" {

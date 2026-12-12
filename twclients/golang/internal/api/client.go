@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -27,6 +28,12 @@ type Client struct {
 	playerName string
 	logger     *slog.Logger
 	timeout    time.Duration
+
+	// writeMu serializes every write to the active WebSocket connection.
+	// gorilla/websocket supports only one concurrent writer: action
+	// submissions run on the main goroutine while pong replies run inside
+	// the ping handler on the read goroutine (audit #52).
+	writeMu sync.Mutex
 }
 
 // New creates a Client ready to interact with the server.
@@ -162,6 +169,8 @@ func (c *Client) SubmitAction(ctx context.Context, msg models.ActionMessage) err
 
 // SubmitActionWebSocket sends an action message via the WebSocket connection.
 func (c *Client) SubmitActionWebSocket(conn *websocket.Conn, msg models.ActionMessage) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if err := conn.WriteJSON(msg); err != nil {
 		return fmt.Errorf("writing action to WebSocket: %w", err)
 	}
@@ -240,8 +249,12 @@ func (c *Client) ConnectWebSocket(ctx context.Context) (*websocket.Conn, error) 
 	}
 
 	// Respond to server pings with pongs so the server doesn't
-	// close the connection due to read deadline expiry.
+	// close the connection due to read deadline expiry. The handler runs
+	// on the read goroutine, so its write goes through the same mutex as
+	// action submissions (gorilla allows a single writer, audit #52).
 	conn.SetPingHandler(func(message string) error {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
 		return conn.WriteMessage(websocket.PongMessage, []byte(message))
 	})
 
