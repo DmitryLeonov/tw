@@ -275,6 +275,22 @@ func (e *Engine) BeginRound() {
 	e.roundStarted = time.Now()
 }
 
+// ResumeRoundClock shifts the round start timestamp forward by the time the
+// match spent paused, so a paused match does not burn its turn window, and
+// returns the time left before the current turn expires. The RoundManager
+// calls it on resume and re-arms its deadline with the returned remainder
+// (twserver/AGENTS §4).
+func (e *Engine) ResumeRoundClock(pausedFor time.Duration) time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.roundStarted = e.roundStarted.Add(pausedFor)
+	remaining := e.cfg.TurnDelay - time.Since(e.roundStarted)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
 func (e *Engine) resolveTurnLocked() {
 	ids := make([]string, 0, len(e.players))
 	for id := range e.players {

@@ -58,9 +58,10 @@ type RoundManager struct {
 	engine *game.Engine
 
 	// mu guards ALL mutable fields below (clients, ctx/cancel, gameStarted,
-	// ready, paused/pauseCh, resultsDir, gameOverHandler). run() snapshots
+	// ready, paused, resultsDir, gameOverHandler). run() snapshots
 	// what it needs under mu; no other goroutine touches them unlocked
-	// (twserver/AGENTS §7).
+	// (twserver/AGENTS §7). ctlCh is created once and never replaced, so
+	// the run loop may read it without the lock.
 	mu      sync.Mutex
 	clients map[string]*clientState // playerID -> current clientState
 	gen     int64                   // monotonically increasing generation counter
@@ -75,8 +76,12 @@ type RoundManager struct {
 	ready       chan struct{} // closed when run() enters the main loop (game is actually processing)
 	readyOnce   sync.Once     // guards close(ready); reset whenever ready is recreated
 
-	paused  bool
-	pauseCh chan struct{}
+	paused bool
+	// ctlCh wakes the run loop when Pause/Resume changes the paused flag:
+	// a blocked select must not sit through the whole turn deadline just
+	// to notice the state change. Buffered size 1; senders use a
+	// non-blocking ping (at most one state change is pending at a time).
+	ctlCh chan struct{}
 
 	resultsDir      string // directory for saving results files
 	gameOverHandler func() // called when game ends (max turns) — triggers full server stop
@@ -116,7 +121,7 @@ func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManag
 		cancel:      cancel,
 		gameStarted: gameStarted,
 		ready:       make(chan struct{}),
-		pauseCh:     make(chan struct{}),
+		ctlCh:       make(chan struct{}, 1),
 		resultsDir:  "results",
 		maxPending:  defaultMaxPendingActions,
 	}
@@ -382,19 +387,50 @@ mainLoop:
 	for {
 		rm.mu.Lock()
 		paused := rm.paused
-		pauseCh := rm.pauseCh
 		rm.mu.Unlock()
 
 		if paused {
-			// When paused, only listen for resume or shutdown.
-			select {
-			case <-ctx.Done():
-				// Forced stop (StopGame/Shutdown): tokens are already invalid and
-				// connections are closed by the caller — no game-over broadcast.
-				rm.cleanupAll()
-				return
-			case <-pauseCh:
-				// Resumed — fall through to normal processing.
+			// Pause freezes the turn clock (twserver/AGENTS §4): the pending
+			// turn deadline is dropped and the engine round clock is shifted
+			// by the pause duration on resume, so the turn still gets its
+			// remaining window and actions queued during the pause stay
+			// valid for the still-current turn instead of arriving stale
+			// into an immediately resolved turn (audit #34). Heartbeats keep
+			// connected clients from timing out while paused.
+			timeoutCh = nil
+			pauseStart := time.Now()
+
+		pauseWait:
+			for {
+				select {
+				case <-ctx.Done():
+					// Forced stop (StopGame/Shutdown): tokens are already invalid and
+					// connections are closed by the caller — no game-over broadcast.
+					rm.cleanupAll()
+					return
+				case <-rm.ctlCh:
+					rm.mu.Lock()
+					stillPaused := rm.paused
+					rm.mu.Unlock()
+					if stillPaused {
+						continue // spurious wake-up
+					}
+					// Resumed: re-arm the deadline with the time the current
+					// turn had left when the pause began.
+					remaining := rm.engine.ResumeRoundClock(time.Since(pauseStart))
+					timer := time.NewTimer(remaining)
+					timeoutCh = timer.C
+					break pauseWait
+				case <-heartbeat.C:
+					// Broadcast STILL_ALIVE so clients survive the pause.
+					players := rm.engine.Leaderboard()
+					for _, p := range players {
+						rm.enqueue(p.ID, game.Event{
+							Type:    "STILL_ALIVE",
+							Message: "server alive",
+						})
+					}
+				}
 			}
 			continue
 		}
@@ -405,6 +441,13 @@ mainLoop:
 			// connections are closed by the caller — no game-over broadcast.
 			rm.cleanupAll()
 			return
+
+		case <-rm.ctlCh:
+			// Pause/Resume state changed: re-evaluate at the top of the
+			// loop. Without this case a Pause arriving while the loop is
+			// blocked below would only take effect when the turn deadline
+			// fires — the pause would not freeze anything (audit #34).
+			continue
 
 		case pa, ok := <-rm.actionCh:
 			if !ok {
@@ -788,8 +831,9 @@ func (rm *RoundManager) Pause() {
 	defer rm.mu.Unlock()
 	if !rm.paused {
 		rm.paused = true
-		// Re-create pauseCh so the run loop blocks on it.
-		rm.pauseCh = make(chan struct{})
+		// Wake the run loop: a select blocked on the turn deadline must
+		// not run the whole window just to notice the pause (audit #34).
+		rm.wakeLoopLocked()
 	}
 }
 
@@ -799,7 +843,18 @@ func (rm *RoundManager) Resume() {
 	defer rm.mu.Unlock()
 	if rm.paused {
 		rm.paused = false
-		close(rm.pauseCh)
+		rm.wakeLoopLocked()
+	}
+}
+
+// wakeLoopLocked pings the run loop's control channel. Callers hold rm.mu.
+// The channel is buffered (1) and the flag can only flip once per consumed
+// ping, so a full channel means the pending wake-up already covers this
+// state change.
+func (rm *RoundManager) wakeLoopLocked() {
+	select {
+	case rm.ctlCh <- struct{}{}:
+	default:
 	}
 }
 

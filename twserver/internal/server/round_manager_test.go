@@ -643,3 +643,144 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 		t.Errorf("expected %d ERROR responses, got %d", overflow, errs)
 	}
 }
+
+// --- Pause / Resume turn clock (audit #34) ---
+
+// TestPause_FreezesTurnClock: while paused the pending turn deadline must not
+// fire and must not be carried over into the resumed game — after Resume the
+// current turn still gets the window it had left. Previously the timer kept
+// running during the pause and the turn resolved the moment the loop resumed,
+// turning actions submitted during the pause into "stale turn" rejections.
+func TestPause_FreezesTurnClock(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  1 * time.Second,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	defer rm.Shutdown()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	rm.Connect(nil, "p01")
+
+	<-rm.Ready()
+	time.Sleep(200 * time.Millisecond) // consume part of turn 0's window
+
+	rm.Pause()
+	time.Sleep(1500 * time.Millisecond) // longer than the whole TurnDelay
+
+	if turn := engine.Turn(); turn != 0 {
+		t.Fatalf("turn advanced during pause (turn=%d)", turn)
+	}
+
+	rm.Resume()
+	time.Sleep(100 * time.Millisecond)
+	if turn := engine.Turn(); turn != 0 {
+		t.Fatalf("turn resolved immediately after Resume — the pause did not freeze the deadline (turn=%d)", turn)
+	}
+
+	// The remaining ~800ms window must still expire normally.
+	deadline := time.Now().Add(2 * time.Second)
+	for engine.Turn() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if engine.Turn() == 0 {
+		t.Fatal("turn did not resolve after the resumed deadline")
+	}
+}
+
+// TestPause_QueuedActionsStayValid: an action submitted while paused is
+// processed against the turn that was current when the pause began — the
+// frozen clock keeps that turn open (audit #34).
+func TestPause_QueuedActionsStayValid(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  1 * time.Second,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	defer rm.Shutdown()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	outbound := rm.Connect(nil, "p01")
+	<-rm.Ready()
+
+	rm.Pause()
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound)
+	time.Sleep(1200 * time.Millisecond) // TurnDelay elapses while paused
+	if turn := engine.Turn(); turn != 0 {
+		t.Fatalf("turn advanced during pause (turn=%d)", turn)
+	}
+	rm.Resume()
+
+	// The queued action must be accepted for turn 0, not rejected as stale.
+	// Note: with one participant the pass resolves turn 0 inline, so
+	// ACTION_ACCEPTED may already carry the post-resolution turn number;
+	// the TURN_RESOLVED event below proves the action belonged to turn 0.
+	sawAccepted := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-outbound:
+			if ev.Type == "ACTION_ACCEPTED" {
+				sawAccepted = true
+			}
+			if ev.Type == "TURN_RESOLVED" && ev.Turn == 0 && sawAccepted {
+				return
+			}
+			if ev.Type == "ERROR" {
+				t.Fatalf("action queued during pause rejected: %s", ev.Message)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatal("action queued during pause was never processed after Resume")
+		}
+	}
+	t.Fatal("turn 0 was not resolved with the action queued during the pause")
+}
+
+// TestPause_HeartbeatKeepsClientsAlive: connected clients must keep receiving
+// STILL_ALIVE while the match is paused, otherwise they disconnect on their
+// own liveness timeout (audit #34).
+func TestPause_HeartbeatKeepsClientsAlive(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  10 * time.Second, // no turn resolution during the test
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	defer rm.Shutdown()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	outbound := rm.Connect(nil, "p01")
+	<-rm.Ready()
+
+	rm.Pause()
+
+	deadline := time.Now().Add(5 * time.Second) // heartbeat interval is 3s
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-outbound:
+			if ev.Type == "STILL_ALIVE" {
+				rm.Resume()
+				return
+			}
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	t.Fatal("no STILL_ALIVE heartbeat was sent while paused")
+}
