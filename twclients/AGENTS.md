@@ -545,9 +545,20 @@ Python, C# и Go клиенты должны иметь одинаковую ф�
 
 ### 17.3 Linux/macOS (run.sh)
 
-- Go: `go run ./cmd/client/ --config config.json --name Name`.
-- Python: `uv run python main.py --config config.json --name Name`.
-- C#: `dotnet run --project . -- --config config.json --name Name`.
+Клиенты запускаются по паттерну build-then-execute, а не через
+`go run` / `dotnet run`:
+
+- Go: сборка `go build -o bin/client ./cmd/client`, запуск
+  `./bin/client --name Name --config config.json`.
+- Python: интерпретируемый запуск `uv run python main.py --name Name --config config.json`.
+- C#: публикация `dotnet publish -c Release`, запуск
+  `dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name Name --config config.json`.
+
+Индивидуальные `run.sh` клиентов следуют тому же паттерну: Go-клиент
+запускает заранее собранный `./bin/client` (сборка — `build.sh`), C#-клиент —
+опубликованный DLL (сборка `build.sh` = `dotnet publish`), Python-клиент —
+`uv run python main.py`. Корневой `run.sh` сам выполняет сборки перед
+запуском клиентов.
 
 ## 18. Расхождения между клиентами
 
