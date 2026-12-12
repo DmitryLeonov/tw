@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ func TestCreateBot_AllStrategies(t *testing.T) {
 		StrategyAggressive,
 		StrategyDefensive,
 		StrategyExpansion,
+		StrategySimple,
 	}
 	for _, s := range strategies {
 		agent, err := CreateBot("test-"+string(s), s, 42)
@@ -200,19 +202,53 @@ func TestBuildBotList_StrategyRotation(t *testing.T) {
 	}
 }
 
+// botRng returns the agent's private generator, or nil for strategies that
+// do not use randomness (simpleBot).
+func botRng(agent PlayerAgent) *rand.Rand {
+	switch b := agent.(type) {
+	case *randomBot:
+		return b.rng
+	case *aggressiveBot:
+		return b.rng
+	case *defensiveBot:
+		return b.rng
+	case *expansionBot:
+		return b.rng
+	default:
+		return nil
+	}
+}
+
+// TestBuildBotList_SeedUniqueness: every agent must own an independent
+// generator seeded with bot_seed+i (default 42) — checking name uniqueness
+// proves nothing about the seeds.
 func TestBuildBotList_SeedUniqueness(t *testing.T) {
-	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 3})
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 5})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
-	// Each bot should have a different seed (42, 43, 44), so decisions differ.
-	// We verify by checking names are unique.
-	names := make(map[string]bool)
-	for _, a := range agents {
-		names[a.Name()] = true
+	if len(agents) != 5 {
+		t.Fatalf("got %d agents, want 5", len(agents))
 	}
-	if len(names) != 3 {
-		t.Errorf("expected 3 unique names, got %d", len(names))
+	for i, a := range agents {
+		rng := botRng(a)
+		if _, ok := a.(*simpleBot); ok {
+			if rng != nil {
+				t.Errorf("agent %d (%s): simpleBot must not carry a generator", i, a.Name())
+			}
+			continue
+		}
+		if rng == nil {
+			t.Fatalf("agent %d (%s): expected a seeded generator", i, a.Name())
+		}
+		want := rand.New(rand.NewSource(int64(42 + i)))
+		for k := 0; k < 5; k++ {
+			if got, exp := rng.Int63(), want.Int63(); got != exp {
+				t.Errorf("agent %d (%s): draw %d = %d, want %d (seed must be 42+%d)",
+					i, a.Name(), k, got, exp, i)
+				break
+			}
+		}
 	}
 }
 
@@ -230,6 +266,9 @@ func TestBotStrategyConstants(t *testing.T) {
 	}
 	if StrategyExpansion != "expansion" {
 		t.Errorf("StrategyExpansion = %q, want %q", StrategyExpansion, "expansion")
+	}
+	if StrategySimple != "simple" {
+		t.Errorf("StrategySimple = %q, want %q", StrategySimple, "simple")
 	}
 }
 
