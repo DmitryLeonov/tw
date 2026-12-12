@@ -95,6 +95,9 @@ twclients/csharp/
 ├── Tests/
 │   ├── StrategyTests.cs         # Тесты стратегии (xUnit)
 │   ├── ConfigTests.cs           # Тесты конфигурации (xUnit)
+│   ├── JoinTests.cs             # Разбор join-ответов, фатальные ошибки (xUnit)
+│   ├── GameLoopTests.cs         # Игровой цикл на mock-API (xUnit)
+│   ├── ActionResponseTests.cs   # Ожидание результата действия, mock WS (xUnit)
 │   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
 ├── config.json
 ├── build.sh / build.cmd         # Скрипты сборки
@@ -464,6 +467,15 @@ cd twclients/python && uv run pytest tests/ -v
 - `Tests/ConfigTests.cs` — `ConfigLoader`: значения по умолчанию, чтение config.json,
   переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные и
   неположительные числа → defaults, путь лог-файла от имени игрока.
+- `Tests/JoinTests.cs` — разбор join-ответов (201 → player+token, 409 с телом
+  ошибки сервера, невалидный JSON), классификация фатальных ошибок join
+  («game stopped», «already registered»).
+- `Tests/GameLoopTests.cs` — игровой цикл на mock-API: завершение после
+  максимального числа реконнектов при HTTP 401, pass-ход без бесконечного опроса.
+- `Tests/ActionResponseTests.cs` — `WaitForActionResponseAsync`: timeout не
+  трактуется как принятое действие, ERROR из очереди, очистка очереди при
+  реконнекте, `Dispose()` без зависания, когда сервер не отвечает на close
+  handshake (mock WebSocket-сервер).
 
 ```bash
 cd twclients/csharp && dotnet build && dotnet test Tests/

@@ -340,5 +340,9 @@ twclients/csharp/
 ├── run.sh / run.cmd              # Скрипты запуска
 └── Tests/
     ├── StrategyTests.cs          # Юнит-тесты (xUnit)
+    ├── ConfigTests.cs            # Тесты ConfigLoader (xUnit)
+    ├── JoinTests.cs              # Разбор join-ответов, фатальные ошибки (xUnit)
+    ├── GameLoopTests.cs          # Игровой цикл на mock-API (xUnit)
+    ├── ActionResponseTests.cs    # Результат действия, mock WS (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Тестовый проект
 ```

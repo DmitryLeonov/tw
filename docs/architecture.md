@@ -439,10 +439,16 @@ cd twserver && go test -race -v ./...
 | Файл | Что тестирует |
 |------|--------------|
 | `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver |
+| `turn_signal_test.go` | TurnSignal/WaitForTurn: согласованная пара (ход, канал) под одним RLock |
 | `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits |
+| `turn_timer_test.go` | Stop таймера хода при re-arm (без утечек таймеров), Pause останавливает таймер хода сразу |
+| `ws_deadline_test.go` | Молчаливый WS-клиент отключается по write deadline |
 | `integration_test.go` | Реальные WS-клиенты через `httptest.Server`, action flow, timeout resolution, reconnect, event ordering |
+| `lifecycle_test.go` | Одновременный StartGame (один стартер), start/stop-шторм, StopGame параллельно с game-over обработчиком, concurrent Shutdown/ResetContext BotManager, отказ стартовать завершённый матч |
+| `routes_test.go` | `Server.Handler()`: неизвестный `/api/v1/*` → JSON 404, приоритет зарегистрированных маршрутов |
+| `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op |
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
-| `bot_config_test.go` | LoadConfig, defaults, overrides, invalid JSON, file not found, negative values, relative/absolute paths |
+| `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, relative/absolute paths |
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown |
 | `viewer_test.go` | ServeViewer, ServeState, ServeHistory, ServeEvents (SSE), routing, buildViewerState, client removal |
 
@@ -457,6 +463,7 @@ cd twclients/python && uv run pytest tests/ -v
 | `test_api.py` | URL construction (http→ws, https→wss, trailing slash, port) |
 | `test_models.py` | Serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event) |
 | `test_strategy.py` | SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback) |
+| `test_game_loop.py` | Игровой цикл на mock-API: reconnect с re-join под новым токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на неожиданной ошибке re-join, сентинель `DISCONNECTED` при ожидании OBSERVATION, обновление токена, логирование |
 
 ### 9.3 Клиенты (C#)
 
@@ -472,6 +479,10 @@ cd twclients/csharp && dotnet test Tests/
 | Файл | Что тестирует |
 |------|--------------|
 | `Tests/StrategyTests.cs` | Decide returns valid action type, handles empty cells, attack/expand/fortify/pass, defensive fallback, energy constraints |
+| `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults, путь лог-файла от имени игрока |
+| `Tests/JoinTests.cs` | Разбор join-ответов (201 → player+token, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered») |
+| `Tests/GameLoopTests.cs` | Игровой цикл на mock-API: завершение после max reconnects при HTTP 401, pass-ход без бесконечного опроса |
+| `Tests/ActionResponseTests.cs` | WaitForActionResponseAsync: timeout не считается принятым, ERROR из очереди, очистка очереди при реконнекте, `Dispose()` без зависания при безмолвном сервере (mock WS) |
 
 ## 10. Расхождения между клиентами
 
