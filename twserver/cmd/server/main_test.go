@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -125,4 +126,50 @@ func TestSlowBodyDropped(t *testing.T) {
 func isTimeout(err error) bool {
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// TestWithCORS_PreflightIsAnsweredBeforeRouting (audit #158): the spec §1
+// now declares that OPTIONS on any path gets 204 from the CORS wrapper
+// before routing. The wrapper answers preflight without consulting the
+// router, so token and localhost checks never see it; every response keeps
+// the three Access-Control headers.
+func TestWithCORS_PreflightIsAnsweredBeforeRouting(t *testing.T) {
+	reached := false
+	handler := withCORS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusTeapot)
+	}))
+
+	// Preflight on a path the router would reject anyway — the wrapper
+	// must answer before routing.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodOptions, "/api/v1/join", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("OPTIONS status = %d, want 204", rec.Code)
+	}
+	if reached {
+		t.Error("OPTIONS must not reach the router")
+	}
+	if body, _ := io.ReadAll(rec.Body); len(body) != 0 {
+		t.Errorf("preflight body = %q, want empty", body)
+	}
+	for _, h := range []string{
+		"Access-Control-Allow-Origin",
+		"Access-Control-Allow-Headers",
+		"Access-Control-Allow-Methods",
+	} {
+		if rec.Header().Get(h) == "" {
+			t.Errorf("preflight missing %s", h)
+		}
+	}
+
+	// A normal request still flows through with the headers set.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/join", nil))
+	if !reached || rec.Code != http.StatusTeapot {
+		t.Errorf("POST did not reach the router: reached=%v status=%d", reached, rec.Code)
+	}
+	if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Error("normal response missing Access-Control-Allow-Origin")
+	}
 }

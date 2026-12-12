@@ -36,6 +36,14 @@
   (`127.0.0.1`, `::1`, `localhost`). Запрос с любого другого адреса получает `403` с телом
   `forbidden — console commands allowed from localhost only` (у `start`/`stop`
   — plain text, у `pause`/`resume` — JSON `{"error": "..."}`).
+- Все ответы содержат CORS-заголовки `Access-Control-Allow-Origin: *`,
+  `Access-Control-Allow-Headers: Content-Type, Authorization`,
+  `Access-Control-Allow-Methods: GET, POST, OPTIONS` (обёртка над всем роутером).
+  Запрос с методом `OPTIONS` на любой путь завершается `204 No Content` с этими
+  заголовками до маршрутизации — CORS-префлайс браузера не доходит до обработчиков
+  и не проверяет токен/localhost; тело у ответа пустое. Префлайс обрабатывается
+  только в HTTP-сервере процесса (`cmd/server`), интеграционные тесты поднимают
+  роутер без этой обёртки (audit #158).
 
 ## 2. Health Check
 
