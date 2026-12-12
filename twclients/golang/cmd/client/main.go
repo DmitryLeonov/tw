@@ -64,7 +64,15 @@ func run(ctx context.Context, args []string) int {
 		return 1
 	}
 
-	// Load configuration from JSON file.
+	// Load configuration from JSON file. A missing file is not an error —
+	// the defaults apply (§11.4, same as the C# optional: true source). The
+	// notice is logged once the logger exists so it reaches the log file
+	// too: a mistyped --config path used to change the settings silently
+	// (audit #187).
+	configMissing := false
+	if _, statErr := os.Stat(*configPath); os.IsNotExist(statErr) {
+		configMissing = true
+	}
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
@@ -88,6 +96,10 @@ func run(ctx context.Context, args []string) int {
 		logFile = filepath.Join(cfg.LogsDir, cfg.PlayerName+".log")
 	}
 	logger := setupLogger(cfg.LogLevel, logFile)
+
+	if configMissing {
+		logger.Warn("config file not found — using defaults", "path", *configPath)
+	}
 
 	logger.Info("starting Territory Wars client",
 		"server", cfg.Server,

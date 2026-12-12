@@ -22,6 +22,29 @@ public class ConfigTests
         Assert.Null(cfg.LogFilePath);
     }
 
+    // api-spec/AGENTS §11.4: the config file is optional in every client.
+    // The JSON source is registered with optional: true, so an absent file
+    // (or a --config path that does not exist) must fall back to the
+    // defaults instead of throwing — the behaviour the Python client
+    // adopted in audit #187.
+    [Fact]
+    public void Load_MissingJsonFileFallsBackToDefaults()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "tw-config-tests",
+            Guid.NewGuid().ToString("N"), "config.json");
+
+        var configuration = new ConfigurationBuilder()
+            .AddJsonFile(missing, optional: true, reloadOnChange: false)
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration);
+
+        Assert.Equal("http://localhost:8080", cfg.ServerUrl);
+        Assert.Equal("StudentBot", cfg.PlayerName);
+        Assert.Equal(10, cfg.HttpTimeoutSeconds);
+        Assert.Equal(10, cfg.MaxRetries);
+    }
+
     [Fact]
     public void Load_ReadsValuesFromJsonFile()
     {

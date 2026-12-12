@@ -54,6 +54,14 @@ var maxRetries = cfg.MaxRetries;
 // Initialize dual writer for Console + log file
 Logger.Init(cfg.LogFilePath);
 
+// A missing config file is not an error — the JSON source is optional and
+// the defaults apply (AGENTS §11.4, same rule as the Go client). Reported
+// after the dual writer opens so the notice reaches the log file as well:
+// a mistyped --config path used to change server, name and timeouts
+// without any trace (audit #187).
+if (!System.IO.File.Exists(configPath))
+    Logger.WriteLine($"[CONFIG] Warning: config file {configPath} not found — using defaults.");
+
 Logger.WriteLine($"[CONFIG] Server: {baseUrl}");
 Logger.WriteLine($"[CONFIG] Player: {name}");
 Logger.WriteLine($"[CONFIG] Strategy: {strategyName}");
