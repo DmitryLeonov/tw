@@ -255,3 +255,116 @@ func TestBotHistory_ReflectsEngineVerdicts(t *testing.T) {
 		t.Errorf("pass logged as rejected: %+v", accepted)
 	}
 }
+
+// TestBotManager_StartBotsOnDemand_CountExceedsAgents: asking for more bots
+// than there are pre-built agents must clamp, not panic (audit #31a).
+func TestBotManager_StartBotsOnDemand_CountExceedsAgents(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 10,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+
+	agents := []PlayerAgent{
+		mustCreateBot("Bot-1", StrategyRandom, 1),
+		mustCreateBot("Bot-2", StrategyRandom, 2),
+	}
+	bm := NewBotManager(engine, rm, agents)
+	defer bm.Shutdown()
+
+	if err := bm.StartBotsOnDemand(5); err != nil {
+		t.Fatalf("StartBotsOnDemand: %v", err)
+	}
+	if bm.Count() != 2 {
+		t.Errorf("expected 2 bots (agents available), got %d", bm.Count())
+	}
+	if got := len(engine.Leaderboard()); got != 2 {
+		t.Errorf("expected 2 engine players, got %d", got)
+	}
+}
+
+// TestBotManager_StartBotsOnDemand_Rollback: when a bot cannot be registered
+// (here: its name is already taken by a human), the whole call must be
+// undone — no engine orphan, no RoundManager bookkeeping, no live decision
+// loop, no bookkeeping entry (audit #31b-g).
+func TestBotManager_StartBotsOnDemand_Rollback(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+
+	human, err := engine.Join("Bot-2") // occupies the second agent's name
+	if err != nil {
+		t.Fatalf("join human: %v", err)
+	}
+
+	agents := []PlayerAgent{
+		mustCreateBot("Bot-1", StrategyRandom, 1),
+		mustCreateBot("Bot-2", StrategyRandom, 2),
+	}
+	bm := NewBotManager(engine, rm, agents)
+	defer bm.Shutdown()
+
+	if err := bm.StartBotsOnDemand(2); err == nil {
+		t.Fatal("expected registration error for the colliding bot name")
+	}
+
+	// Engine: only the human remains, the successful first bot is removed.
+	lb := engine.Leaderboard()
+	if len(lb) != 1 {
+		ids := make([]string, 0, len(lb))
+		for _, p := range lb {
+			ids = append(ids, p.ID+":"+p.Name)
+		}
+		t.Fatalf("expected exactly 1 engine player after rollback, got %d (%v)", len(lb), ids)
+	}
+	if lb[0].ID != human.ID {
+		t.Errorf("expected the human %s to survive, got %s", human.ID, lb[0].ID)
+	}
+
+	// BotManager bookkeeping is empty.
+	if bm.Count() != 0 {
+		t.Errorf("expected 0 bots after rollback, got %d", bm.Count())
+	}
+	for id := range bm.BotIDs() {
+		t.Errorf("stale bot id after rollback: %s", id)
+	}
+	bm.mu.Lock()
+	names := len(bm.botNames)
+	bm.mu.Unlock()
+	if names != 0 {
+		t.Errorf("stale bot names after rollback: %d", names)
+	}
+
+	// RoundManager bookkeeping is empty: the rolled-back bot's entry must be
+	// deleted, not merely marked closed, so late actions are dropped.
+	rm.mu.Lock()
+	clients := len(rm.clients)
+	rm.mu.Unlock()
+	if clients != 0 {
+		t.Errorf("expected no RoundManager client entries after rollback, got %d", clients)
+	}
+
+	// The removed bot's cells must not stay owned by a nonexistent player.
+	obs, err := engine.Observation(human.ID)
+	if err != nil {
+		t.Fatalf("observation: %v", err)
+	}
+	known := map[string]bool{human.ID: true}
+	for _, c := range obs.Cells {
+		if c.Owner != "" && !known[c.Owner] {
+			t.Errorf("cell (%d,%d) still owned by removed player %s", c.X, c.Y, c.Owner)
+		}
+	}
+}

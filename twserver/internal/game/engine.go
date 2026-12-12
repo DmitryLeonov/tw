@@ -692,6 +692,31 @@ func (e *Engine) ClearTokens() {
 	e.tokenToPlayer = make(map[string]string)
 }
 
+// RemovePlayer drops one participant from the match and releases the cells
+// they owned. It exists to undo a failed registration (built-in bot startup
+// rollback): a half-registered player would occupy a slot, hold a token and
+// keep the engine waiting for an action that can never arrive
+// (twserver/AGENTS §3.1). Returns false when the player does not exist.
+func (e *Engine) RemovePlayer(playerID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p := e.players[playerID]
+	if p == nil {
+		return false
+	}
+	delete(e.players, playerID)
+	if p.Token != "" {
+		delete(e.tokenToPlayer, p.Token)
+	}
+	delete(e.pending, playerID)
+	for _, c := range e.cells {
+		if c.Owner == playerID {
+			c.Owner = ""
+		}
+	}
+	return true
+}
+
 // ClearPlayers removes all players and resets cells to initial state.
 // Used before restarting bots after a stop/reset.
 func (e *Engine) ClearPlayers() {

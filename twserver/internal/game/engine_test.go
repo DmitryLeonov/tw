@@ -722,3 +722,51 @@ func TestResultsForTurn_NoResults(t *testing.T) {
 		t.Errorf("expected 0 results for turn 5, got %d", len(results))
 	}
 }
+
+// --- RemovePlayer ---
+
+func TestRemovePlayer_ReleasesTokenCellsAndSlot(t *testing.T) {
+	e := newTestEngine(t)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	if !e.RemovePlayer(bob.ID) {
+		t.Fatal("expected RemovePlayer to report the removal")
+	}
+	if e.RemovePlayer(bob.ID) {
+		t.Error("removing an unknown player must report false")
+	}
+
+	// Slot is free again.
+	if lb := e.Leaderboard(); len(lb) != 1 || lb[0].ID != alice.ID {
+		t.Fatalf("expected only Alice to remain, got %+v", lb)
+	}
+	if _, ok := e.Authenticate(bob.Token); ok {
+		t.Error("token of a removed player must be rejected")
+	}
+	if res := e.Submit(bob.ID, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}}); res.RejectError == nil {
+		t.Error("removed player must not be able to submit actions")
+	}
+
+	// Cells the removed player owned are released, not left dangling.
+	obs, err := e.Observation(alice.ID)
+	if err != nil {
+		t.Fatalf("observation: %v", err)
+	}
+	for _, c := range obs.Cells {
+		if c.Owner == bob.ID {
+			t.Errorf("cell (%d,%d) still owned by removed player", c.X, c.Y)
+		}
+	}
+
+	// The freed slot accepts a new participant.
+	if _, err := e.Join("Carol"); err != nil {
+		t.Errorf("expected the freed slot to be reusable: %v", err)
+	}
+}

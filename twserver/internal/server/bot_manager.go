@@ -109,6 +109,14 @@ func (bm *BotManager) ResetContext() {
 
 // StartBotsOnDemand registers `count` bots from the pre-built agent list.
 // Bots start playing immediately.
+// StartBotsOnDemand registers and starts up to count built-in bots.
+//
+// The operation is all-or-nothing: if a bot cannot be registered (name
+// collision, match full), everything this call did is undone — the started
+// decision loops are stopped and waited for, the engine players and their
+// cells are removed, and the RoundManager bookkeeping is dropped. A
+// half-registered bot would occupy a slot and leave the engine waiting for
+// an action that never arrives (twserver/AGENTS §3.1, §7).
 func (bm *BotManager) StartBotsOnDemand(count int) error {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
@@ -116,23 +124,27 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 	if count <= 0 || len(bm.agents) == 0 {
 		return nil
 	}
+	// Never slice past the available agents: an oversized request starts
+	// what exists instead of panicking.
+	if count > len(bm.agents) {
+		count = len(bm.agents)
+	}
 
-	// Take only the first `count` agents.
-	agents := bm.agents[:count]
+	firstNew := len(bm.bots)
+	type startedBot struct {
+		playerID string
+		cancel   context.CancelFunc
+	}
+	var started []startedBot
+	var startErr error
 
-	// Snapshot the bot context under bm.mu and hand it to the goroutines
-	// directly: reading bm.ctx later from the goroutine would race with
-	// ResetContext (twserver/AGENTS §7).
-	ctx := bm.ctx
+	for i := 0; i < count; i++ {
+		agent := bm.agents[i]
 
-	for i, agent := range agents {
 		player, err := bm.engine.Join(agent.Name())
 		if err != nil {
-			// Roll back already-registered bots.
-			for j := 0; j < i; j++ {
-				bm.bots[j].roundManager.Disconnect(bm.bots[j].playerID, 0)
-			}
-			return fmt.Errorf("failed to register bot %s: %w", agent.Name(), err)
+			startErr = fmt.Errorf("failed to register bot %s: %w", agent.Name(), err)
+			break
 		}
 
 		bm.roundManager.ConnectBot(player.ID)
@@ -142,14 +154,40 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 		bm.botIDs[player.ID] = true
 		bm.botNames[player.ID] = agent.Name()
 
+		// Each bot loop gets a context derived from the manager context so
+		// a rollback can stop exactly the bots started by this call. The
+		// goroutine releases it when Run returns.
+		runCtx, cancelRun := context.WithCancel(bm.ctx)
+		started = append(started, startedBot{playerID: player.ID, cancel: cancelRun})
+
 		bm.wg.Add(1)
-		go func(bp *botPlayer, ctx context.Context) {
+		go func(bp *botPlayer, ctx context.Context, cancel context.CancelFunc) {
 			defer bm.wg.Done()
+			defer cancel()
 			bp.Run(ctx)
-		}(bp, ctx)
+		}(bp, runCtx, cancelRun)
 	}
 
-	return nil
+	if startErr == nil {
+		return nil
+	}
+
+	// Rollback: stop the loops of this call, then remove their engine and
+	// RoundManager state. wg.Wait is safe under bm.mu — bot goroutines
+	// never take bm.mu.
+	for _, b := range started {
+		b.cancel()
+	}
+	bm.wg.Wait()
+	for _, b := range started {
+		bm.roundManager.Forget(b.playerID)
+		bm.engine.RemovePlayer(b.playerID)
+		delete(bm.botIDs, b.playerID)
+		delete(bm.botNames, b.playerID)
+	}
+	bm.bots = bm.bots[:firstNew]
+
+	return startErr
 }
 
 // HumanPlayerCount returns the number of non-bot players currently in the engine.

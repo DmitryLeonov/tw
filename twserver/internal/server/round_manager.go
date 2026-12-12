@@ -277,6 +277,24 @@ func (rm *RoundManager) Disconnect(playerID string, gen int64) {
 	// and the run() loop can still see the player.
 }
 
+// Forget drops the connection bookkeeping of a player that no longer exists
+// in the engine (registration rollback). Unlike Disconnect it deletes the
+// entry: any action that still arrives for this playerID must be dropped by
+// run() rather than attributed to a live client (twserver/AGENTS §4.3).
+func (rm *RoundManager) Forget(playerID string) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	cs := rm.clients[playerID]
+	if cs == nil {
+		return
+	}
+	if !cs.closed {
+		cs.closed = true
+		close(cs.outbound)
+	}
+	delete(rm.clients, playerID)
+}
+
 // enqueue sends an event to a player's outbound channel. If the channel
 // is full, the player is disconnected.
 func (rm *RoundManager) enqueue(playerID string, event game.Event) {
