@@ -30,9 +30,11 @@ type Engine struct {
 	roundStarted  time.Time
 
 	// turnChanged is recreated after every resolution. Callers must use
-	// TurnSignal() to get a fresh channel each time.
-	turnChanged   chan struct{}
-	turnChangedMu sync.Mutex // protects turnChanged creation/closure
+	// TurnSignal() to get a fresh channel each time. It is guarded by
+	// e.mu together with turn so that TurnSignal can hand out a
+	// consistent (turn, signal) pair — resolveLocked already holds e.mu
+	// when it closes and swaps the channel (audit #40).
+	turnChanged chan struct{}
 }
 
 func NewEngine(cfg Config) *Engine {
@@ -343,12 +345,13 @@ func (e *Engine) resolveTurnLocked() {
 		e.stopped = true
 	}
 
-	// Signal turn completion. Use the mutex to prevent races with
-	// TurnSignal() callers who may be reading the channel.
-	e.turnChangedMu.Lock()
+	// Signal turn completion: close the current channel and swap in a
+	// fresh one. This runs under e.mu (held by the resolver), and
+	// TurnSignal/WaitForTurn read the channel under e.mu too, so the
+	// (turn, signal) pair handed to callers never straddles a resolution
+	// (audit #40).
 	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
-	e.turnChangedMu.Unlock()
 }
 
 // updateEliminationLocked marks registered players that own no cells as
@@ -605,16 +608,14 @@ func randomHex(n int) string {
 }
 
 // TurnSignal returns the current turn number and a channel that is closed
-// when that turn resolves. The caller must call this again after the channel
-// closes to get the next turn's signal channel.
+// when that turn resolves. The pair comes from a single snapshot of e.mu,
+// so the channel always belongs to the returned turn (audit #40). The
+// caller must call this again after the channel closes to get the next
+// turn's signal channel.
 func (e *Engine) TurnSignal() (int, <-chan struct{}) {
 	e.mu.RLock()
-	turn := e.turn
-	e.mu.RUnlock()
-	e.turnChangedMu.Lock()
-	ch := e.turnChanged
-	e.turnChangedMu.Unlock()
-	return turn, ch
+	defer e.mu.RUnlock()
+	return e.turn, e.turnChanged
 }
 
 // WaitForTurn blocks until the engine's turn is greater than the given turn.
@@ -622,13 +623,11 @@ func (e *Engine) WaitForTurn(turn int, ctx context.Context) {
 	for {
 		e.mu.RLock()
 		current := e.turn
+		ch := e.turnChanged
 		e.mu.RUnlock()
 		if current > turn {
 			return
 		}
-		e.turnChangedMu.Lock()
-		ch := e.turnChanged
-		e.turnChangedMu.Unlock()
 		select {
 		case _, ok := <-ch:
 			if !ok {
@@ -678,11 +677,10 @@ func (e *Engine) Reset() {
 	e.results = nil
 	e.roundStarted = time.Now()
 
-	// Recreate turnChanged channel.
-	e.turnChangedMu.Lock()
+	// Recreate turnChanged channel (under e.mu, like every other access
+	// to it — audit #40). Waiters on the old channel get their close.
 	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
-	e.turnChangedMu.Unlock()
 
 	// Reset all cells to their true initial state: ownership and health are
 	// cleared AND the underlying terrain type is restored. Without the type
@@ -777,14 +775,14 @@ func (e *Engine) ClearPlayers() {
 	e.gameOver = false
 	e.roundStarted = time.Now()
 
-	e.turnChangedMu.Lock()
+	// Recreate turnChanged channel under e.mu (audit #40). The select
+	// guards against a double close if the channel was already closed.
 	select {
 	case <-e.turnChanged:
 	default:
 		close(e.turnChanged)
 	}
 	e.turnChanged = make(chan struct{})
-	e.turnChangedMu.Unlock()
 
 	for y := 0; y < e.cfg.Height; y++ {
 		for x := 0; x < e.cfg.Width; x++ {

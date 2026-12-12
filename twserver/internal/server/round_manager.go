@@ -589,39 +589,19 @@ mainLoop:
 			}
 
 		case _, ok := <-turnSignal:
+			// The engine signals resolution by CLOSING the channel, so a
+			// firing here is always that close (ok==false — a closed
+			// channel never carries values, making any ok==true branch
+			// and any "drain" unreachable, audit #40). Every resolution
+			// is executed by run() itself and each resolution site
+			// re-fetches the (turn, signal) pair immediately, so this
+			// case only re-syncs the pair; TURN_RESOLVED broadcasts
+			// happen at the resolution sites.
 			if !ok {
-				// Channel closed — get a fresh one and retry.
 				currentTurn, signalCh = rm.engine.TurnSignal()
 				turnSignal = signalCh
-				continue
 			}
-
-			// Turn was resolved (all players submitted).
-			// Drain any remaining signals on this channel.
-			select {
-			case <-turnSignal:
-			default:
-			}
-
-			// Broadcast TURN_RESOLVED + OBSERVATION.
-			resolvedTurn := currentTurn
-			if resolvedTurn > lastResolvedTurn {
-				rm.broadcastResolvedTurn(resolvedTurn)
-				lastResolvedTurn = resolvedTurn
-			}
-
-			if rm.engine.IsGameOver() {
-				rm.broadcastGameOver()
-				rm.cleanupAll()
-				return
-			}
-
-			// Get the next turn's signal channel.
-			currentTurn, signalCh = rm.engine.TurnSignal()
-			turnSignal = signalCh
-
-			// Start timeout for the new turn.
-			timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
+			continue
 
 		case <-timeoutCh:
 			// Timeout expired — resolve the turn.
