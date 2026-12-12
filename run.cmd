@@ -140,7 +140,7 @@ if "%RUN_BOTS%"=="true" (
 if "!USE_WT!"=="true" (
     REM Server tab becomes the active tab: -w 0 is the window hosting this
     REM console tab, the server tab is created as tab 1, and focus-tab -t 1
-    keeps it active (audit #168 decision).
+    REM keeps it active (audit #168 decision).
     "%WT%" -w 0 new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!" ; focus-tab -t 1
 ) else (
     start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
@@ -236,7 +236,7 @@ if "%RUN_FORCE_START%"=="true" (
 )
 
 REM No implicit auto-start: the game starts only via --force-start or menu
-item 1, exactly like run.sh.
+REM item 1, exactly like run.sh.
 
 echo.
 echo === All processes started ===
