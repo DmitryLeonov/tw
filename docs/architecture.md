@@ -463,7 +463,7 @@ cd twserver && go test -race -v ./...
 | `integration_test.go` | Реальные WS-клиенты через `httptest.Server`, action flow, timeout resolution, reconnect, event ordering |
 | `lifecycle_test.go` | Одновременный StartGame (один стартер), start/stop-шторм, StopGame параллельно с game-over обработчиком, concurrent Shutdown/ResetContext BotManager, отказ стартовать завершённый матч |
 | `routes_test.go` | `Server.Handler()`: неизвестный `/api/v1/*` → JSON 404, приоритет зарегистрированных маршрутов |
-| `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op |
+| `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op, `results` — одна запись результата на матч (audit #151) |
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
 | `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, relative/absolute paths |
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown |

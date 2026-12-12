@@ -407,7 +407,10 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 8. Результаты матча пишутся ровно один раз за матч: при естественном
    завершении (`broadcastGameOver` → `recordResults` → `PrintResults`) и при
    любой остановке идущего матча — `StopGame` (консоль/`stop`/Enter) и `quit`
-   (`Shutdown`).
+   (`Shutdown`). Консольная команда `results` тоже идёт через `recordResults`
+   (`RoundManager.ShowResults`): таблица печатается на каждое обращение, а
+   файл пишется один раз на матч — повторные вызовы не плодят записей и не
+   конкурируют с сохранением при остановке/game over (audit #151).
    `RoundManager.SaveResultsOnStop` вызывается после остановки event loop и до
    `engine.Reset()`; он пропускает сохранение, если матч не вошёл в игровой
    цикл (`ready` не закрыт) или если результаты уже сохранены

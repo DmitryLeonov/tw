@@ -76,11 +76,14 @@ func (s *Server) Console() {
 		case "results":
 			// Single results table lives in RoundManager (audit #83) — the
 			// console must not keep a second implementation with different
-			// columns and its own file-writing logic.
+			// columns and its own file-writing logic. ShowResults prints the
+			// table and routes the record file through the shared save
+			// contract, so repeated presses leave one record per match
+			// (audit #151).
 			if len(s.engine.Leaderboard()) == 0 {
 				fmt.Println("No players registered.")
 			} else {
-				s.rounds.PrintResults()
+				s.rounds.ShowResults()
 			}
 		case "quit":
 			fmt.Println("Shutting down...")

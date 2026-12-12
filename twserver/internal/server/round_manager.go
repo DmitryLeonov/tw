@@ -733,24 +733,13 @@ func (rm *RoundManager) broadcastGameOver() {
 	}
 }
 
-// PrintResults prints the leaderboard to stdout and saves to a file.
-// Single implementation of the printed results table (audit #83): the
-// game-over broadcast and the console "results" command share it, so the
-// operator always sees the same columns (Territory, Score, Mark).
-//
-// The error reports whether the TEXT record made it to disk — that is the
-// record the results directory is consumed through. A snapshot failure does
-// not invalidate it and returns nil (audit #112).
-func (rm *RoundManager) PrintResults() error {
+// resultsText renders the results tables. One rendering is shared by stdout
+// and the record file. ok=false when no players are registered.
+func (rm *RoundManager) resultsText() (string, bool) {
 	lb := rm.engine.Leaderboard()
 	if len(lb) == 0 {
-		return nil
+		return "", false
 	}
-
-	rm.mu.Lock()
-	resultsDir := rm.resultsDir
-	bots := rm.bots
-	rm.mu.Unlock()
 
 	st := rm.engine.Status()
 
@@ -791,9 +780,34 @@ func (rm *RoundManager) PrintResults() error {
 		sb.WriteString(fmt.Sprintf("%-20s %-8d %-8d %-8d %-10s\n", p.Name, p.Territory, p.Score, cfg.Mark(p.Territory), alive))
 	}
 	sb.WriteString("\n")
-	text := sb.String()
+	return sb.String(), true
+}
+
+// PrintResults prints the leaderboard to stdout and saves to a file.
+// Single implementation of the printed results table (audit #83): the
+// game-over save and the console "results" command share it, so the
+// operator always sees the same columns (Territory, Score, Mark).
+//
+// Callers that must honour the one-record-per-match contract go through
+// recordResults (save paths) or ShowResults (console): calling PrintResults
+// directly mints a new record per invocation and races the other save
+// paths inside uniqueResultsPath (audit #151).
+//
+// The error reports whether the TEXT record made it to disk — that is the
+// record the results directory is consumed through. A snapshot failure does
+// not invalidate it and returns nil (audit #112).
+func (rm *RoundManager) PrintResults() error {
+	text, ok := rm.resultsText()
+	if !ok {
+		return nil
+	}
 
 	fmt.Print(text)
+
+	rm.mu.Lock()
+	resultsDir := rm.resultsDir
+	bots := rm.bots
+	rm.mu.Unlock()
 
 	// One timestamp for the whole record: the text table and the HTML
 	// snapshot of the viewer page belong to the same match (audit #112).
@@ -828,6 +842,22 @@ func (rm *RoundManager) PrintResults() error {
 	}
 	log.Printf("Results snapshot saved to %s", htmlPath)
 	return nil
+}
+
+// ShowResults is the console "results" entry point: the table always
+// reaches stdout, but the record file goes through the shared save
+// contract — recordResults claims the one-record-per-match flag under
+// saveMu, so repeated presses no longer mint a file per keypress and
+// cannot race the game over/stop saves inside uniqueResultsPath
+// (audit #151). When the match was already recorded (by this command or
+// the game over/stop path) only the table is printed again.
+func (rm *RoundManager) ShowResults() {
+	if rm.recordResults() {
+		return // claimed the save: PrintResults already printed the table
+	}
+	if text, ok := rm.resultsText(); ok {
+		fmt.Print(text)
+	}
 }
 
 // recordResults writes the results record of the current match at most once

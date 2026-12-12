@@ -247,3 +247,54 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 		}
 	}
 }
+
+// TestConsole_ResultsKeepsSingleRecordPerMatch (audit #151): the console
+// "results" command used to call PrintResults directly, outside the shared
+// save contract — every keypress minted a new record file for the same
+// match, and a press racing the game over/stop save could collide inside
+// uniqueResultsPath (stat-then-truncate). The command must go through
+// recordResults: one record per match, whatever save path claims it first.
+func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   1000,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	resultsDir := t.TempDir()
+	srv.rounds.SetResultsDir(resultsDir)
+	defer srv.Shutdown()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	keys := startConsoleWithFakeStdin(t, srv)
+	if _, err := keys.Write([]byte("results\nresults\nresults\n")); err != nil {
+		t.Fatalf("write results: %v", err)
+	}
+
+	// Wait for the first record, then give the other two presses time to
+	// mint extra files (the old code wrote one per keypress).
+	deadline := time.Now().Add(5 * time.Second)
+	for len(listResultsTexts(t, resultsDir)) == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if files := listResultsTexts(t, resultsDir); len(files) == 0 {
+		t.Fatal("results command did not save a results file")
+	}
+	time.Sleep(500 * time.Millisecond)
+	if files := listResultsTexts(t, resultsDir); len(files) != 1 {
+		t.Errorf("3 results presses left %d record files, want 1: %v", len(files), files)
+	}
+
+	// Stopping the match must not add a second record either — the flag is
+	// match-scoped (audit #111).
+	srv.StopGame()
+	time.Sleep(300 * time.Millisecond)
+	if files := listResultsTexts(t, resultsDir); len(files) != 1 {
+		t.Errorf("stop after console results left %d record files, want 1: %v", len(files), files)
+	}
+}
