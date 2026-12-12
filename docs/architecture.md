@@ -461,8 +461,13 @@ cd twclients/python && uv run pytest tests/ -v
 ### 9.3 Клиенты (C#)
 
 ```bash
-cd twclients/csharp && dotnet test
+cd twclients/csharp && dotnet test Tests/
 ```
+
+`dotnet test` в корне каталога тесты не запускает: решения (.sln) нет, а
+корневой `TerritoryWars.Client.csproj` — это Exe-проект, исключающий
+`Tests\**` из компиляции, поэтому команда в корне ограничивается restore
+без тестового прогона. Тестовый проект — `Tests/TerritoryWars.Client.Tests.csproj`.
 
 | Файл | Что тестирует |
 |------|--------------|
