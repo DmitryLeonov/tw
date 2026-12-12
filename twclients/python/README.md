@@ -63,7 +63,7 @@ uv sync
 ```
 
 This installs:
-- **httpx** — Async-capable HTTP client with retry support
+- **httpx** — HTTP client (the client uses the synchronous `httpx.Client`; HTTP calls block the event loop)
 - **websockets** — WebSocket client for action submission
 - **pytest** (dev group) — runs the unit tests in `tests/`
 
