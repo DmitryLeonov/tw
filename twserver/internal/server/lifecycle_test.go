@@ -607,3 +607,86 @@ func TestStopGameWritesResultsIntoConfigDir(t *testing.T) {
 		t.Fatalf("expected one results file in %s/%s, got %v", dir, DefaultResultsDir, files)
 	}
 }
+
+// TestShutdownSerializedUnderServerLock (audit #149): Shutdown is a
+// lifecycle entry like StartGame/StopGame and must hold s.mu for its whole
+// sequence. The old body released s.mu after reading s.shutdownCancel, so a
+// console `quit` racing with POST /api/v1/stop could read the OLD cancel and
+// then call rounds.Shutdown() after StopGame's rounds.Restart() — a live HTTP
+// server with a dead event loop, and a later StartGame would wait the full
+// Ready() timeout and still report success. The window is microseconds wide
+// and cannot be reproduced deterministically, so the rule is pinned at the
+// source level (same approach as the client ProjectHygieneTests): Shutdown
+// must lock s.mu and release it only via defer.
+func TestShutdownSerializedUnderServerLock(t *testing.T) {
+	src, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatalf("reading server.go: %v", err)
+	}
+	text := string(src)
+	const fn = "func (s *Server) Shutdown()"
+	start := strings.Index(text, fn)
+	if start < 0 {
+		t.Fatal("Shutdown not found in server.go")
+	}
+	end := strings.Index(text[start+len(fn):], "\nfunc ")
+	if end < 0 {
+		t.Fatal("unterminated Shutdown body in server.go")
+	}
+	body := text[start : start+len(fn)+end]
+
+	if !strings.Contains(body, "s.mu.Lock()") {
+		t.Fatal("Shutdown does not take s.mu at all")
+	}
+	rest := strings.ReplaceAll(body, "defer s.mu.Unlock()", "")
+	if strings.Contains(rest, "s.mu.Unlock()") {
+		t.Error("Shutdown releases s.mu before its lifecycle sequence ends — StopGame can interleave between reading shutdownCancel and rounds.Shutdown (audit #149)")
+	}
+}
+
+// TestServer_ShutdownRacesStopGame: console quit (Shutdown) racing with
+// POST /api/v1/stop (StopGame) must never leave the mixed state where the
+// event loop is dead while the current shutdown context is still live — the
+// interleaving of #149. After both calls complete exactly one of them was
+// last: either StopGame restarted the loop (it must then reach the main
+// loop), or Shutdown serialized last and cancelled the current shutdown
+// context.
+func TestServer_ShutdownRacesStopGame(t *testing.T) {
+	for i := 0; i < 12; i++ {
+		srv := newLifecycleTestServer(t)
+		srv.StartGame()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			srv.StopGame()
+		}()
+		go func() {
+			defer wg.Done()
+			srv.Shutdown()
+		}()
+		wg.Wait()
+
+		srv.mu.Lock()
+		ctxCancelled := srv.shutdownCtx.Err() != nil
+		srv.mu.Unlock()
+		if ctxCancelled {
+			// Shutdown was the last lifecycle entry — the loop being down
+			// is correct, the process is on its way out.
+			continue
+		}
+
+		// StopGame was last: the restarted loop must come up. StartGame
+		// itself waits for Ready (bounded), so a dead loop shows up as
+		// ready staying open afterwards.
+		if started, err := srv.StartGame(); !started || err != nil {
+			t.Fatalf("iteration %d: StartGame after the race: started=%v err=%v", i, started, err)
+		}
+		select {
+		case <-srv.rounds.Ready():
+		default:
+			t.Fatalf("iteration %d: event loop is dead while the shutdown context is live — Shutdown was not serialized with StopGame (audit #149)", i)
+		}
+	}
+}

@@ -145,11 +145,21 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 }
 
 // Shutdown gracefully stops the Round Manager and all components.
+//
+// The whole sequence runs under s.mu, like every other lifecycle entry
+// (StartGame/StopGame): Shutdown reads s.shutdownCancel and tears the round
+// loop down, while a concurrent StopGame recreates the shutdown context and
+// calls rounds.Restart(). Without serialization, a console `quit` racing with
+// POST /api/v1/stop could read the old cancel and then run rounds.Shutdown()
+// after StopGame's Restart — a live HTTP server with a dead event loop, and a
+// later StartGame would wait the full Ready() timeout and report success over
+// a dead loop (audit #149). Every wait below is bounded (bot loops and the
+// run loop react to context cancellation), so the lock is held only briefly.
 func (s *Server) Shutdown() {
 	s.mu.Lock()
-	cancel := s.shutdownCancel
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 
+	cancel := s.shutdownCancel
 	cancel()
 	s.botManager.Shutdown()
 	// Quitting through the console while a match is running is also a game
