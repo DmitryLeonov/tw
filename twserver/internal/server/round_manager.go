@@ -332,9 +332,10 @@ func (rm *RoundManager) Forget(playerID string) {
 		close(cs.outbound)
 	}
 	delete(rm.clients, playerID)
-	// Fence the generation: engine player IDs are reused after RemovePlayer,
-	// so a new registration must never inherit this connection's generation
-	// (audit #35).
+	// Fence the generation: a registration for the same playerID must never
+	// inherit this connection's generation. Engine IDs are monotonic now
+	// (audit #105), so this is defence in depth rather than the primary
+	// guard it was when IDs were reused after RemovePlayer (audit #35).
 	rm.gen++
 }
 

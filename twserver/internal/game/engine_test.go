@@ -813,6 +813,79 @@ func TestRemovePlayer_ReleasesTokenCellsAndSlot(t *testing.T) {
 	}
 }
 
+// TestJoin_PlayerIDNeverReused: a player ID must never be handed to a second
+// participant while the first one is still registered. Deriving the ID from
+// len(players)+1 collides after RemovePlayer shrinks the roster: the new
+// joiner overwrites the live player's map entry, inherits their cells, and
+// the removed player's stale token starts authenticating as the newcomer
+// (audit #105). Reachable from the normal flow: a WS drop before the match
+// starts unregisters the player (server.go → RemovePlayer), the next join
+// then reused the freed number.
+func TestJoin_PlayerIDNeverReused(t *testing.T) {
+	e := newTestEngine(t)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+	carol, err := e.Join("Carol")
+	if err != nil {
+		t.Fatalf("join Carol: %v", err)
+	}
+	if !e.RemovePlayer(carol.ID) {
+		t.Fatal("expected RemovePlayer to report the removal")
+	}
+
+	dave, err := e.Join("Dave")
+	if err != nil {
+		t.Fatalf("join Dave: %v", err)
+	}
+	if dave.ID == carol.ID {
+		t.Errorf("removed player's ID %s was handed to a new participant", dave.ID)
+	}
+
+	// The live player that held that ID is untouched.
+	lb := e.Leaderboard()
+	if len(lb) != 3 {
+		t.Fatalf("expected 3 registered players, got %d: %+v", len(lb), lb)
+	}
+	var aliceSeen, bobSeen, daveSeen bool
+	for _, p := range lb {
+		switch p.ID {
+		case alice.ID:
+			aliceSeen = p.Name == "Alice"
+		case bob.ID:
+			bobSeen = p.Name == "Bob"
+		case dave.ID:
+			daveSeen = p.Name == "Dave"
+		}
+	}
+	if !aliceSeen || !bobSeen || !daveSeen {
+		t.Errorf("roster corrupted after the ID collision: alice=%v bob=%v dave=%v", aliceSeen, bobSeen, daveSeen)
+	}
+
+	// The removed player's stale token must not resolve to anybody.
+	if p, ok := e.Authenticate(carol.Token); ok {
+		t.Errorf("stale token of the removed player authenticates as %s (%s)", p.ID, p.Name)
+	}
+
+	// IDs keep advancing across matches: ClearPlayers (StopGame) must not
+	// rewind the counter and resurrect an ID still held by a live session.
+	e.ClearPlayers()
+	erin, err := e.Join("Erin")
+	if err != nil {
+		t.Fatalf("join Erin after ClearPlayers: %v", err)
+	}
+	for _, used := range []string{alice.ID, bob.ID, carol.ID, dave.ID} {
+		if erin.ID == used {
+			t.Errorf("after ClearPlayers the ID %s was reused for a new match", used)
+		}
+	}
+}
+
 // --- Reset / ClearPlayers / RemovePlayer terrain restore ---
 
 // cellTypesSnapshot copies the current terrain types of every cell.

@@ -29,6 +29,17 @@ type Engine struct {
 	results       []Result
 	roundStarted  time.Time
 
+	// playerIDSeq counts every player ever registered in this process.
+	// Player IDs are taken from it instead of len(players)+1: RemovePlayer
+	// shrinks the roster, and deriving the next ID from its size handed a
+	// removed player's ID to the next joiner — e.players[id] = p then
+	// silently overwrote a LIVE participant, who lost their name and cells
+	// while the removed player's stale token started authenticating as the
+	// newcomer (audit #105). The counter never rewinds, not even in
+	// ClearPlayers: a RoundManager session of a previous match can still be
+	// keyed by an old ID while the new match is already registering players.
+	playerIDSeq int
+
 	// turnChanged is recreated after every resolution. Callers must use
 	// TurnSignal() to get a fresh channel each time. It is guarded by
 	// e.mu together with turn so that TurnSignal can hand out a
@@ -106,7 +117,8 @@ func (e *Engine) Join(name string) (*Player, error) {
 			return nil, fmt.Errorf("player name %q already registered as %s", name, existing.ID)
 		}
 	}
-	id := fmt.Sprintf("p%02d", len(e.players)+1)
+	e.playerIDSeq++
+	id := fmt.Sprintf("p%02d", e.playerIDSeq)
 	token := randomHex(24)
 	n := len(e.players)
 	if n == 0 {
