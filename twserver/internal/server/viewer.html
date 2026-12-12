@@ -362,6 +362,16 @@
     return d.toLocaleTimeString();
   }
 
+  // Player-controlled strings (names, rejection reasons) are interpolated
+  // into innerHTML templates below — they must be escaped or a crafted
+  // name executes script in the operator's browser, including inside the
+  // saved results snapshot (audit #114).
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
   // --- Rendering ---
   function resizeCanvas() {
     if (!gameState) return;
@@ -483,7 +493,7 @@
       const isBot = botIds.has(p.id);
       tr.innerHTML = `
         <td>${p.territory || 0}</td>
-        <td><span class="player-dot" style="background:${color}"></span>${p.name || p.id}</td>
+        <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
         <td><span class="badge ${isBot ? 'badge-bot' : 'badge-human'}">${isBot ? 'Bot' : 'Human'}</span></td>
         <td>${p.score}</td>
         <td>${p.energy || 0}</td>
@@ -505,7 +515,7 @@
       const isBot = botIds.has(id);
       const div = document.createElement('div');
       div.className = 'player-color';
-      div.innerHTML = `<span class="swatch" style="background:${color}"></span>${p.name || id} (${isBot ? 'Bot' : 'Human'})`;
+      div.innerHTML = `<span class="swatch" style="background:${color}"></span>${escapeHtml(p.name || id)} (${isBot ? 'Bot' : 'Human'})`;
       legendPlayers.appendChild(div);
     }
   }
@@ -530,10 +540,10 @@
 
     historyDetail.innerHTML = `
       <div><strong>Turn:</strong> ${entry.turn}</div>
-      <div><strong>Player:</strong> ${entry.player_name || entry.player_id}</div>
-      <div><strong>Action:</strong> ${entry.action_type}</div>
+      <div><strong>Player:</strong> ${escapeHtml(entry.player_name || entry.player_id)}</div>
+      <div><strong>Action:</strong> ${escapeHtml(entry.action_type)}</div>
       <div><strong>Result:</strong> ${entry.accepted ? '✅ Accepted' : '❌ Rejected'}</div>
-      ${entry.reason ? `<div><strong>Reason:</strong> ${entry.reason}</div>` : ''}
+      ${entry.reason ? `<div><strong>Reason:</strong> ${escapeHtml(entry.reason)}</div>` : ''}
     `;
     historyDetail.classList.add('show');
   }
@@ -710,7 +720,7 @@
         const isBot = botIds.has(p.id);
         tr.innerHTML = `
           <td>${p.territory || 0}</td>
-          <td><span class="player-dot" style="background:${color}"></span>${p.name || p.id}</td>
+          <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
           <td><span class="badge ${isBot ? 'badge-bot' : 'badge-human'}">${isBot ? 'Bot' : 'Human'}</span></td>
           <td>${p.score}</td>
           <td>${p.energy || 0}</td>
