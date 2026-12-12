@@ -4,7 +4,7 @@ A C# client for the Territory Wars game server, implementing an AI bot that play
 
 ## Purpose
 
-This client connects to a Territory Wars game server, receives game state observations via WebSocket, and submits strategic actions. It demonstrates how to build an AI agent for the game using C# and .NET 10.
+This client connects to a Territory Wars game server, polls game state observations over HTTP, and submits strategic actions over WebSocket. It demonstrates how to build an AI agent for the game using C# and .NET 10.
 
 ## Architecture
 
@@ -14,7 +14,7 @@ This client connects to a Territory Wars game server, receives game state observ
 │  (Entry point, CLI args, registration, loop)    │
 ├─────────────────────────────────────────────────┤
 │                  GameLoop.cs                     │
-│  (WebSocket loop: receive → decide → submit)    │
+│  (Game loop: poll → decide → submit via WS)    │
 ├──────────────┬──────────────────────────────────┤
 │  Api/        │  Strategy/                        │
 │ GameApiClient│ IGameStrategy (interface)         │
