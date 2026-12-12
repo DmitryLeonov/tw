@@ -321,6 +321,7 @@ twclients/csharp/
 ├── Program.cs                    # Точка входа
 ├── Logger.cs                     # Двойной вывод: консоль + файл журнала
 ├── Config.cs                     # Разрешение настроек (CLI > config/env > defaults)
+├── ShutdownSignals.cs            # SIGTERM → та же отмена, что и Ctrl+C
 ├── Api/
 │   └── GameApiClient.cs          # HTTP + WebSocket-клиент
 ├── Game/

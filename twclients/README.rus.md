@@ -382,7 +382,9 @@ twclients/
 ├── README.rus.md                # Русская версия (этот файл)
 ├── python/
 │   ├── README.md
+│   ├── README.rus.md
 │   ├── pyproject.toml
+│   ├── uv.lock
 │   ├── config.json
 │   ├── main.py
 │   ├── client/
@@ -391,18 +393,22 @@ twclients/
 │   │   ├── models.py
 │   │   ├── strategy.py
 │   │   └── game_loop.py
-│   └── tests/
-│       ├── test_models.py
-│       ├── test_strategy.py
-│       ├── test_game_loop.py
-│       └── test_api.py
+│   ├── tests/
+│   │   ├── test_models.py
+│   │   ├── test_strategy.py
+│   │   ├── test_game_loop.py
+│   │   ├── test_api.py
+│   │   └── test_main_interrupt.py
+│   └── run.sh / run.cmd
 ├── csharp/
 │   ├── README.md
+│   ├── README.rus.md
 │   ├── TerritoryWars.Client.csproj
 │   ├── config.json
 │   ├── Program.cs
 │   ├── Logger.cs
 │   ├── Config.cs
+│   ├── ShutdownSignals.cs
 │   ├── Models/
 │   │   ├── Observation.cs
 │   │   ├── Cell.cs
@@ -419,6 +425,8 @@ twclients/
 │   │   └── SimpleStrategy.cs
 │   ├── Game/
 │   │   └── GameLoop.cs
+│   ├── build.sh / build.cmd
+│   ├── run.sh / run.cmd
 │   └── Tests/
 │       ├── TerritoryWars.Client.Tests.csproj
 │       ├── StrategyTests.cs
@@ -432,9 +440,12 @@ twclients/
 │       └── ProjectHygieneTests.cs
 └── golang/
     ├── README.md
+    ├── README.rus.md
     ├── go.mod
     ├── go.sum
     ├── config.json
+    ├── build.sh / build.cmd
+    ├── run.sh / run.cmd
     ├── cmd/client/main.go
     └── internal/
         ├── api/

@@ -320,6 +320,7 @@ twclients/csharp/
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file
 ├── Config.cs                     # Settings resolution (CLI > config/env > defaults)
+├── ShutdownSignals.cs            # SIGTERM routes to the same cancellation as Ctrl+C
 ├── Api/
 │   └── GameApiClient.cs          # HTTP + WebSocket client
 ├── Game/

@@ -75,7 +75,8 @@ twclients/python/
     ├── test_api.py
     ├── test_models.py
     ├── test_strategy.py
-    └── test_game_loop.py
+    ├── test_game_loop.py
+    └── test_main_interrupt.py
 ```
 
 ### 3.3 C#-клиент
@@ -86,6 +87,7 @@ twclients/csharp/
 ├── TerritoryWars.Client.csproj
 ├── Logger.cs                    # Dual writer (Console + file)
 ├── Config.cs                    # Разрешение настроек (CLI > config.json/env > defaults)
+├── ShutdownSignals.cs           # SIGTERM → тот же CancellationTokenSource, что Ctrl+C
 ├── Api/GameApiClient.cs         # HTTP + WebSocket API
 ├── Game/GameLoop.cs             # Игровой цикл
 ├── Models/                      # Models (Observation, Cell, Action, etc.)
@@ -100,6 +102,8 @@ twclients/csharp/
 │   ├── ActionResponseTests.cs   # Ожидание результата действия, mock WS (xUnit)
 │   ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, адрес из join-ответа (xUnit)
 │   ├── ActionSerializationTests.cs # Wire-формат ACTION (xUnit)
+│   ├── SignalTests.cs           # Отмена по SIGTERM (xUnit)
+│   ├── ProjectHygieneTests.cs   # Чистота csproj (xUnit)
 │   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
 ├── config.json
 ├── build.sh / build.cmd         # Скрипты сборки

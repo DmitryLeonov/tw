@@ -311,6 +311,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 - `Strategy/IGameStrategy.cs` — интерфейс стратегии
 - `Strategy/SimpleStrategy.cs` — простая стратегия
 - `Logger.cs` — dual writer (Console + file)
+- `ShutdownSignals.cs` — SIGTERM отменяет тот же `CancellationTokenSource`, что и Ctrl+C (§13.1.7)
 
 **Особенность:** C#-клиент имеет background read loop, который буферизует все WS-сообщения в `ConcurrentQueue`. `WaitForActionResponseAsync` читает из очереди, ожидая ACTION_ACCEPTED или ERROR. События сопоставляются по ходу: событие более раннего хода — остаток предыдущей итерации, оно отбрасывается; ход, ушедший вперёд относительно ожидаемого, означает молчаливое принятие действия (audit #125).
 
@@ -468,19 +469,32 @@ cd twserver && go test -race -v ./...
 
 | Файл | Что тестирует |
 |------|--------------|
-| `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver |
+| `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver, неповторяемость player ID (#105), спавн после `RemovePlayer` не занимает базу живого игрока (#174) |
+| `event_wire_test.go` | wire-форма поля `turn` в событиях: для хода 0 поле отсутствует, отсутствующее поле читается как ход 0 (audit #118) |
+| `game/join_name_test.go` | ограничение длины имени и отсев управляющих символов самим движком, а не только REST-обработчиком (audit #117) |
+| `server/join_name_test.go` | HTTP-валидация имени (длина, управляющие символы), запись регистрации в лог |
 | `turn_signal_test.go` | TurnSignal/WaitForTurn: согласованная пара (ход, канал) под одним RLock |
 | `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits |
 | `turn_timer_test.go` | Stop таймера хода при re-arm (без утечек таймеров), Pause останавливает таймер хода сразу |
 | `ws_deadline_test.go` | Молчаливый WS-клиент отключается по write deadline |
-| `integration_test.go` | Реальные WS-клиенты через `httptest.Server`, action flow, timeout resolution, reconnect, event ordering |
+| `integration_test.go` | Реальные WS-клиенты через `httptest.Server`, action flow, timeout resolution, reconnect, event ordering, отказ `/ws` после естественного конца матча (#177) |
 | `lifecycle_test.go` | Одновременный StartGame (один стартер), start/stop-шторм, StopGame параллельно с game-over обработчиком, concurrent Shutdown/ResetContext BotManager, отказ стартовать завершённый матч, quit в окне регистрации закрывает WS-соединения (audit #152), состав матча полон к моменту ready (#175), пауза из окна регистрации не замораживает следующий матч (#176) |
+| `cmd/server/main_test.go` | Таймауты `http.Server`, обрыв медленных клиентов (slow headers/body), CORS-preflight отвечает до роутинга |
 | `routes_test.go` | `Server.Handler()`: неизвестный `/api/v1/*` → JSON 404, приоритет зарегистрированных маршрутов |
 | `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op, `results` — одна запись результата на матч (audit #151) и таблица без файла на середине матча (#181), `quit` выполняет shutdown-хук после остановки игры (audit #154) |
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
 | `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, relative/absolute paths |
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown |
 | `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка (audit #160), buildViewerState, client removal |
+| `viewer_xss_test.go` | Имена игроков и тексты отказов экранируются в HTML вьюера (в т.ч. в снимке результатов) |
+| `results_save_race_test.go` | Одновременно вызванные `stop` и `quit` пишут один комплект файлов; ошибка записи освобождает флаг и позволяет повторить; `results` в середине матча не забирает запись у завершённого матча (#111/#151/#181) |
+| `results_snapshot_test.go` | Пара файлов результатов (`txt` + автономный HTML-снимок), разрешение коллизий имён (#112), экранирование payload — токены `<script>` не приходят из данных (#178) |
+| `ws_stop_race_test.go` | Подключение к `/ws` после `StopGame` не оставляет висящей регистрации, реконнект сохраняет игрока подключённым, WS-хендлер после game over снимает флаг `connected` (#150) |
+| `launcher_csharp_test.go` | Сбой сборки C# в `run.cmd` отключает запуск C#-клиентов (устаревший DLL не стартует) (#169) |
+| `launcher_eof_test.go` | Консоль `run.sh` на EOF завершается, а не крутится на 100% CPU (#133) |
+| `launcher_focus_test.go` | В wt-режиме активной остаётся вкладка сервера; каждая строка `run.cmd` — корректный синтаксис cmd (#168) |
+| `launcher_names_test.go` | Бинарники называются `twserver`/`twclient` (не `server`/`client`) в обеих оболочках — иначе `taskkill`/`pgrep` не отличают их от чужих процессов (audit #173) |
+| `launcher_paths_test.go` | Пути к клиентам в `run.cmd` экранированы кавычками (audit #135) |
 
 ### 9.2 Клиенты (Python)
 
@@ -490,10 +504,11 @@ cd twclients/python && uv run pytest tests/ -v
 
 | Файл | Что тестирует |
 |------|--------------|
-| `test_api.py` | URL construction (http→ws, https→wss, trailing slash, port) |
+| `test_api.py` | URL construction (http→ws, https→wss, trailing slash, port), WS-адрес из поля `websocket_url` join-ответа и его обновление при re-join (#142), маскирование токена в логе (`redact_ws_url`, §12), сериализация Action/Observation, `pass` без ключа `target` |
 | `test_models.py` | Serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event) |
 | `test_strategy.py` | SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback) |
 | `test_game_loop.py` | Игровой цикл на mock-API: reconnect с re-join под новым токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на неожиданной ошибке re-join, сентинель `DISCONNECTED` при ожидании OBSERVATION, обновление токена, логирование |
+| `test_main_interrupt.py` | Коды выхода `main()` при Ctrl+C (в обеих формах: KeyboardInterrupt из `asyncio.run` и изнутри корутины) и при SIGTERM — 0, а не 1 (§13.1.7, audit #137/#139) |
 
 ### 9.3 Клиенты (C#)
 
@@ -511,11 +526,30 @@ cd twclients/csharp && dotnet test Tests/
 | `Tests/StrategyTests.cs` | Decide returns valid action type, handles empty cells, attack/expand/fortify/pass, defensive fallback, energy constraints |
 | `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults, путь лог-файла от имени игрока |
 | `Tests/JoinTests.cs` | Разбор join-ответов (201 → player+token, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered») |
-| `Tests/GameLoopTests.cs` | Игровой цикл на mock-API: завершение после max reconnects при HTTP 401, pass-ход без бесконечного опроса |
+| `Tests/GameLoopTests.cs` | Игровой цикл на mock-API: завершение после max reconnects при HTTP 401, pass-ход без бесконечного опроса, пин 2-секундного бэк-оффа и его реальное выдерживание (#140), выживание после game over с re-join и второй игрой, ожидание следующей игры при `game_over=true` с финальным лидербордом, остановка при фатальном `join` и при исчерпании бюджета во время ожидания (#166), game over найден в ветке восстановления (409 на handshake) — ожидание без re-join (#182), отказ от повторной отправки действия в том же ходу |
+| `Tests/SignalTests.cs` | SIGTERM отменяет `CancellationTokenSource` — путь graceful shutdown с кодом выхода 0 (§13.1.7, audit #139) |
 | `Tests/ActionResponseTests.cs` | WaitForActionResponseAsync: timeout не считается принятым, ERROR из очереди, очистка очереди при реконнекте, `Dispose()` без зависания при безмолвном сервере (mock WS), сопоставление событий с ожидаемым ходом — остатки прошлых ходов отбрасываются, ход вперёд = принятие (audit #125), реконнект закрывает сокет предыдущего соединения (audit #126) |
 | `Tests/WebSocketConnectionTests.cs` | Установка WS-соединения: handshake ограничен `http_timeout` (mock принимает TCP и молчит на upgrade, audit #141); dial по пути из `websocket_url` join-ответа, пустое значение → `/ws` (audit #142) |
 | `Tests/ActionSerializationTests.cs` | Wire-формат `ACTION`: `pass` без ключа `target`, целевое действие с `target` — паритет с Go/Python (audit #143) |
 | `Tests/ProjectHygieneTests.cs` | csproj клиента не содержит неиспользуемый пакет `Microsoft.Extensions.Logging.*` (логирование — собственный `Logger.cs`, audit #130) |
+
+### 9.4 Клиенты (Go)
+
+```bash
+cd twclients/golang && go test ./...
+```
+
+| Файл | Что тестирует |
+|------|--------------|
+| `cmd/client/main_test.go` | Коды выхода `run(ctx, args)`: 0 при отмене контекста, 1 при отказе join, неизвестной стратегии и битом config.json; паритет уровней `setupLogger` (#129/#147) |
+| `internal/config/config_test.go` | Загрузка конфигурации: defaults, разбор `http_timeout`/`max_retries`, подмена ненулевых значений |
+| `internal/models/models_test.go` | JSON-контракт моделей против сервера: snake_case-ключи, round-trip, `omitempty` у `owner`/`target`/`reason`, опциональные поля Event |
+| `internal/api/client_test.go` | Join-хендшейк (201 → player/token/ws_url, 409 с телом ошибки, невалидный JSON), `401` в `GetObservation`, WS-dial из `websocket_url`, `BuildActionMessage` (pass-конвенция) |
+| `internal/api/ws_write_test.go` | Сериализация записей в WS под `-race` (ping/pong + 20k actions) |
+| `internal/game/loop_test.go` | Fatal-строки join и немедленный выход при фатальном re-join (#127), пин 2-секундного бэк-оффа, наследование `http_timeout` при re-join, game over из ветки восстановления — ожидание следующей игры (#183) |
+| `internal/strategy/simple_test.go` | `SimpleStrategy`: приоритеты attack/expand/fortify/pass, выбор первой найденной цели атаки (§18.3, #184), пороги энергии, оборонительная ветка, тороидальная смежность |
+
+Подробные описания тестов клиентов — `twclients/AGENTS.md` §14.
 
 ## 10. Расхождения между клиентами
 
