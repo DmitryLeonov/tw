@@ -227,14 +227,8 @@ if "%RUN_FORCE_START%"=="true" (
     echo.
 )
 
-REM If no bots, wait for clients to register then start the game
-if "%RUN_BOTS%"=="false" (
-    echo === Waiting for clients to register [15s] ===
-    timeout /t 15 /nobreak >nul
-    echo === Starting game manually ===
-    curl -s -m 10 -X POST http://localhost:8080/api/v1/start
-    echo.
-)
+REM No implicit auto-start: the game starts only via --force-start or menu
+item 1, exactly like run.sh.
 
 echo.
 echo === All processes started ===

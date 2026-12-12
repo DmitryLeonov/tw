@@ -8,6 +8,7 @@
 #   ./run.sh --no-python  # skip Python clients
 #   ./run.sh --no-csharp  # skip C# clients
 #   ./run.sh --no-bots    # server without bots (clients play)
+#   ./run.sh --force-start # start the game after clients register
 #   ./run.sh --no-browser # do not open the viewer in the default browser
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
