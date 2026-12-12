@@ -13,7 +13,16 @@
   эндпоинтов вьюера — §12): HTML-страница отдаётся только для путей вне
   `/api/v1/` (audit #115).
 - Все JSON-поля используют `snake_case`.
-- Ответы сервера — `application/json`.
+- Успешные ответы — `application/json`. Часть ошибок нижнего уровня
+  отдаётся как `text/plain` (`http.Error`, тело — одна строка с завершающим
+  переводом строки): `405 method not allowed` (несуществующий метод у
+  `join`/`start`/`stop`/`state`/`leaderboard`/`results`), `400 invalid JSON`
+  (`join`), `401 unauthorized` (`state`, рукопожатие `/ws`), `400` с текстом
+  ошибки (`state` — игрок не найден), `413 request body too large` (см. ниже)
+  и `403` у `start`/`stop`. Ошибки с JSON-конвертом `{"error": "..."}`:
+  `404 unknown endpoint` (см. ниже), `pause`/`resume` (`405 POST required`,
+  `403`), превышение лимита имени у `join` (§3). Клиент должен читать тело
+  как текст, а не парсить JSON автоматически (audit #157).
 - Для REST-эндпоинтов токен передаётся только через `Authorization: Bearer
   <token>` header; query parameter `?token=` поддерживается исключительно для
   подключения по WebSocket (раздел с `/ws`) — приоритет у кода (audit #116).
