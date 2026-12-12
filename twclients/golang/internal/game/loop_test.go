@@ -17,6 +17,19 @@ import (
 	"twclient/internal/models"
 )
 
+// TestReconnectDelayParity (audit #102): all three reference clients
+// must space failed reconnect attempts by the same 2 s — the C#
+// DefaultReconnectDelay and Python RECONNECT_DELAY_SECONDS tests pin
+// the same value. With max_retries=10 every client then exits ~20 s
+// after the server disappears; the old spread (Python ~0 s, Go 2 s,
+// C# 5 s) let the C# clients re-register into the NEXT server run
+// while the others were already dead.
+func TestReconnectDelayParity(t *testing.T) {
+	if reconnectDelay != 2*time.Second {
+		t.Errorf("reconnectDelay = %v, want 2s (parity with C#/Python, audit #102)", reconnectDelay)
+	}
+}
+
 // TestIsFatalJoinError: AGENTS §13.2 lists the server's join rejection
 // strings; a match must stop the client gracefully, transient errors may
 // be retried. "already registered" was missing from the Go client (audit

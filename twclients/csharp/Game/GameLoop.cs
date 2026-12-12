@@ -12,16 +12,29 @@ namespace TerritoryWars.Game;
 /// </summary>
 public class GameLoop
 {
+    /// <summary>
+    /// Pause between failed reconnect attempts. All three reference
+    /// clients use the same 2 s backoff (Go loop.go, Python game_loop.py)
+    /// so that with the default max_retries=10 every client exits ~20 s
+    /// after the server disappears — none of them can survive into the
+    /// next server run. The old 5 s delay kept C# clients alive ~50 s
+    /// while the Go/Python clients were already gone (audit #102).
+    /// </summary>
+    public static readonly TimeSpan DefaultReconnectDelay = TimeSpan.FromSeconds(2);
+
     private readonly GameApiClient _apiClient;
     private readonly IGameStrategy _strategy;
     private readonly int _maxRetries;
     private readonly TimeSpan _pollInterval = TimeSpan.FromSeconds(0.5);
+    private readonly TimeSpan _reconnectDelay;
 
-    public GameLoop(GameApiClient apiClient, IGameStrategy strategy, int maxRetries = 10)
+    public GameLoop(GameApiClient apiClient, IGameStrategy strategy, int maxRetries = 10,
+        TimeSpan? reconnectDelay = null)
     {
         _apiClient = apiClient;
         _strategy = strategy;
         _maxRetries = maxRetries;
+        _reconnectDelay = reconnectDelay ?? DefaultReconnectDelay;
     }
 
     /// <summary>
@@ -187,7 +200,7 @@ public class GameLoop
                             break;
                         }
                         Logger.WriteLine($"[GAME] Re-join also failed: {joinEx.Message}");
-                        await Task.Delay(5000, ct);
+                        await Task.Delay(_reconnectDelay, ct);
                         continue;
                     }
                 }

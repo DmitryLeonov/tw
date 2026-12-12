@@ -27,6 +27,14 @@ class _Disconnected:
 # Returned by _wait_for_observation when the connection is gone.
 DISCONNECTED = _Disconnected()
 
+# Pause between failed reconnect attempts in _recover. All three
+# reference clients use the same 2 s backoff (Go loop.go, C#
+# GameLoop.cs) so that with the default max_retries=10 every client
+# exits ~20 s after the server disappears — none of them can survive
+# into the next server run. The retries used to run back-to-back and
+# the Python client died ~1 s after a server shutdown (audit #102).
+RECONNECT_DELAY_SECONDS = 2.0
+
 
 class GameLoop:
     """Orchestrates the game loop: connect → observe → decide → submit → repeat.
@@ -159,6 +167,7 @@ class GameLoop:
             if observation is not DISCONNECTED:
                 return observation
             logger.warning("Still disconnected after recovery — retrying")
+            await asyncio.sleep(RECONNECT_DELAY_SECONDS)
 
     async def _reconnect(self) -> Optional[Observation]:
         """Recover after a lost WebSocket connection.

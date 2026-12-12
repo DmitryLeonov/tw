@@ -398,6 +398,13 @@ Log file: `logs_dir/player_name.log`.
 2. При потере WS → проверка `game_over` через HTTP → re-join (новый токен) → reconnect.
 3. `max_retries` (по умолчанию 10) — максимальное количество переподключений.
 4. После re-join клиент продолжает игру с новым токеном.
+5. **Бэк-офф:** все три клиента выдерживают одинаковую паузу 2 с между
+   неудачными попытками переподключения (`reconnectDelay` в Go,
+   `DefaultReconnectDelay` в C#, `RECONNECT_DELAY_SECONDS` в Python).
+   С `max_retries=10` клиент завершается через ~20 с после исчезновения
+   сервера — ни один клиент не «доживает» до следующего запуска сервера
+   и не переносится в следующую игру (audit #102). Значения запинены
+   тестами во всех трёх клиентах.
 
 ### 13.2 Re-join
 
@@ -457,7 +464,8 @@ cd twclients/python && uv run pytest tests/ -v
 - `test_game_loop.py` — игровой цикл на mock-API: reconnect с re-join под новым
   токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на
   неожиданной ошибке re-join, потеря соединения при ожидании OBSERVATION,
-  обновление токена в API-клиенте, настройка логирования (stdout + файл).
+  обновление токена в API-клиенте, 2-секундный бэк-офф между ретраями
+  `_recover` (§13.1), настройка логирования (stdout + файл).
 
 ### 14.2 C#
 
@@ -472,7 +480,9 @@ cd twclients/python && uv run pytest tests/ -v
   ошибки сервера, невалидный JSON), классификация фатальных ошибок join
   («game stopped», «already registered»).
 - `Tests/GameLoopTests.cs` — игровой цикл на mock-API: завершение после
-  максимального числа реконнектов при HTTP 401, pass-ход без бесконечного опроса.
+  максимального числа реконнектов при HTTP 401, pass-ход без бесконечного опроса,
+  пин 2-секундного бэк-оффа реконнекта (§13.1) и проверка, что пауза реально
+  выдерживается между попытками.
 - `Tests/ActionResponseTests.cs` — `WaitForActionResponseAsync`: timeout не
   трактуется как принятое действие, ERROR из очереди, очистка очереди при
   реконнекте, `Dispose()` без зависания, когда сервер не отвечает на close
@@ -501,7 +511,8 @@ cd twclients/csharp && dotnet run -- --config config.json
   `BuildActionMessage` (pass-конвенция).
 - `internal/api/ws_write_test.go` — сериализация записей в WS под `-race`
   (ping/pong + 20k actions), guard против фантомного HTTP-submitter.
-- `internal/game/loop_test.go` — fatal-строки join (§13.2), наследование
+- `internal/game/loop_test.go` — fatal-строки join (§13.2), пин 2-секундного
+  бэк-оффа реконнекта (§13.1), наследование
   `http_timeout` при re-join, логирование ERROR-событий, остановка по
   `max_reconnects`, отсутствие churn при паузе, выходы цикла при game
   over: GAME_OVER из WS, game_over через HTTP-state, уже завершённый матч.

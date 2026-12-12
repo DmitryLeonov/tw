@@ -14,6 +14,13 @@ import (
 	"twclient/internal/strategy"
 )
 
+// reconnectDelay is the pause between failed reconnect attempts. All
+// three reference clients use the same 2 s backoff (C# GameLoop.cs,
+// Python game_loop.py) so that with the default max_retries=10 every
+// client exits ~20 s after the server disappears — none of them can
+// survive into the next server run (audit #102).
+const reconnectDelay = 2 * time.Second
+
 // Loop orchestrates the game loop: connecting via WebSocket, receiving
 // observations via HTTP polling, delegating decisions to a Strategy, and
 // submitting actions via WebSocket.
@@ -83,7 +90,7 @@ func (l *Loop) Run(ctx context.Context) error {
 				l.logger.Info("max reconnects reached, stopping", "max_reconnects", maxReconnects)
 				return fmt.Errorf("max reconnects reached")
 			}
-			time.Sleep(2 * time.Second)
+			time.Sleep(reconnectDelay)
 			continue
 		}
 		// Audit #90: the counter is NOT reset here. A server that accepts
@@ -118,7 +125,7 @@ func (l *Loop) Run(ctx context.Context) error {
 			}
 			// Backoff parity with the connect-failure path (#90): the
 			// "connection lost" path used to hammer the server.
-			time.Sleep(2 * time.Second)
+			time.Sleep(reconnectDelay)
 			// Continue to reconnect on next iteration.
 			continue
 		}

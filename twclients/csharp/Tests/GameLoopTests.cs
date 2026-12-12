@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -103,6 +104,56 @@ public class GameLoopTests
             Assert.True(run.IsCompleted,
                 "game loop never terminated on repeated HTTP 401 errors (audit #48)");
             Assert.False(run.IsFaulted); // graceful stop, no escaped exception
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// Audit #102 parity pin: the Go client (loop.go reconnectDelay) and
+    /// the Python client (game_loop.py RECONNECT_DELAY_SECONDS) use the
+    /// same 2 s backoff. With max_retries=10 every client then exits
+    /// ~20 s after the server disappears; the old 5 s C# delay kept the
+    /// clients alive ~50 s and they re-registered into the NEXT server
+    /// run while Go/Python were already dead.
+    /// </summary>
+    [Fact]
+    public void DefaultReconnectDelay_IsTwoSeconds_ParityWithGoAndPython()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(2), GameLoop.DefaultReconnectDelay);
+    }
+
+    /// <summary>
+    /// Audit #102 behavioural check: the delay must actually be applied
+    /// between failed reconnect attempts. Against the dead mock (join
+    /// 500 → non-fatal, state 401) maxRetries=3 produces exactly two
+    /// backoff sleeps: ~4 s with the 2 s parity value, ~10 s with the
+    /// old 5 s one.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_AppliesTwoSecondBackoff_BetweenFailedAttempts()
+    {
+        var (baseUrl, listener) = StartMockServer();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "stale-token", 5, "TestBot");
+            var loop = new GameLoop(api, new SimpleStrategy(), maxRetries: 3);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+            var sw = Stopwatch.StartNew();
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(30)));
+            sw.Stop();
+
+            Assert.True(run.IsCompleted, "game loop never terminated on the dead mock");
+            Assert.False(run.IsFaulted);
+            Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(3),
+                "reconnect retries ran without the backoff delay (audit #102)");
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8),
+                $"reconnect backoff took {sw.Elapsed.TotalSeconds:F1}s — longer than the 2s parity value (audit #102)");
         }
         finally
         {

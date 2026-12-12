@@ -129,6 +129,33 @@ def test_reconnect_returns_sentinel_on_connect_failure():
     assert api.connects == 1
 
 
+def test_recover_backoff_between_retries(monkeypatch):
+    """Audit #102: _recover retried back-to-back — with max_retries=10
+    the Python client died ~1 s after the server disappeared while the
+    C# client survived ~50 s (5 s delay) and could re-register into the
+    NEXT server run. All three clients now share the same 2 s backoff."""
+    import client.game_loop as gl
+
+    assert gl.RECONNECT_DELAY_SECONDS == 2.0  # parity pin: Go/C# use 2 s
+
+    sleeps = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(gl.asyncio, "sleep", fake_sleep)
+
+    api = FakeApi(state_raises=True,
+                  join_error="join request failed: connection refused")
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._recover(0, 3))
+
+    assert result is None  # stopped at max_reconnects
+    # Two failed attempts before the cap, each followed by one backoff.
+    assert sleeps == [gl.RECONNECT_DELAY_SECONDS] * 2
+
+
 def test_game_over_event_returns_final_observation():
     """On WS GAME_OVER the loop fetches the final observation via HTTP.
     get_observation is synchronous — the old code awaited it, the
@@ -357,11 +384,12 @@ class FlakyApi:
         pass
 
 
-def test_recovery_survives_second_disconnect():
+def test_recovery_survives_second_disconnect(monkeypatch):
     """Audit #87: _reconnect can return the DISCONNECTED sentinel (the
     fresh WS died again while waiting for OBSERVATION). The call sites
     checked only for None, so the sentinel reached the loop condition and
     the client crashed with AttributeError instead of retrying."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
     api = FlakyApi()
     loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=10)
 
