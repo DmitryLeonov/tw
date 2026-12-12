@@ -278,7 +278,18 @@ while true; do
   echo "  6) leaderboard — show leaderboard"
   echo "  q) quit   — stop all processes"
   echo ""
-  read -r -p "Command [1-6/q]: " cmd
+  # The guard is not cosmetic: on EOF (redirected stdin, CI, background
+  # run) read returns non-zero and leaves cmd empty, so the case below
+  # falls to "Unknown command" and the loop spins at full CPU forever
+  # (audit #133). Exiting the console leaves the already-started
+  # processes running — they were started with nohup+disown, and only
+  # "q" stops them on purpose.
+  read -r -p "Command [1-6/q]: " cmd || {
+    echo
+    echo "stdin closed — console exiting; server and clients keep running."
+    echo "Use 'q' interactively, or POST /api/v1/stop, to stop them."
+    break
+  }
 
   case "$cmd" in
     1)
