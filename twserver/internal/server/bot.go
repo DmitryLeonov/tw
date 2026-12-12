@@ -169,12 +169,11 @@ func (bp *botPlayer) Run(ctx context.Context) {
 			Turn:    obs.Turn,
 			Actions: []game.Action{*action},
 		}
+		// The engine verdict (accepted / rejected + reason) is recorded by
+		// the RoundManager outcome handler when run() actually processes
+		// the action — logging "accepted" here would fabricate a result
+		// the engine has not produced yet (twserver/AGENTS §9).
 		bp.roundManager.SubmitAction(bp.playerID, msg, nil)
-
-		bp.logger.Log(BotLogEntry{
-			Turn: obs.Turn, PlayerID: bp.playerID, PlayerName: bp.agent.Name(),
-			ActionType: action.Type, Accepted: true,
-		})
 
 		// Block until the next turn starts.
 		bp.engine.WaitForTurn(obs.Turn, ctx)

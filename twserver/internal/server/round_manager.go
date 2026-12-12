@@ -81,6 +81,13 @@ type RoundManager struct {
 	resultsDir      string // directory for saving results files
 	gameOverHandler func() // called when game ends (max turns) — triggers full server stop
 
+	// actionOutcome receives the FACTUAL verdict for every action: the
+	// per-action Result produced at turn resolution (twserver/AGENTS §9)
+	// plus message-level submit rejections. BotManager routes it into the
+	// bot history for built-in bots; WS players receive the same
+	// information as ERROR / TURN_RESOLVED events instead.
+	actionOutcome func(playerID string, turn int, actionType string, accepted bool, reason string)
+
 	maxPending int // per-player inbound action cap (0 -> defaultMaxPendingActions)
 }
 
@@ -172,6 +179,25 @@ func (rm *RoundManager) SetGameOverHandler(h func()) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	rm.gameOverHandler = h
+}
+
+// SetActionOutcome registers the callback that receives the factual engine
+// verdict for actions (twserver/AGENTS §9). Called from run() outside rm.mu;
+// the handler must do its own synchronization.
+func (rm *RoundManager) SetActionOutcome(h func(playerID string, turn int, actionType string, accepted bool, reason string)) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	rm.actionOutcome = h
+}
+
+// reportOutcome invokes the action-outcome handler (if set) outside rm.mu.
+func (rm *RoundManager) reportOutcome(playerID string, turn int, actionType string, accepted bool, reason string) {
+	rm.mu.Lock()
+	h := rm.actionOutcome
+	rm.mu.Unlock()
+	if h != nil {
+		h(playerID, turn, actionType, accepted, reason)
+	}
 }
 
 // Connect registers a new WebSocket connection for a player.
@@ -391,10 +417,21 @@ mainLoop:
 					Turn:    result.Turn,
 					Message: result.RejectError.Error(),
 				})
+				// Message-level rejection (stale turn, duplicate submit,
+				// ...): no Result will ever be produced for it, so report
+				// the verdict here. Actions that pass this gate get their
+				// factual per-action Result at resolution (see
+				// broadcastResolvedTurn).
+				actionType := ""
+				if len(pa.msg.Actions) == 1 {
+					actionType = pa.msg.Actions[0].Type
+				}
+				rm.reportOutcome(pa.playerID, result.Turn, actionType, false, result.RejectError.Error())
 				continue
 			}
 
-			// Send ACTION_ACCEPTED.
+			// Send ACTION_ACCEPTED — the message entered the current turn's
+			// queue; the per-action outcome is decided at resolution.
 			rm.enqueue(pa.playerID, game.Event{
 				Type: "ACTION_ACCEPTED",
 				Turn: result.Turn,
@@ -510,6 +547,12 @@ mainLoop:
 func (rm *RoundManager) broadcastResolvedTurn(resolvedTurn int) {
 	results := rm.engine.ResultsForTurn(resolvedTurn)
 	players := rm.engine.Leaderboard()
+
+	// Factual per-action verdicts of this turn feed the bot history
+	// (BotManager filters to its own bots; twserver/AGENTS §9).
+	for _, res := range results {
+		rm.reportOutcome(res.PlayerID, res.Turn, res.Action.Type, res.Accepted, res.Reason)
+	}
 
 	for _, player := range players {
 		rm.enqueue(player.ID, game.Event{
@@ -670,6 +713,11 @@ func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage, ou
 			Turn:    msg.Turn,
 			Message: "too many pending actions — wait for the current turn to resolve",
 		})
+		actionType := ""
+		if len(msg.Actions) == 1 {
+			actionType = msg.Actions[0].Type
+		}
+		rm.reportOutcome(playerID, msg.Turn, actionType, false, "too many pending actions")
 		return
 	}
 	cs.pending++

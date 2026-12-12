@@ -22,7 +22,8 @@ type BotManager struct {
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
 	botIDs       map[string]bool
-	agents       []PlayerAgent // pre-built agent list from config
+	botNames     map[string]string // playerID -> agent name (for outcome logging)
+	agents       []PlayerAgent     // pre-built agent list from config
 	// decisionTimeout bounds each bot Decide call (0 -> default).
 	decisionTimeout time.Duration
 }
@@ -31,15 +32,21 @@ type BotManager struct {
 // Bots are NOT started here — they are started on demand via StartBotsOnDemand.
 func NewBotManager(engine *game.Engine, rm *RoundManager, agents []PlayerAgent) *BotManager {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &BotManager{
+	bm := &BotManager{
 		engine:       engine,
 		roundManager: rm,
 		logger:       &botLogger{},
 		ctx:          ctx,
 		cancel:       cancel,
 		botIDs:       make(map[string]bool),
+		botNames:     make(map[string]string),
 		agents:       agents,
 	}
+	// The RoundManager is the only component that sees the engine verdict
+	// for submitted actions; route it into the bot history so accepted/
+	// rejected reflects reality (twserver/AGENTS §9).
+	rm.SetActionOutcome(bm.recordOutcome)
+	return bm
 }
 
 // Shutdown stops all bots and waits for their loops to finish.
@@ -59,7 +66,29 @@ func (bm *BotManager) Shutdown() {
 	bm.mu.Lock()
 	bm.bots = nil
 	bm.botIDs = make(map[string]bool)
+	bm.botNames = make(map[string]string)
 	bm.mu.Unlock()
+}
+
+// recordOutcome logs the factual engine verdict for an action into the bot
+// history. Registered with the RoundManager as the action outcome handler;
+// ignored for WS players (they receive ERROR / TURN_RESOLVED events instead).
+func (bm *BotManager) recordOutcome(playerID string, turn int, actionType string, accepted bool, reason string) {
+	bm.mu.Lock()
+	name, isBot := bm.botNames[playerID]
+	bm.mu.Unlock()
+	if !isBot {
+		return
+	}
+
+	bm.logger.Log(BotLogEntry{
+		Turn:       turn,
+		PlayerID:   playerID,
+		PlayerName: name,
+		ActionType: actionType,
+		Accepted:   accepted,
+		Reason:     reason,
+	})
 }
 
 // SetDecisionTimeout bounds every bot's single Decide call.
@@ -111,6 +140,7 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 		bp := newBotPlayer(agent, player.ID, bm.roundManager, bm.engine, bm.decisionTimeout, bm.logger, 0, nil)
 		bm.bots = append(bm.bots, bp)
 		bm.botIDs[player.ID] = true
+		bm.botNames[player.ID] = agent.Name()
 
 		bm.wg.Add(1)
 		go func(bp *botPlayer, ctx context.Context) {

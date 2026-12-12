@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,4 +176,82 @@ func TestBotManager_ConcurrentStartAndShutdown(t *testing.T) {
 	}
 
 	bm.Shutdown()
+}
+
+// fixedActionAgent always returns the given action — used to produce
+// deterministic engine verdicts in history tests.
+type fixedActionAgent struct {
+	name string
+	act  game.Action
+}
+
+func (a *fixedActionAgent) Decide(ctx context.Context, obs *game.Observation) (*game.Action, error) {
+	return &a.act, nil
+}
+func (a *fixedActionAgent) Name() string     { return a.name }
+func (a *fixedActionAgent) Strategy() string { return "fixed" }
+
+// waitForBotEntry polls the bot history for an entry matching pred.
+func waitForBotEntry(t *testing.T, bm *BotManager, pred func(BotLogEntry) bool) BotLogEntry {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, e := range bm.LogEntries() {
+			if pred(e) {
+				return e
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("expected bot history entry never appeared")
+	return BotLogEntry{}
+}
+
+// TestBotHistory_ReflectsEngineVerdicts: the viewer history must record the
+// FACTUAL engine outcome (twserver/AGENTS §9) — an accepted action as
+// accepted, and a rejected action as rejected with the engine's reason,
+// never a fabricated "accepted" at submission time.
+func TestBotHistory_ReflectsEngineVerdicts(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   50,
+		// Wide turn window so the stub's action is processed while its
+		// observed turn is still current — the rejection reason is then
+		// deterministically the engine's validation error, not "stale turn".
+		TurnDelay: 1 * time.Second,
+		Width:     10,
+		Height:    10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+
+	// "attack" without a target is rejected by the engine ("target is
+	// required"); "pass" is always accepted.
+	agents := []PlayerAgent{
+		&fixedActionAgent{name: "Bot-bad", act: game.Action{Type: "attack"}},
+		&fixedActionAgent{name: "Bot-good", act: game.Action{Type: "pass"}},
+	}
+	bm := NewBotManager(engine, rm, agents)
+	if err := bm.StartBotsOnDemand(2); err != nil {
+		t.Fatalf("start bots: %v", err)
+	}
+	defer bm.Shutdown()
+
+	rejected := waitForBotEntry(t, bm, func(e BotLogEntry) bool {
+		return e.PlayerName == "Bot-bad" && e.ActionType == "attack"
+	})
+	if rejected.Accepted {
+		t.Errorf("rejected attack logged as accepted: %+v", rejected)
+	}
+	if !strings.Contains(rejected.Reason, "target is required") {
+		t.Errorf("expected engine reason in history entry, got %q", rejected.Reason)
+	}
+
+	accepted := waitForBotEntry(t, bm, func(e BotLogEntry) bool {
+		return e.PlayerName == "Bot-good" && e.ActionType == "pass"
+	})
+	if !accepted.Accepted {
+		t.Errorf("pass logged as rejected: %+v", accepted)
+	}
 }
