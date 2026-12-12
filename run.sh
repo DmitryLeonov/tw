@@ -125,8 +125,12 @@ if [ "$RUN_BOTS" = true ]; then
   echo "Server PID: ${SERVER_PIDS[$SERVER_IDX]} (bots enabled)"
   SERVER_IDX=$((SERVER_IDX + 1))
 else
-  # No bots: start server without bots so external clients can join first
-  cat > /tmp/server_nobots.json <<EOF
+  # No bots: start server without bots so external clients can join first.
+  # The generated config lives next to the server's own config.json: relative
+  # paths inside it (results_dir, default "results") resolve against the
+  # config file's directory, so match records land in twserver/results for
+  # both launcher paths instead of the temp directory (audit #103).
+  cat > "$SERVER_DIR/server_nobots.json" <<EOF
 {
   "port": 8080,
   "max_players": 30,
@@ -137,7 +141,7 @@ else
   "bots_enabled": false
 }
 EOF
-  nohup "$SERVER_BIN" -config /tmp/server_nobots.json &
+  nohup "$SERVER_BIN" -config "$SERVER_DIR/server_nobots.json" &
   SERVER_PIDS[$SERVER_IDX]=$!
   disown $!
   echo "Server PID: ${SERVER_PIDS[$SERVER_IDX]} (no bots — clients play)"

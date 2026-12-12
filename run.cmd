@@ -127,7 +127,10 @@ if "%RUN_BOTS%"=="true" (
     set "SERVER_CONFIG=%SERVER_DIR%\config.json"
     echo Server started [bots enabled]
 ) else (
-    set "SERVER_CONFIG=%TEMP%\server_nobots.json"
+    REM Config next to the server's own config.json: relative paths inside it
+    REM (results_dir, default "results") resolve against the config file's
+    REM directory, so results land in %SERVER_DIR%\results for both paths.
+    set "SERVER_CONFIG=%SERVER_DIR%\server_nobots.json"
     echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots_enabled": false } > "!SERVER_CONFIG!"
     echo Server started [no bots -- clients play]
 )
