@@ -130,14 +130,12 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) 
 		joinClient := api.New(l.api.BaseURL(), "")
 		joinResp, joinErr := joinClient.Join(ctx, l.api.PlayerName())
 		if joinErr != nil {
-			// If registration is closed (game already started), the game
-			// cannot continue — exit gracefully.
-			errStr := joinErr.Error()
-			if strings.Contains(errStr, "registration is closed") ||
-				strings.Contains(errStr, "game stopped") ||
-				strings.Contains(errStr, "match is full") {
-				l.logger.Info("registration closed — game cannot continue, exiting")
-				return nil, fmt.Errorf("registration closed: %w", joinErr)
+			// Fatal re-join rejections mean the server will not accept
+			// this client again in this match — exit gracefully
+			// (twclients/AGENTS §13.2).
+			if isFatalJoinError(joinErr.Error()) {
+				l.logger.Info("join rejected — game cannot continue, exiting")
+				return nil, fmt.Errorf("join rejected: %w", joinErr)
 			}
 			return nil, fmt.Errorf("WebSocket dial failed: %w (re-join also failed: %v)", err, joinErr)
 		}
@@ -152,6 +150,17 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) 
 	}
 	l.logger.Info("WebSocket connected")
 	return conn, nil
+}
+
+// isFatalJoinError reports whether a join error is fatal: the server will
+// not accept this client again in this match, so re-join must stop and the
+// client exits gracefully (twclients/AGENTS §13.2). "registration is
+// closed" is the legacy string kept for older servers.
+func isFatalJoinError(errStr string) bool {
+	return strings.Contains(errStr, "registration is closed") ||
+		strings.Contains(errStr, "game stopped") ||
+		strings.Contains(errStr, "match is full") ||
+		strings.Contains(errStr, "already registered")
 }
 
 // runOnConnection runs the game loop on a single WebSocket connection.

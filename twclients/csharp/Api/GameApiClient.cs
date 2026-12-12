@@ -200,7 +200,8 @@ public class GameApiClient : IDisposable
     public static bool IsFatalJoinError(string message) =>
         message.Contains("registration is closed") ||
         message.Contains("game stopped") ||
-        message.Contains("match is full");
+        message.Contains("match is full") ||
+        message.Contains("already registered");
 
     /// <summary>
     /// Connects a WebSocket to the server for action submission.

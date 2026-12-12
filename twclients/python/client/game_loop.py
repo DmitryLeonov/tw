@@ -149,7 +149,10 @@ class GameLoop:
                 rejoined = True
             except Exception as exc:
                 message = str(exc).lower()
-                if "game stopped" in message or "match is full" in message:
+                # Fatal re-join rejections (twclients/AGENTS §13.2): the
+                # server will not accept this client again in this match.
+                if ("game stopped" in message or "match is full" in message
+                        or "already registered" in message):
                     logger.info("Cannot re-join: %s", exc)
                     return None
                 raise

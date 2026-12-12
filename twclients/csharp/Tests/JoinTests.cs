@@ -44,13 +44,13 @@ public class JoinTests
     }
 
     [Theory]
-    // Strings the server actually returns...
+    // Strings the server actually returns (AGENTS §13.2)...
     [InlineData("join failed with status 409: {\"error\":\"game stopped — restart to play again\"}", true)]
     [InlineData("join failed with status 409: {\"error\":\"match is full\"}", true)]
-    // ...and the documented one (api-spec §4, AGENTS §13.2).
+    [InlineData("join failed with status 409: {\"error\":\"player name \\\"Alice\\\" already registered as p01\"}", true)]
+    // ...and the documented legacy one (kept for older servers).
     [InlineData("join failed with status 409: {\"error\":\"registration is closed\"}", true)]
     // Transient/other failures are NOT fatal — re-join may be retried.
-    [InlineData("join failed with status 409: {\"error\":\"player name \\\"Alice\\\" already registered as p01\"}", false)]
     [InlineData("join failed with status 500: internal error", false)]
     [InlineData("Connection refused", false)]
     public void IsFatalJoinError_ClassifiesServerRejections(string message, bool expected)

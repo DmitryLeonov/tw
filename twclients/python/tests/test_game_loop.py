@@ -109,6 +109,21 @@ def test_reconnect_raises_on_unexpected_join_error():
         asyncio.run(loop._reconnect())
 
 
+def test_reconnect_exits_when_join_reports_already_registered():
+    """AGENTS §13.2: 'player name ... already registered' is fatal — the
+    client must stop gracefully, not crash (audit #49)."""
+    api = FakeApi(state_raises=True, join_error=(
+        'join failed with status 409: {"error":"player name \\"StudentBot\\" '
+        'already registered as p1"}'
+    ))
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert result is None
+    assert api.connects == 0
+
+
 def test_reconnect_keeps_live_token_without_rejoin():
     """Mid-match the server keeps a disconnected player registered with a
     live token (twserver/AGENTS §15): when the HTTP state check succeeds
