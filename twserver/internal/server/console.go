@@ -10,6 +10,11 @@ import (
 
 // Console runs an interactive command loop reading from stdin.
 // Supported commands: start, stop, pause, resume, quit, results.
+
+// consoleExit is the exit function used by "quit". Tests replace it to
+// observe the shutdown sequence without killing the test binary.
+var consoleExit = os.Exit
+
 func (s *Server) Console() {
 	scanner := bufio.NewScanner(os.Stdin)
 	fmt.Println("=== Territory Wars Console ===")
@@ -88,7 +93,12 @@ func (s *Server) Console() {
 		case "quit":
 			fmt.Println("Shutting down...")
 			s.Shutdown()
-			os.Exit(0)
+			// The process owner's teardown (drain HTTP, close the log
+			// file) runs between the game shutdown and the exit — a bare
+			// os.Exit cut in-flight HTTP/SSE responses and left the log
+			// tail unwritten (audit #154).
+			s.runShutdownHook()
+			consoleExit(0)
 		default:
 			fmt.Printf("Unknown command: %s (try: start, stop, pause, resume, results, quit)\n", line)
 		}

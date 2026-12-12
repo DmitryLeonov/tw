@@ -42,6 +42,31 @@ type Server struct {
 	// waiting for Enter makes sense: with no stdin there is nobody to press
 	// it, so the game is stopped immediately (twserver/AGENTS §15.5).
 	stdinClosed bool
+	// shutdownHook is registered by the process owner (cmd/server) and run
+	// by the console "quit" after Server.Shutdown and before os.Exit: it
+	// drains the HTTP server and closes the log file, so a quit no longer
+	// cuts in-flight HTTP/SSE requests mid-response (audit #154).
+	shutdownHook func()
+}
+
+// SetShutdownHook registers a function the console "quit" runs after
+// Server.Shutdown and before the process exits. cmd/server uses it to call
+// http.Server.Shutdown (bounded drain) and close the log file (audit #154).
+func (s *Server) SetShutdownHook(h func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shutdownHook = h
+}
+
+// runShutdownHook invokes the registered shutdown hook, if any. Called by
+// the console quit after Server.Shutdown has released s.mu.
+func (s *Server) runShutdownHook() {
+	s.mu.Lock()
+	hook := s.shutdownHook
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 // maxRequestBodyBytes bounds the body of every HTTP request

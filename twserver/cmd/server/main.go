@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"io"
 	"log"
@@ -53,6 +54,7 @@ func main() {
 	var engine *game.Engine
 	var srv *server.Server
 	var mw *multiWriter
+	var logFile *os.File
 
 	if *configPath != "" {
 		// Load JSON config.
@@ -74,6 +76,7 @@ func main() {
 			if err != nil {
 				log.Fatalf("Failed to open log file %s: %v", logPath, err)
 			}
+			logFile = f
 			mw.file = f
 			log.Printf("Logging to %s", logPath)
 		}
@@ -152,6 +155,27 @@ func main() {
 
 	httpServer := newHTTPServer(addr, withCORS(handler), viewerInterval)
 
+	// Console "quit" runs this hook between the game shutdown and os.Exit:
+	// drain in-flight HTTP/SSE for a bounded window, force-close whatever is
+	// still open afterwards (long-lived SSE streams outlive the window),
+	// then close the log file so the process leaves a complete server.log
+	// instead of cutting responses mid-write (audit #154).
+	srv.SetShutdownHook(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+		defer cancel()
+		if err := httpServer.Shutdown(ctx); err != nil {
+			log.Printf("HTTP drain incomplete: %v — closing remaining connections", err)
+			if cerr := httpServer.Close(); cerr != nil {
+				log.Printf("HTTP close: %v", cerr)
+			}
+		}
+		if logFile != nil {
+			if err := logFile.Close(); err != nil {
+				log.Printf("Failed to close log file: %v", err)
+			}
+		}
+	})
+
 	// Ignore SIGINT/SIGTERM so the server survives harness process-group kills.
 	// The server can still be stopped via /api/v1/stop or console "quit" command.
 	signal.Ignore(syscall.SIGINT, syscall.SIGTERM)
@@ -159,7 +183,15 @@ func main() {
 	// Interactive console.
 	go srv.Console()
 
-	log.Fatal(httpServer.ListenAndServe())
+	// http.ErrServerClosed is not a failure: it is what the console-quit
+	// shutdown hook produces when it drains the server. In that case the
+	// console goroutine performs the final os.Exit(0) right after the hook,
+	// so main must park instead of returning — returning here would exit
+	// the process while the hook is still draining (audit #154).
+	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("HTTP server failed: %v", err)
+	}
+	select {}
 }
 
 // HTTP protection timeouts (root AGENTS §8: network operations must have
@@ -185,6 +217,10 @@ var (
 	httpIdleTimeout       = 120 * time.Second
 	httpWriteTimeoutFloor = 60 * time.Second
 )
+
+// httpShutdownTimeout bounds the console-quit drain of in-flight HTTP
+// requests; streams still open when it expires are force-closed (audit #154).
+const httpShutdownTimeout = 5 * time.Second
 
 func httpWriteTimeout(viewerInterval time.Duration) time.Duration {
 	if w := viewerInterval + 30*time.Second; w > httpWriteTimeoutFloor {

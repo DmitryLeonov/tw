@@ -298,3 +298,55 @@ func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 		t.Errorf("stop after console results left %d record files, want 1: %v", len(files), files)
 	}
 }
+
+// TestConsole_QuitRunsShutdownHook (audit #154): quit used to be
+// s.Shutdown() followed by os.Exit(0) — in-flight HTTP/SSE responses were
+// cut mid-write and the log file was never closed. The process owner
+// (cmd/server) registers a shutdown hook that must run after the game
+// teardown and before the exit.
+func TestConsole_QuitRunsShutdownHook(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2, MaxTurns: 10, TurnDelay: 50 * time.Millisecond, Width: 10, Height: 10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+
+	hookRan := make(chan struct{})
+	srv.SetShutdownHook(func() {
+		// Ordering: the game teardown must already be done when the hook
+		// drains HTTP — the shutdown context is cancelled at hook time.
+		srv.mu.Lock()
+		cancelled := srv.shutdownCtx.Err() != nil
+		srv.mu.Unlock()
+		if !cancelled {
+			t.Error("shutdown hook ran before Server.Shutdown cancelled the shutdown context")
+		}
+		close(hookRan)
+	})
+
+	oldExit := consoleExit
+	exitCalled := make(chan int, 1)
+	consoleExit = func(code int) { exitCalled <- code }
+	defer func() { consoleExit = oldExit }()
+
+	keys := startConsoleWithFakeStdin(t, srv)
+	if _, err := keys.Write([]byte("quit\n")); err != nil {
+		t.Fatalf("write quit: %v", err)
+	}
+	select {
+	case <-hookRan:
+	case <-time.After(5 * time.Second):
+		t.Fatal("quit did not run the registered shutdown hook (audit #154)")
+	}
+	// The exit function is read by the console goroutine after the hook —
+	// wait for that read before the deferred restore, otherwise the restore
+	// races the read (and a real os.Exit could slip in).
+	select {
+	case code := <-exitCalled:
+		if code != 0 {
+			t.Errorf("quit exit code = %d, want 0", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("quit did not call the exit function after the hook")
+	}
+}
