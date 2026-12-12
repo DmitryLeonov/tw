@@ -462,6 +462,14 @@ func (rm *RoundManager) run() {
 		case <-gameStarted:
 			goto mainLoop
 		case <-ctx.Done():
+			// Stop/Shutdown during the registration window: like every
+			// other run() exit this one must close the outbound queues.
+			// The WS writer goroutines own the sockets and release them
+			// only after their queue is closed and drained, so returning
+			// without cleanupAll left connections hanging until the pong
+			// deadline (wsPongWait) — a console quit in this window only
+			// looked clean because os.Exit killed the process (audit #152).
+			rm.cleanupAll()
 			return
 		case <-heartbeat.C:
 			// Broadcast STILL_ALIVE to all connected clients (waiting for game start).

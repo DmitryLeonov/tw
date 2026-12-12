@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -687,6 +688,57 @@ func TestServer_ShutdownRacesStopGame(t *testing.T) {
 		case <-srv.rounds.Ready():
 		default:
 			t.Fatalf("iteration %d: event loop is dead while the shutdown context is live — Shutdown was not serialized with StopGame (audit #149)", i)
+		}
+	}
+}
+
+// TestShutdownDuringRegistrationClosesWSConnections (audit #152): run()
+// exiting on ctx.Done() inside the registration window returned without
+// cleanupAll, and Server.Shutdown does not call it either — a console quit
+// before the match started left the WS writer/reader goroutines alive until
+// the pong deadline (120 s), kept open only by the os.Exit in the console.
+// Every run() exit must close the outbound queues so the writer goroutines
+// drain, send the close frame and release the sockets.
+func TestShutdownDuringRegistrationClosesWSConnections(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2, MaxTurns: 10, TurnDelay: 50 * time.Millisecond, Width: 10, Height: 10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+	ts := httptest.NewServer(testMux(srv))
+	defer ts.Close()
+
+	_, token := joinPlayer(t, ts, "Idle")
+	conn, err := dialWSRaw(ts, token)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	srv.Shutdown()
+
+	// The RoundManager must drop the client (cleanupAll wipes the map).
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		srv.rounds.mu.Lock()
+		n := len(srv.rounds.clients)
+		srv.rounds.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d WS clients still registered 2 s after Shutdown — the registration-window ctx exit skipped cleanupAll (audit #152)", n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// And the client socket must actually be released: the writer goroutine
+	// sends the close frame once its queue is closed. A read that only ends
+	// on the deadline means the connection was never closed.
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, _, err := conn.ReadMessage(); err != nil {
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			t.Fatal("connection still open 3 s after Shutdown — outbound queue was not closed (audit #152)")
 		}
 	}
 }
