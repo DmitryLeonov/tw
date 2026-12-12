@@ -444,12 +444,13 @@ Log file: `logs_dir/player_name.log`.
 с живым токеном получает от сервера `player name "..." already registered` —
 фатальную ошибку по §13.2 — и убивает клиента после первого же восстановимого
 разрыва (audit #47, audit #145). Фактические строки ошибок
-`Join` от сервера: `match is full`, `game stopped — restart to play
-again`, `player name "..." already registered as ...`, `game already
-started — new players can join only before the start` (см. api-spec §3).
-Go и C# дополнительно (защитно) матчат устаревшую строку
-`registration is closed`, которую текущий сервер не возвращает — она
-оставлена для совместимости со старыми версиями сервера. Совпадение с
+`Join` от сервера: `match is full`, `player name "..." already registered
+as ...`, `game already started — new players can join only before the
+start` (см. api-spec §3). Строка `game stopped — restart to play again`
+по HTTP недостижима (guard сервера перед `Join` отвечает `game already
+started` — audit #155), строка `registration is closed` — legacy; обе
+клиенты матчат защитно, для совместимости со старыми версиями сервера
+(Go и C# — обе, Python — только `game stopped`). Совпадение с
 любой из этих строк — fatal, клиент выходит gracefully; сетевые ошибки
 и таймауты — не fatal, re-join повторяется. Fatal-вердикт должен
 останавливать весь игровой цикл, а не только текущую попытку re-join:
