@@ -104,12 +104,14 @@ func TestPrintFinalStateMalformedLeaderboard(t *testing.T) {
 // endpoint answers slower than the configured timeout: with the fix the
 // re-join times out and the error reports it; the old default-10s
 // joinClient succeeded and the error came from the later dial instead.
+// The state endpoint answers 401 — re-join is only attempted when the
+// token is invalidated (AGENTS §13.2, audit #145).
 func TestRejoinInheritsHTTPTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/state":
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"turn":1,"game_over":false}`)
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":"invalid or missing token"}`)
 		case "/api/v1/join":
 			time.Sleep(300 * time.Millisecond)
 			w.WriteHeader(http.StatusCreated)
@@ -426,11 +428,20 @@ func TestRunExitsWhenGameAlreadyOver(t *testing.T) {
 // C# clients do (AGENTS §13.2).
 func TestRunStopsImmediatelyOnFatalJoinRejection(t *testing.T) {
 	var joins int32
+	var states int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/state":
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+			// First call is the initial observation (token alive);
+			// afterwards the token is invalidated — that is the only
+			// condition under which the client re-joins (§13.2, #145).
+			if atomic.AddInt32(&states, 1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+			} else {
+				w.WriteHeader(http.StatusUnauthorized)
+				io.WriteString(w, `{"error":"invalid or missing token"}`)
+			}
 		case "/api/v1/join":
 			atomic.AddInt32(&joins, 1)
 			w.WriteHeader(http.StatusConflict)
@@ -460,5 +471,58 @@ func TestRunStopsImmediatelyOnFatalJoinRejection(t *testing.T) {
 	}
 	if elapsed >= 5*time.Second {
 		t.Errorf("Run took %v — the fatal rejection was retried with the 2s backoff", elapsed)
+	}
+}
+
+// TestReconnectKeepsValidToken (audit #145): a transient WebSocket failure
+// during a match must not trigger a re-join. The server keeps a
+// disconnected player registered with its token alive (twserver/AGENTS
+// §15), so a fresh join answers 409 "player name ... already registered"
+// — a fatal rejection (§13.2). The old unconditional re-join therefore
+// killed the client after a single recoverable disconnect. The reference
+// flow (Python _reconnect, C# recovery): dial fails → state check with
+// the existing token → token alive → retry the dial with the SAME token.
+func TestReconnectKeepsValidToken(t *testing.T) {
+	var wsDials int32
+	var joins int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			// Token alive — the disconnect was transient.
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":3,"game_over":false,"player_id":"p1"}`)
+		case "/api/v1/join":
+			// What the real server answers while the player is still
+			// registered (engine.go): fatal per §13.2.
+			atomic.AddInt32(&joins, 1)
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"player name \"bot\" already registered as p1"}`)
+		case "/ws":
+			if atomic.AddInt32(&wsDials, 1) == 1 {
+				http.NotFound(w, r) // first dial fails (transient outage)
+				return
+			}
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	conn, err := l.connectOrReconnect(context.Background())
+	if err != nil {
+		t.Fatalf("reconnect with a valid token must succeed, got %v", err)
+	}
+	conn.Close()
+	if n := atomic.LoadInt32(&joins); n != 0 {
+		t.Errorf("join calls = %d, want 0: a valid token must be reused, not re-joined", n)
 	}
 }

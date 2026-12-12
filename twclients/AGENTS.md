@@ -160,7 +160,9 @@ Go-клиент использует **HTTP-опрос** для получени
    - `strategy.Decide(obs)` → решение.
    - `SubmitActionWebSocket(conn, msg)` → отправка через WS.
    - HTTP polling (500ms) до изменения `turn`.
-5. Reconnect: при потере WS → `GetObservation` → проверка `game_over` → `Join` (re-join) → `ConnectWebSocket`.
+5. Reconnect: при потере WS → `GetObservation` прежним токеном → проверка
+   `game_over` → токен жив: `ConnectWebSocket` прежним токеном; токен
+   невалиден: `Join` (re-join) → `ConnectWebSocket` (см. §13.2).
 
 ### 6.2 Python-клиент: WebSocket events
 
@@ -396,7 +398,9 @@ Log file: `logs_dir/player_name.log`.
 ### 13.1 Общие принципы
 
 1. Все три клиента поддерживают переподключение при потере WS-соединения.
-2. При потере WS → проверка `game_over` через HTTP → re-join (новый токен) → reconnect.
+2. При потере WS → проверка `game_over` через HTTP прежним токеном →
+   токен жив: reconnect прежним токеном; токен невалиден: re-join (новый
+   токен) → reconnect (см. §13.2).
 3. `max_retries` (по умолчанию 10) — максимальное количество переподключений.
    Счётчик считает реконнекты **без продвижения хода**: он сбрасывается только
    когда номер хода вырос (Go — рост `turn`, C# — разрешение хода, Python —
@@ -426,14 +430,20 @@ Log file: `logs_dir/player_name.log`.
 
 ### 13.2 Re-join
 
-При `StopGame` сервер инвалидирует все токены. Клиент должен:
+При `StopGame` сервер инвалидирует все токены. Во время матча сервер держит
+отключённого игрока зарегистрированным с его прежним токеном
+(twserver/AGENTS §15), поэтому re-join условный. Клиент должен:
 
 1. Заметить ошибку WS.
-2. Проверить `game_over` через HTTP.
-3. Если не game_over → `Join` с новым токеном.
-4. Переподключиться к WS с новым токеном.
+2. Проверить состояние через HTTP прежним токеном.
+3. Проверка прошла (токен жив) → переподключиться к WS с прежним токеном.
+4. Проверка не прошла (токен инвалидирован) → `Join` с новым токеном
+   и переподключение с ним.
 
-**Правило:** Все три клиента реализуют re-join. Фактические строки ошибок
+**Правило:** Все три клиента реализуют условный re-join. Безусловный re-join
+с живым токеном получает от сервера `player name "..." already registered` —
+фатальную ошибку по §13.2 — и убивает клиента после первого же восстановимого
+разрыва (audit #47, audit #145). Фактические строки ошибок
 `Join` от сервера: `match is full`, `game stopped — restart to play
 again`, `player name "..." already registered as ...`, `game already
 started — new players can join only before the start` (см. api-spec §3).
@@ -549,7 +559,8 @@ cd twclients/csharp && dotnet run -- --config config.json
   2-секундного бэк-оффа реконнекта (§13.1), наследование
   `http_timeout` при re-join, логирование ERROR-событий, остановка по
   `max_reconnects` (чистый выход с кодом 0 — паритет с Python/C#,
-  §13.1.5/§13.1.7, audit #138), отсутствие churn при паузе, выходы цикла
+  §13.1.5/§13.1.7, audit #138), reconnect с живым токеном без re-join
+  (§13.2, audit #145), отсутствие churn при паузе, выходы цикла
   при game over: GAME_OVER из WS, game_over через HTTP-state, уже
   завершённый матч.
 

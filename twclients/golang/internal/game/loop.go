@@ -165,44 +165,64 @@ func (l *Loop) Run(ctx context.Context) error {
 }
 
 // connectOrReconnect establishes or re-establishes a WebSocket connection.
-// If the connection fails (e.g., token expired after game reset), re-joins
-// the game with a fresh token before retrying.
+// When the dial fails, the HTTP state check with the existing token decides
+// what happened (same flow as the Python and C# clients, AGENTS §13.2):
+// the server keeps a disconnected player registered with its token alive
+// during a match (twserver/AGENTS §15), so a valid token means the failure
+// was transient and the dial is simply retried with the SAME token — an
+// unconditional re-join would hit "player name ... already registered" and
+// kill the client after one recoverable disconnect (audit #47, audit #145).
+// Only an invalidated token (StopGame/game reset invalidates all tokens)
+// triggers a re-join for a fresh one.
 func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) {
 	l.logger.Info("connecting to WebSocket")
 	conn, err := l.api.ConnectWebSocket(ctx)
-	if err != nil {
-		// Before re-joining, check HTTP state — if game_over, exit.
-		newObs, checkErr := l.api.GetObservation(ctx)
-		if checkErr == nil && newObs.GameOver {
+	if err == nil {
+		l.logger.Info("WebSocket connected")
+		return conn, nil
+	}
+
+	// Dial failed — is the token still valid?
+	newObs, checkErr := l.api.GetObservation(ctx)
+	if checkErr == nil {
+		if newObs.GameOver {
 			l.logger.Info("game over detected via HTTP state during reconnect")
 			return nil, fmt.Errorf("game over: %w", err)
 		}
-
-		// Try re-joining with a fresh token (happens after game reset).
-		l.logger.Info("re-joining game with fresh token")
-		joinClient := api.New(l.api.BaseURL(), "")
-		// Inherit the configured HTTP timeout — the default would ignore
-		// the user's http_timeout setting (#56).
-		joinClient.SetTimeout(l.api.Timeout())
-		joinResp, joinErr := joinClient.Join(ctx, l.api.PlayerName())
-		if joinErr != nil {
-			// Fatal re-join rejections mean the server will not accept
-			// this client again in this match — exit gracefully
-			// (twclients/AGENTS §13.2).
-			if isFatalJoinError(joinErr.Error()) {
-				l.logger.Info("join rejected — game cannot continue, exiting")
-				return nil, fmt.Errorf("%w: %w", errFatalJoin, joinErr)
-			}
-			return nil, fmt.Errorf("WebSocket dial failed: %w (re-join also failed: %v)", err, joinErr)
-		}
-		l.api.UpdateToken(joinResp.Token)
-		l.api.UpdateWSURL(joinResp.WebsocketURL)
-		l.logger.Info("re-joined game", "player_id", joinResp.PlayerID)
-
+		l.logger.Info("token still valid, reconnecting with the existing token")
 		conn, err = l.api.ConnectWebSocket(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("WebSocket dial failed after re-join: %w", err)
+			return nil, fmt.Errorf("WebSocket dial failed: %w", err)
 		}
+		l.logger.Info("WebSocket connected")
+		return conn, nil
+	}
+
+	// Token no longer accepted (e.g. StopGame invalidated it) — re-join
+	// with a fresh token (happens after game reset).
+	l.logger.Info("state check failed, re-joining game with fresh token", "error", checkErr)
+	joinClient := api.New(l.api.BaseURL(), "")
+	// Inherit the configured HTTP timeout — the default would ignore
+	// the user's http_timeout setting (#56).
+	joinClient.SetTimeout(l.api.Timeout())
+	joinResp, joinErr := joinClient.Join(ctx, l.api.PlayerName())
+	if joinErr != nil {
+		// Fatal re-join rejections mean the server will not accept
+		// this client again in this match — exit gracefully
+		// (twclients/AGENTS §13.2).
+		if isFatalJoinError(joinErr.Error()) {
+			l.logger.Info("join rejected — game cannot continue, exiting")
+			return nil, fmt.Errorf("%w: %w", errFatalJoin, joinErr)
+		}
+		return nil, fmt.Errorf("WebSocket dial failed: %w (re-join also failed: %v)", err, joinErr)
+	}
+	l.api.UpdateToken(joinResp.Token)
+	l.api.UpdateWSURL(joinResp.WebsocketURL)
+	l.logger.Info("re-joined game", "player_id", joinResp.PlayerID)
+
+	conn, err = l.api.ConnectWebSocket(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("WebSocket dial failed after re-join: %w", err)
 	}
 	l.logger.Info("WebSocket connected")
 	return conn, nil
