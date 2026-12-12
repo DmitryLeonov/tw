@@ -468,28 +468,72 @@ func TestShutdown_StopsEventLoop(t *testing.T) {
 
 // --- Bounded queue disconnect ---
 
+// TestEnqueue_FullQueue: when a client's outbound queue is full, enqueue
+// must disconnect it — close the channel, stop delivering, and fence the
+// generation so a reconnect cannot inherit this connection's slot (audit #35).
 func TestEnqueue_FullQueue(t *testing.T) {
-	rm, _ := newTestRoundManager(t)
+	// Open gameStarted channel: the run loop stays parked before the main
+	// loop, so no turn events interfere while the queue is filled.
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20,
+	})
+	rm := NewRoundManager(engine, make(chan struct{}))
 	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
 
-	// Connect returns a 256-capacity channel. Fill it to simulate overflow.
-	outbound, _ := rm.Connect(nil, "p01")
+	outbound, gen1 := rm.Connect(nil, "p01")
 
-	// Drain the CONNECTED and OBSERVATION events first.
+	// Drain the CONNECTED and OBSERVATION events, then fill the channel
+	// to its exact capacity.
 	for len(outbound) > 0 {
 		<-outbound
 	}
-
-	// Fill the channel to capacity.
-	for i := 0; i < 16; i++ {
+	capacity := cap(outbound)
+	for i := 0; i < capacity; i++ {
 		outbound <- game.Event{Type: "FILL"}
 	}
 
-	// Next enqueue should fail (queue full) and disconnect the player.
+	rm.mu.Lock()
+	genBefore := rm.gen
+	rm.mu.Unlock()
+
+	// Overflow: the event cannot fit, so the connection is torn down.
 	rm.enqueue("p01", game.Event{Type: "OVERFLOW"})
 
-	// Try to enqueue again — should be ignored since closed.
+	rm.mu.Lock()
+	genAfter := rm.gen
+	cs := rm.clients["p01"]
+	rm.mu.Unlock()
+	if !cs.closed {
+		t.Error("client must be marked closed after queue overflow")
+	}
+	if genAfter <= genBefore {
+		t.Errorf("generation must be fenced on overflow disconnect: before=%d after=%d", genBefore, genAfter)
+	}
+
+	// All FILL events are still readable, the OVERFLOW event never is,
+	// and the channel is closed behind them.
+	var got []game.Event
+	for ev := range outbound {
+		got = append(got, ev)
+	}
+	if len(got) != capacity {
+		t.Fatalf("drained %d events, want exactly %d (the closed channel must end the range)", len(got), capacity)
+	}
+	for _, ev := range got {
+		if ev.Type == "OVERFLOW" {
+			t.Fatal("overflowed event must not be delivered")
+		}
+	}
+
+	// Enqueuing again must be a no-op, not a send on a closed channel.
 	rm.enqueue("p01", game.Event{Type: "TEST2"})
+
+	// A reconnect gets a fresh generation — the stale one must not be
+	// handed out again.
+	if _, gen2 := rm.Connect(nil, "p01"); gen2 <= gen1 {
+		t.Errorf("reconnect generation = %d, want > %d", gen2, gen1)
+	}
 }
 
 // --- Concurrent safety ---
@@ -900,5 +944,162 @@ func TestDisconnect_GenerationFence(t *testing.T) {
 		case <-time.After(500 * time.Millisecond):
 			t.Fatal("action from the live connection was never processed")
 		}
+	}
+}
+
+// --- Turn resolution driven by the run loop (audit #78) ---
+
+// waitForCond polls cond until it holds or the deadline expires.
+func waitForCond(t *testing.T, d time.Duration, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// nextEvent returns the next event from outbound, failing the test when
+// nothing arrives within d (or the channel is closed).
+func nextEvent(t *testing.T, outbound chan game.Event, d time.Duration) game.Event {
+	t.Helper()
+	select {
+	case ev, ok := <-outbound:
+		if !ok {
+			t.Fatal("outbound channel closed while waiting for an event")
+		}
+		return ev
+	case <-time.After(d):
+		t.Fatal("timed out waiting for an event")
+	}
+	return game.Event{}
+}
+
+// TestRun_TimeoutResolvesTurn: with no actions submitted, the run loop's
+// turn deadline must resolve the turn (players pass) and broadcast
+// TURN_RESOLVED + OBSERVATION (twserver/AGENTS §5).
+func TestRun_TimeoutResolvesTurn(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2, MaxTurns: 10, TurnDelay: 200 * time.Millisecond, Width: 20, Height: 20,
+	})
+	if _, err := engine.Join("Alice"); err != nil {
+		t.Fatal(err)
+	}
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+
+	outbound, _ := rm.Connect(nil, "p01")
+	// Drain the CONNECTED/OBSERVATION pair delivered at Connect.
+	for len(outbound) > 0 {
+		<-outbound
+	}
+
+	waitForCond(t, 3*time.Second, func() bool { return engine.Turn() >= 2 }, "two turns to resolve on timeout")
+
+	// The engine recorded implicit passes for the idle turn...
+	res := engine.ResultsForTurn(0)
+	if len(res) != 1 || res[0].PlayerID != "p01" || !res[0].Accepted || res[0].Action.Type != "pass" {
+		t.Errorf("turn 0 results = %+v, want one accepted implicit pass for p01", res)
+	}
+
+	// ...and the client saw TURN_RESOLVED followed by OBSERVATION for it.
+	var sawResolved, sawObservation bool
+collect:
+	for i := 0; i < 20; i++ {
+		select {
+		case ev := <-outbound:
+			if ev.Type == "TURN_RESOLVED" && ev.Turn == 0 {
+				sawResolved = true
+			}
+			if ev.Type == "OBSERVATION" && sawResolved {
+				sawObservation = true
+				break collect
+			}
+		case <-time.After(time.Second):
+			break collect
+		}
+	}
+	if !sawResolved {
+		t.Error("no TURN_RESOLVED event for turn 0")
+	}
+	if !sawObservation {
+		t.Error("no OBSERVATION event after TURN_RESOLVED")
+	}
+}
+
+// TestRun_DisconnectMidTurnStillResolves: a participant dropping after
+// another has submitted must not stall the turn — the round still resolves
+// on the deadline, the submitter's action is applied, the disconnected
+// player resolves as a pass, and the surviving client gets TURN_RESOLVED.
+func TestRun_DisconnectMidTurnStillResolves(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2, MaxTurns: 10, TurnDelay: 300 * time.Millisecond, Width: 20, Height: 20,
+	})
+	alice, err := engine.Join("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Join("Bob"); err != nil {
+		t.Fatal(err)
+	}
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+
+	out1, _ := rm.Connect(nil, "p01")
+	_, gen2 := rm.Connect(nil, "p02")
+	for len(out1) > 0 {
+		<-out1
+	}
+
+	target := game.Point{X: alice.X + 1, Y: alice.Y}
+	rm.SubmitAction("p01", game.ActionMessage{
+		Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "expand", Target: &target}},
+	})
+
+	// Mid-turn: Bob's connection drops before the deadline.
+	rm.Disconnect("p02", gen2)
+
+	waitForCond(t, 3*time.Second, func() bool { return engine.Turn() >= 1 }, "the turn to resolve on timeout")
+
+	res := engine.ResultsForTurn(0)
+	if len(res) != 2 {
+		t.Fatalf("turn 0 results = %+v, want two entries", res)
+	}
+	var a, b game.Result
+	for _, r := range res {
+		if r.PlayerID == "p01" {
+			a = r
+		} else {
+			b = r
+		}
+	}
+	if !a.Accepted || a.Action.Type != "expand" {
+		t.Errorf("p01 result = %+v, want accepted expand", a)
+	}
+	if !b.Accepted || b.Action.Type != "pass" {
+		t.Errorf("p02 result = %+v, want accepted implicit pass", b)
+	}
+
+	// The surviving client still receives the turn verdict; the dropped
+	// client's channel is closed.
+	seenResolved := false
+resolveEvents:
+	for i := 0; i < 20 && !seenResolved; i++ {
+		select {
+		case ev := <-out1:
+			if ev.Type == "TURN_RESOLVED" && ev.Turn == 0 {
+				seenResolved = true
+			}
+		case <-time.After(time.Second):
+			break resolveEvents
+		}
+	}
+	if !seenResolved {
+		t.Error("p01 never received TURN_RESOLVED for turn 0")
 	}
 }
