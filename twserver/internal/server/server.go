@@ -389,10 +389,16 @@ func (s *Server) StartGame() (bool, error) {
 		// Spawn bots to fill remaining player slots.
 		if s.config == nil {
 			// No config — wait for round manager to be ready, then return.
+			// Stoppable timer, not time.After: on the success path the
+			// unused 5 s timer would otherwise sit in the runtime timer
+			// heap until it fires (same rule as the turn timer, audit #39;
+			// audit #153).
+			readyTimer := time.NewTimer(5 * time.Second)
+			defer readyTimer.Stop()
 			select {
 			case <-s.rounds.Ready():
 				return true, nil
-			case <-time.After(5 * time.Second):
+			case <-readyTimer.C:
 				log.Printf("Warning: round manager ready timeout")
 				return true, nil
 			}
@@ -407,10 +413,13 @@ func (s *Server) StartGame() (bool, error) {
 		}
 
 		// Wait for round manager to enter the main loop (game is actually processing).
+		// Stoppable timer — see the note above (audit #153).
+		readyTimer := time.NewTimer(5 * time.Second)
+		defer readyTimer.Stop()
 		select {
 		case <-s.rounds.Ready():
 			return true, nil
-		case <-time.After(5 * time.Second):
+		case <-readyTimer.C:
 			log.Printf("Warning: round manager ready timeout")
 			return true, nil
 		}

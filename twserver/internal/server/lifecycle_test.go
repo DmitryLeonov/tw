@@ -742,3 +742,37 @@ func TestShutdownDuringRegistrationClosesWSConnections(t *testing.T) {
 		}
 	}
 }
+
+// TestStartGameReadyWaitsUseStoppableTimers (audit #153): both Ready() waits
+// in StartGame used time.After(5s) — on the success path the unused timer
+// stays in the runtime timer heap until it fires (the same rule the turn
+// timer follows via armTurnTimer/stopTurnTimer, audit #39). The waste is
+// invisible at runtime, so the rule is pinned at the source level: StartGame
+// must arm time.NewTimer and Stop it on return.
+func TestStartGameReadyWaitsUseStoppableTimers(t *testing.T) {
+	src, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatalf("reading server.go: %v", err)
+	}
+	text := string(src)
+	const fn = "func (s *Server) StartGame()"
+	start := strings.Index(text, fn)
+	if start < 0 {
+		t.Fatal("StartGame not found in server.go")
+	}
+	end := strings.Index(text[start+len(fn):], "\nfunc ")
+	if end < 0 {
+		t.Fatal("unterminated StartGame body in server.go")
+	}
+	body := text[start : start+len(fn)+end]
+
+	if strings.Contains(body, "time.After(") {
+		t.Error("StartGame uses time.After — an unused wait timer stays in the runtime timer heap until it fires (audit #153)")
+	}
+	if n := strings.Count(body, "time.NewTimer(5 * time.Second)"); n != 2 {
+		t.Errorf("StartGame must arm two stoppable 5 s Ready() timers, found %d (audit #153)", n)
+	}
+	if n := strings.Count(body, "defer readyTimer.Stop()"); n != 2 {
+		t.Errorf("each Ready() wait timer must be stopped on return, found %d defer Stop() calls (audit #153)", n)
+	}
+}
