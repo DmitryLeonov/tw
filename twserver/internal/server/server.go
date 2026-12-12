@@ -394,7 +394,10 @@ func (s *Server) gameHasStartedLocked() bool {
 //     Reopening registration on a finished match would advertise a "live"
 //     game that rejects every action with "game is over" (audit #32).
 //
-// Also spawns bots to fill remaining player slots.
+// Also spawns bots to fill remaining player slots, and does so before
+// gameStarted is closed: the round loop wakes on that channel, signals
+// ready and arms the first turn, so a participant registered later can miss
+// turn 0 (audit #175).
 //
 // Runs under s.mu so the check-and-close of gameStarted is atomic (two
 // racing callers must not both close it — double close panics) and bots
@@ -412,34 +415,29 @@ func (s *Server) StartGame() (bool, error) {
 		s.engine.ResetStopped()
 		return false, nil
 	default:
-		close(s.gameStarted)
 		s.engine.ResetStopped()
 
-		// Spawn bots to fill remaining player slots.
-		if s.config == nil {
-			// No config — wait for round manager to be ready, then return.
-			// Stoppable timer, not time.After: on the success path the
-			// unused 5 s timer would otherwise sit in the runtime timer
-			// heap until it fires (same rule as the turn timer, audit #39;
-			// audit #153).
-			readyTimer := time.NewTimer(5 * time.Second)
-			defer readyTimer.Stop()
-			select {
-			case <-s.rounds.Ready():
-				return true, nil
-			case <-readyTimer.C:
-				log.Printf("Warning: round manager ready timeout")
-				return true, nil
+		// Spawn bots to fill remaining player slots BEFORE the start
+		// signal is released: closing gameStarted wakes the round loop,
+		// which signals ready and arms the first turn, so a participant
+		// registered afterwards can miss turn 0 entirely — the loop may
+		// resolve it while StartBotsOnDemand is still joining players
+		// (measured: at ready time only 2..11 of 21 bots were registered).
+		// Bots register through engine.Join/RoundManager.ConnectBot, which
+		// do not require the start signal, so this order costs nothing
+		// (audit #175).
+		if s.config != nil {
+			humanCount := s.botManager.HumanPlayerCount()
+			botCount := s.config.MaxPlayers - humanCount
+			if botCount > 0 && s.config.BotsEnabled {
+				log.Printf("Starting %d bots (human players: %d, max: %d)", botCount, humanCount, s.config.MaxPlayers)
+				if err := s.botManager.StartBotsOnDemand(botCount); err != nil {
+					log.Printf("Warning: failed to start bots: %v", err)
+				}
 			}
 		}
-		humanCount := s.botManager.HumanPlayerCount()
-		botCount := s.config.MaxPlayers - humanCount
-		if botCount > 0 && s.config.BotsEnabled {
-			log.Printf("Starting %d bots (human players: %d, max: %d)", botCount, humanCount, s.config.MaxPlayers)
-			if err := s.botManager.StartBotsOnDemand(botCount); err != nil {
-				log.Printf("Warning: failed to start bots: %v", err)
-			}
-		}
+
+		close(s.gameStarted)
 
 		// Wait for round manager to enter the main loop (game is actually processing).
 		// Stoppable timer — see the note above (audit #153).

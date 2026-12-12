@@ -743,12 +743,56 @@ func TestShutdownDuringRegistrationClosesWSConnections(t *testing.T) {
 	}
 }
 
-// TestStartGameReadyWaitsUseStoppableTimers (audit #153): both Ready() waits
+// TestStartGame_BotsRegisteredBeforeReady (audit #175): StartGame used to
+// close gameStarted first and only then register the built-in bots. The
+// round loop wakes on that channel, signals ready and arms the first turn,
+// so the operator could see "Game started." while most participants had not
+// joined yet — measured 2..11 of 21 registered at ready time — and turn 0
+// could resolve without them. Ready must imply the full roster.
+func TestStartGame_BotsRegisteredBeforeReady(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 21,
+		MaxTurns:   50,
+		TurnDelay:  30 * time.Second,
+		Width:      40,
+		Height:     40,
+	})
+	cfg := &GameConfig{MaxPlayers: 21, MaxTurns: 50, TurnDelay: "30s", Width: 40, Height: 40,
+		BotsEnabled: true, ResultsDir: t.TempDir()}
+	srv := NewWithConfig(engine, cfg)
+	t.Cleanup(srv.Shutdown)
+
+	registered := make(chan int, 1)
+	go func() {
+		<-srv.rounds.Ready()
+		registered <- len(engine.Leaderboard())
+	}()
+
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+
+	select {
+	case n := <-registered:
+		if n != cfg.MaxPlayers {
+			t.Fatalf("ready was signalled with %d registered participants, want %d", n, cfg.MaxPlayers)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("round manager never became ready")
+	}
+}
+
+// TestStartGameReadyWaitsUseStoppableTimers (audit #153): the Ready() waits
 // in StartGame used time.After(5s) — on the success path the unused timer
 // stays in the runtime timer heap until it fires (the same rule the turn
 // timer follows via armTurnTimer/stopTurnTimer, audit #39). The waste is
 // invisible at runtime, so the rule is pinned at the source level: StartGame
 // must arm time.NewTimer and Stop it on return.
+//
+// Since audit #175 the wait is shared by the with-config and no-config paths
+// (bots are registered before gameStarted is closed), so one arm is the
+// expected count — the point of the pin is "stoppable timer, stopped on
+// return", not the number of branches.
 func TestStartGameReadyWaitsUseStoppableTimers(t *testing.T) {
 	src, err := os.ReadFile("server.go")
 	if err != nil {
@@ -769,10 +813,10 @@ func TestStartGameReadyWaitsUseStoppableTimers(t *testing.T) {
 	if strings.Contains(body, "time.After(") {
 		t.Error("StartGame uses time.After — an unused wait timer stays in the runtime timer heap until it fires (audit #153)")
 	}
-	if n := strings.Count(body, "time.NewTimer(5 * time.Second)"); n != 2 {
-		t.Errorf("StartGame must arm two stoppable 5 s Ready() timers, found %d (audit #153)", n)
+	if n := strings.Count(body, "time.NewTimer(5 * time.Second)"); n != 1 {
+		t.Errorf("StartGame must arm one stoppable 5 s Ready() timer, found %d (audit #153)", n)
 	}
-	if n := strings.Count(body, "defer readyTimer.Stop()"); n != 2 {
-		t.Errorf("each Ready() wait timer must be stopped on return, found %d defer Stop() calls (audit #153)", n)
+	if n := strings.Count(body, "defer readyTimer.Stop()"); n != 1 {
+		t.Errorf("the Ready() wait timer must be stopped on return, found %d defer Stop() calls (audit #153)", n)
 	}
 }
