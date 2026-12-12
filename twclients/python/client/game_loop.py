@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Optional
 
 from .api import GameApiClient
@@ -12,6 +11,21 @@ from .models import ActionMessage, Event, Observation
 from .strategy import IGameStrategy
 
 logger = logging.getLogger(__name__)
+
+
+class _Disconnected:
+    """Sentinel type: the WebSocket itself was lost.
+
+    Distinct from None, which means "no event arrived within the timeout
+    but the connection is alive". A bare string sentinel could collide
+    with data (audit #57)."""
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
+        return "<disconnected>"
+
+
+# Returned by _wait_for_observation when the connection is gone.
+DISCONNECTED = _Disconnected()
 
 
 class GameLoop:
@@ -89,7 +103,7 @@ class GameLoop:
 
                 # Wait for turn resolution and next observation
                 observation = await self._wait_for_observation()
-                if observation == "disconnected":
+                if observation is DISCONNECTED:
                     logger.warning("Connection lost — attempting recovery")
                     reconnects += 1
                     if reconnects >= max_reconnects:
@@ -164,21 +178,20 @@ class GameLoop:
             logger.info("Reconnected to WebSocket with the existing token")
         return await self._wait_for_observation()
 
-    async def _wait_for_observation(self) -> Optional[Observation]:
+    async def _wait_for_observation(self) -> "Observation | None | _Disconnected":
         """Receive WebSocket events until an OBSERVATION is found.
 
         Returns the Observation; None on event timeout (connection is
-        still alive); the literal string "disconnected" when the
-        WebSocket itself was lost.
+        still alive); DISCONNECTED when the WebSocket itself was lost.
         """
         if self._ws is None:
-            return "disconnected"
+            return DISCONNECTED
 
         while True:
             event = await self.api_client.receive_event(timeout=10.0)
             if event is None:
                 if self.api_client._ws is None:
-                    return "disconnected"
+                    return DISCONNECTED
                 logger.warning("Timeout waiting for event")
                 return None
 

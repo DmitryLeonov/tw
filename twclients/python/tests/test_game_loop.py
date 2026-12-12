@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from client.game_loop import GameLoop
+from client.game_loop import DISCONNECTED, GameLoop
 from client.models import Event, JoinResponse, Observation
 from main import setup_logging
 
@@ -184,7 +184,11 @@ def test_reconnect_survives_disconnect_with_live_token():
 def test_wait_for_observation_reports_disconnected():
     loop = GameLoop(api_client=FakeApi(), strategy=None)
     loop._ws = None
-    assert asyncio.run(loop._wait_for_observation()) == "disconnected"
+    result = asyncio.run(loop._wait_for_observation())
+    assert result is DISCONNECTED
+    # The sentinel must not be a bare string that could collide with
+    # payload data (audit #57).
+    assert not isinstance(result, str)
 
 
 def test_api_client_join_updates_token():

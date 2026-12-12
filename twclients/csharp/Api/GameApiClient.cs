@@ -210,13 +210,29 @@ public class GameApiClient : IDisposable
     /// </summary>
     public async Task ConnectWebSocketAsync(CancellationToken ct)
     {
-        // Stop old read loop if running
+        // Stop the old read loop if running: cancel, wait for the task to
+        // actually finish, and only then dispose the CTS. Disposing the
+        // source while the loop still runs races the token the loop is
+        // using, and a live old loop could enqueue messages from the
+        // previous connection after the queue drain below (audit #57, C5).
         if (_readLoopCts != null)
         {
             _readLoopCts.Cancel();
+            if (_readLoopTask != null)
+            {
+                try
+                {
+                    _readLoopTask.Wait(TimeSpan.FromSeconds(2));
+                }
+                catch (AggregateException)
+                {
+                    // ReadLoopAsync swallows its own errors; a fault here
+                    // must not block reconnection.
+                }
+            }
             _readLoopCts.Dispose();
+            _readLoopCts = null;
         }
-        _readLoopTask?.Wait(1000);
 
         var wsBase = _baseUrl.Replace("http://", "ws://").Replace("https://", "wss://");
         wsBase = wsBase.TrimEnd('/');
@@ -425,10 +441,22 @@ public class GameApiClient : IDisposable
     {
         if (_disposed) return;
 
-        // Stop the background read loop before dropping the socket.
+        // Stop the background read loop before dropping the socket:
+        // wait for the task to finish before disposing its CTS (#57, C5).
         if (_readLoopCts != null)
         {
             _readLoopCts.Cancel();
+            if (_readLoopTask != null)
+            {
+                try
+                {
+                    _readLoopTask.Wait(TimeSpan.FromSeconds(2));
+                }
+                catch (AggregateException)
+                {
+                    // ReadLoopAsync swallows its own errors.
+                }
+            }
             _readLoopCts.Dispose();
             _readLoopCts = null;
         }
@@ -440,12 +468,18 @@ public class GameApiClient : IDisposable
         {
             try
             {
+                // CloseAsync waits for the server to echo the close frame.
+                // Against a peer that holds the connection open but never
+                // answers, CancellationToken.None hangs forever — bound the
+                // close handshake (audit #57, C6).
+                using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure,
-                    "Client shutting down", CancellationToken.None).Wait();
+                    "Client shutting down", closeCts.Token).Wait();
             }
             catch
             {
-                // Server already gone — nothing to shut down cleanly.
+                // Server already gone or the close handshake timed out —
+                // disposing the socket below tears the connection down.
             }
         }
         _webSocket?.Dispose();

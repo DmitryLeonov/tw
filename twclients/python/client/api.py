@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-import time
 from typing import Any, Dict, Optional
 
 import asyncio
 import httpx
 import websockets
+from websockets.asyncio.client import ClientConnection
 
 from .models import (
     ActionMessage,
@@ -110,7 +110,7 @@ class GameApiClient:
     # WebSocket
     # ------------------------------------------------------------------
 
-    async def connect(self) -> websockets.WebSocketClientProtocol:
+    async def connect(self) -> ClientConnection:
         """Open a WebSocket connection to the server.
 
         The connection URL is built from the base_url and the websocket_url
@@ -165,23 +165,6 @@ class GameApiClient:
             return None
         try:
             raw = await asyncio.wait_for(self._ws.recv(), timeout=timeout or 30.0)
-            return Event.from_json(raw)
-        except asyncio.TimeoutError:
-            return None
-        except websockets.exceptions.ConnectionClosed as exc:
-            logger.warning("WebSocket closed: %s", exc)
-            self._ws = None
-            return None
-
-    async def wait_for_event(self, timeout: float = 5.0) -> Optional[Event]:
-        """Wait for a single WebSocket event with a short timeout.
-
-        Used by the game loop to poll for events without blocking for too long.
-        """
-        if self._ws is None:
-            return None
-        try:
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=timeout)
             return Event.from_json(raw)
         except asyncio.TimeoutError:
             return None

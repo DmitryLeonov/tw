@@ -131,4 +131,32 @@ public class ActionResponseTests
             listener.Stop();
         }
     }
+
+    [Fact]
+    public async Task Dispose_DoesNotHangWhenServerIgnoresCloseHandshake()
+    {
+        var (baseUrl, listener) = StartMockWebSocket();
+        try
+        {
+            var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await api.ConnectWebSocketAsync(cts.Token);
+
+            // The mock keeps the socket open for 30s and never echoes the
+            // close frame. The old Dispose() awaited CloseAsync with
+            // CancellationToken.None and could not return until the peer
+            // vanished (~30s here); the fix bounds the close handshake
+            // with a 2s timeout (audit #57, C6).
+            var dispose = Task.Run(api.Dispose);
+            var finished = await Task.WhenAny(
+                dispose, Task.Delay(TimeSpan.FromSeconds(15)));
+            Assert.True(ReferenceEquals(finished, dispose),
+                "Dispose() stuck in the WebSocket close handshake (audit #57)");
+            await dispose; // surface any unexpected exception
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
 }
