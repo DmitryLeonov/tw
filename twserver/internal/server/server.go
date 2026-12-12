@@ -481,7 +481,12 @@ func (s *Server) State(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, o)
 }
 
+// Leaderboard returns the current standings. GET /api/v1/leaderboard.
 func (s *Server) Leaderboard(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": s.engine.Status(), "leaderboard": s.engine.Leaderboard(), "results": s.engine.Results()})
 }
 

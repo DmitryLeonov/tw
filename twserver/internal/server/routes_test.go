@@ -113,3 +113,24 @@ func TestHandler_RegisteredRoutesKeepPrecedence(t *testing.T) {
 		t.Error("GET /viewer: empty body")
 	}
 }
+
+// TestHandler_LeaderboardRejectsNonGET (audit #85): the read-only API
+// endpoints answer GET only. Results already returned 405 for other
+// methods; Leaderboard accepted everything (POST → 200), diverging from
+// api-spec §5 and from its sibling handler.
+func TestHandler_LeaderboardRejectsNonGET(t *testing.T) {
+	ts, cleanup := newFullHandlerServer(t)
+	defer cleanup()
+
+	for _, path := range []string{"/api/v1/leaderboard", "/api/v1/results"} {
+		resp, err := http.Post(ts.URL+path, "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: status = %d, want 405 (body: %.80s)", path, resp.StatusCode, body)
+		}
+	}
+}

@@ -278,6 +278,12 @@ GET /api/v1/leaderboard
 - `results` — результаты всех действий за все ходы (`reason`
   отсутствует, если пуст).
 
+**Ответ (405 Method Not Allowed):**
+
+```
+method not allowed
+```
+
 **Аутентификация:** не требуется.
 
 ## 6. Результаты (Results)
