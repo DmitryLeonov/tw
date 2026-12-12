@@ -524,8 +524,10 @@ cd twclients/python && uv run pytest tests/ -v
 - `test_main_interrupt.py` — коды выхода `main()` при Ctrl+C и SIGTERM
   (§13.1.7, audit #137, audit #139).
 - `test_game_loop.py` — игровой цикл на mock-API: reconnect с re-join под новым
-  токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на
-  неожиданной ошибке re-join, потеря соединения при ожидании OBSERVATION,
+  токеном, выход при game over и при `join` с фатальной ошибкой («game stopped»),
+  нетипичная (не fatal) ошибка `join` при re-join — не бросок, а возврат
+  sentinel `DISCONNECTED`: попытка засчитывается, ретрай идёт через общий бюджет
+  реконнектов (§13.1, audit #88), потеря соединения при ожидании OBSERVATION,
   обновление токена в API-клиенте, 2-секундный бэк-офф между ретраями
   `_recover` (§13.1), флэпающее соединение без продвижения хода останавливается
   по `max_reconnects`, а продвижение хода пополняет бюджет реконнектов
