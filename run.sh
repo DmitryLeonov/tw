@@ -256,7 +256,7 @@ while true; do
   echo "  2) stop   — stop the game"
   echo "  3) pause  — pause the game"
   echo "  4) resume — resume the game"
-  echo "  5) state  — show game state"
+  echo "  5) state  — show game state (viewer snapshot)"
   echo "  6) leaderboard — show leaderboard"
   echo "  q) quit   — stop all processes"
   echo ""
@@ -280,7 +280,9 @@ while true; do
       curl -s -m 10 -X POST "$SERVER_URL/api/v1/resume" && echo " OK" || echo " FAIL"
       ;;
     5)
-      curl -s -m 10 "$SERVER_URL/api/v1/state" 2>/dev/null | python3 -m json.tool 2>/dev/null || curl -s -m 10 "$SERVER_URL/api/v1/state"
+      # /api/v1/state needs a player Bearer token; the viewer snapshot is
+      # the auth-free read-only view of the same board.
+      curl -s -m 10 "$SERVER_URL/api/v1/viewer/state" 2>/dev/null | python3 -m json.tool 2>/dev/null || curl -s -m 10 "$SERVER_URL/api/v1/viewer/state"
       ;;
     6)
       curl -s -m 10 "$SERVER_URL/api/v1/leaderboard" 2>/dev/null | python3 -m json.tool 2>/dev/null || curl -s -m 10 "$SERVER_URL/api/v1/leaderboard"

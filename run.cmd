@@ -258,7 +258,7 @@ echo   1^) start  - start the game
 echo   2^) stop   - stop the game
 echo   3^) pause  - pause the game
 echo   4^) resume - resume the game
-echo   5^) state  - show game state
+echo   5^) state  - show game state (viewer snapshot)
 echo   6^) leaderboard - show leaderboard
 echo   q^) quit   - stop all processes
 echo.
@@ -296,7 +296,9 @@ curl -s -m 10 -X POST !SERVER_URL!/api/v1/resume || echo  FAIL
 goto :console_loop
 
 :cmd_state
-curl -s -m 10 !SERVER_URL!/api/v1/state
+REM /api/v1/state needs a player Bearer token; the viewer snapshot is
+REM the auth-free read-only view of the same board.
+curl -s -m 10 !SERVER_URL!/api/v1/viewer/state
 goto :console_loop
 
 :cmd_leaderboard
