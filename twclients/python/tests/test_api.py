@@ -100,6 +100,45 @@ class TestWsUrlLogging:
         assert "Connecting to WebSocket" in caplog.text
 
 
+class TestJoinStatusCodes:
+    """api-spec §3 fixes the join success set as 200/201 (audit #196).
+
+    The Go client used to require 201 exactly and C# accepted any 2xx; the
+    pin keeps all three on the same pair.
+    """
+
+    @staticmethod
+    def _join(client, status):
+        class FakeResp:
+            status_code = status
+            text = '{"error":"unexpected"}'
+
+            @staticmethod
+            def json():
+                return {"player_id": "p1", "token": "fresh",
+                        "websocket_url": "/ws"}
+
+        client._http_client.post = lambda *a, **k: FakeResp()  # type: ignore[assignment]
+        try:
+            return client.join("Bot")
+        finally:
+            client._http_client.close()
+
+    @pytest.mark.parametrize("status", [200, 201])
+    def test_documented_success_codes(self, status):
+        client = GameApiClient(base_url="http://localhost:8080", token="old")
+        result = self._join(client, status)
+        assert result.player_id == "p1"
+        assert client.token == "fresh"
+
+    @pytest.mark.parametrize("status", [202, 204, 206])
+    def test_other_2xx_is_an_error(self, status):
+        client = GameApiClient(base_url="http://localhost:8080", token="old")
+        with pytest.raises(RuntimeError) as exc:
+            self._join(client, status)
+        assert f"join failed with status {status}" in str(exc.value)
+
+
 class TestModelSerialization:
     """Test that models serialize/deserialize correctly for API payloads."""
 

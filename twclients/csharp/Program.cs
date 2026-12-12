@@ -115,7 +115,7 @@ try
         $"{baseUrl}/api/v1/join", joinContent, cts.Token);
     var joinBody = await joinResponse.Content.ReadAsStringAsync(cts.Token);
     joinResult = GameApiClient.ParseJoinResponse(
-        (int)joinResponse.StatusCode, joinResponse.IsSuccessStatusCode, joinBody);
+        (int)joinResponse.StatusCode, joinBody);
 }
 catch (OperationCanceledException) when (!cts.IsCancellationRequested)
 {

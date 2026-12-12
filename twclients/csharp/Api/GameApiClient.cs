@@ -178,8 +178,7 @@ public class GameApiClient : IDisposable
             $"{_baseUrl}/api/v1/join", content, ct);
 
         var responseJson = await response.Content.ReadAsStringAsync(ct);
-        var join = ParseJoinResponse((int)response.StatusCode,
-            response.IsSuccessStatusCode, responseJson);
+        var join = ParseJoinResponse((int)response.StatusCode, responseJson);
 
         // The server names the WebSocket endpoint it serves (api-spec §3) —
         // remember it for ConnectWebSocketAsync instead of assuming "/ws"
@@ -196,11 +195,15 @@ public class GameApiClient : IDisposable
     /// the Go/Python clients), so callers can classify the failure via
     /// IsFatalJoinError (AGENTS §13.2). EnsureSuccessStatusCode alone
     /// discards the body and breaks that classification.
+    ///
+    /// Success is the pair 200/201 fixed by api-spec §3, not "any 2xx":
+    /// the server always answers 201, and a proxy that rewrites the code to
+    /// 202/204 must surface as a join error instead of an empty response
+    /// (audit #196, parity with Go and Python).
     /// </summary>
-    public static JoinResponse ParseJoinResponse(int statusCode,
-        bool isSuccess, string body)
+    public static JoinResponse ParseJoinResponse(int statusCode, string body)
     {
-        if (!isSuccess)
+        if (statusCode != 200 && statusCode != 201)
         {
             throw new InvalidOperationException(
                 $"join failed with status {statusCode}: {body}");

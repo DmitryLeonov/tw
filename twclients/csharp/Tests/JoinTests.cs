@@ -17,10 +17,36 @@ public class JoinTests
         var body = """
             {"player_id":"p01","token":"abc123","websocket_url":"/ws"}
             """;
-        var result = GameApiClient.ParseJoinResponse(201, true, body);
+        var result = GameApiClient.ParseJoinResponse(201, body);
         Assert.Equal("p01", result.PlayerId);
         Assert.Equal("abc123", result.Token);
         Assert.Equal("/ws", result.WebsocketUrl);
+    }
+
+    // api-spec §3 fixes the success set as 200/201. Before the fix the
+    // client accepted any 2xx (response.IsSuccessStatusCode), so a proxy
+    // answering 202/204 reached the deserializer with an empty body
+    // (audit #196, parity with Go and Python).
+    [Fact]
+    public void ParseJoinResponse_200_IsAccepted()
+    {
+        var body = """
+            {"player_id":"p02","token":"tok200","websocket_url":"/ws"}
+            """;
+        var result = GameApiClient.ParseJoinResponse(200, body);
+        Assert.Equal("p02", result.PlayerId);
+        Assert.Equal("tok200", result.Token);
+    }
+
+    [Theory]
+    [InlineData(202)]
+    [InlineData(204)]
+    [InlineData(206)]
+    public void ParseJoinResponse_Other2xx_IsError(int status)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => GameApiClient.ParseJoinResponse(status, ""));
+        Assert.Contains($"join failed with status {status}", ex.Message);
     }
 
     [Fact]
@@ -30,7 +56,7 @@ public class JoinTests
             {"error":"game stopped — restart to play again"}
             """;
         var ex = Assert.Throws<InvalidOperationException>(
-            () => GameApiClient.ParseJoinResponse(409, false, body));
+            () => GameApiClient.ParseJoinResponse(409, body));
         // Same format as Go/Python clients: status + raw body.
         Assert.Contains("join failed with status 409", ex.Message);
         Assert.Contains("game stopped", ex.Message);
@@ -40,7 +66,7 @@ public class JoinTests
     public void ParseJoinResponse_201_InvalidJsonThrows()
     {
         Assert.ThrowsAny<Exception>(
-            () => GameApiClient.ParseJoinResponse(201, true, "not json"));
+            () => GameApiClient.ParseJoinResponse(201, "not json"));
     }
 
     [Theory]
