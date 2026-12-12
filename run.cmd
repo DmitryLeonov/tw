@@ -13,12 +13,15 @@ REM   run.cmd --no-browser | do not open the viewer in the default browser
 REM
 REM If Windows Terminal (wt) is installed, run.cmd reopens itself in a tab of
 REM a brand-new wt window ("wt -w new"): that console tab (with the menu) is
-REM created first, stays active, and the server and every client open in
-REM background tabs of the same window. Inside a terminal tab "wt -w 0" always
+REM created first (tab 0), the server and every client open in further tabs of
+REM the same window, and the SERVER tab (tab 1) is the active one after
+REM startup — the operator sees the game-over prompt there and can press Enter
+REM without switching tabs (audit #168 decision; the Enter-wait behavior
+REM itself is intentional). Inside a terminal tab "wt -w 0" always
 REM addresses the window hosting that tab, which is more reliable than window
 REM names (microsoft/terminal#17799: name lookup can miss and open stray
-REM windows instead of tabs). Each wt call ends with "focus-tab -t 0",
-REM returning focus to the console tab (tab 0).
+REM windows instead of tabs). Each wt call ends with "focus-tab -t 1",
+REM keeping the server tab active.
 REM Without wt each process gets its own console window and run.cmd keeps
 REM running where it was started.
 REM Internal flag --in-wt marks the reopened tab and prevents relaunch loops.
@@ -135,9 +138,10 @@ if "%RUN_BOTS%"=="true" (
     echo Server started [no bots -- clients play]
 )
 if "!USE_WT!"=="true" (
-    REM Server tab in the background: -w 0 is the window hosting this console
-    REM tab, and focus-tab -t 0 returns focus to that tab (tab 0).
-    "%WT%" -w 0 new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!" ; focus-tab -t 0
+    REM Server tab becomes the active tab: -w 0 is the window hosting this
+    REM console tab, the server tab is created as tab 1, and focus-tab -t 1
+    keeps it active (audit #168 decision).
+    "%WT%" -w 0 new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!" ; focus-tab -t 1
 ) else (
     start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
 )
@@ -158,8 +162,8 @@ if "%RUN_BROWSER%"=="true" start "" http://localhost:8080
 
 :start_clients
 REM In wt mode all client tabs are created in ONE wt call ending with
-REM "focus-tab -t 0": tabs appear in the background and focus stays on this
-REM console tab (tab 0 of the self-relaunched window).
+REM "focus-tab -t 1": client tabs appear in the background and the server
+REM tab (tab 1, created above) stays active (audit #168 decision).
 if "!USE_WT!"=="true" goto :start_clients_wt
 
 REM Start Go clients
@@ -216,8 +220,9 @@ if "%RUN_CSHARP%"=="true" (
 )
 REM Every entry in WT_TABS ends with " ;", so focus-tab directly follows the
 REM last new-tab. -w 0 keeps all tabs in this window; focus-tab -t is 0-based,
-REM so -t 0 re-activates this console tab.
-"%WT%" -w 0 !WT_TABS! focus-tab -t 0
+REM so -t 1 re-activates the server tab (tab 1, created right after this
+REM console tab).
+"%WT%" -w 0 !WT_TABS! focus-tab -t 1
 
 :clients_done
 
