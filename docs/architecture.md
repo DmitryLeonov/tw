@@ -132,7 +132,7 @@ RoundManager — единственный координатор раундов.
 
 Сервер предоставляет REST API и WebSocket для взаимодействия с клиентами.
 
-**Маршруты (регистрируются в `cmd/server/main.go`):**
+**Маршруты (регистрируются в `Server.Handler()`, пакет `internal/server`):**
 
 | Method | Path | Handler | Auth |
 |--------|------|---------|------|
@@ -141,10 +141,10 @@ RoundManager — единственный координатор раундов.
 | `GET` | `/api/v1/state` | `State` | `Bearer TOKEN` |
 | `GET` | `/api/v1/leaderboard` | `Leaderboard` | Нет |
 | `GET` | `/api/v1/results` | `Results` | Нет |
-| `POST` | `/api/v1/start` | `Start` | Нет |
-| `POST` | `/api/v1/stop` | `Stop` | Нет |
-| `POST` | `/api/v1/pause` | `PauseHTTP` | Нет |
-| `POST` | `/api/v1/resume` | `ResumeHTTP` | Нет |
+| `POST` | `/api/v1/start` | `Start` | localhost-only (иначе 403) |
+| `POST` | `/api/v1/stop` | `Stop` | localhost-only (иначе 403) |
+| `POST` | `/api/v1/pause` | `PauseHTTP` | localhost-only (иначе 403) |
+| `POST` | `/api/v1/resume` | `ResumeHTTP` | localhost-only (иначе 403) |
 | `GET` | `/ws` | `WebSocket` | `Bearer TOKEN` (query/header) |
 | `GET` | `/`, `/viewer` | `ServeViewerHandler` | Нет |
 | `GET` | `/api/v1/viewer/state` | `ServeState` | Нет |

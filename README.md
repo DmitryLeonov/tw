@@ -161,6 +161,10 @@ tw/
 | `POST` | `/api/v1/pause` | Pause the game (stop turn processing) |
 | `POST` | `/api/v1/resume` | Resume the game (restart turn processing) |
 
+Control endpoints (`start`/`stop`/`pause`/`resume`) are restricted to
+localhost: requests from any other host get `403 forbidden — console commands
+allowed from localhost only`.
+
 ### WebSocket
 
 ```

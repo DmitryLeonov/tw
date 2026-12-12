@@ -11,6 +11,11 @@
 - Размер тела запроса ограничен 4096 байт (`http.MaxBytesReader`) для всех
   POST-эндпоинтов. Превышение объявленного размера (`Content-Length`) — `413`;
   на эндпоинтах с JSON-телом превышение проявляется как ошибка парсинга — `400`.
+- Управляющие (консольные) эндпоинты `POST /api/v1/start`, `POST /api/v1/stop`,
+  `POST /api/v1/pause`, `POST /api/v1/resume` доступны только с localhost
+  (`127.0.0.1`, `::1`). Запрос с любого другого адреса получает `403` с телом
+  `forbidden — console commands allowed from localhost only` (у `start`/`stop`
+  — plain text, у `pause`/`resume` — JSON `{"error": "..."}`).
 
 ## 2. Health Check
 
@@ -345,6 +350,12 @@ POST /api/v1/start
 method not allowed
 ```
 
+**Ответ (403 Forbidden)** — запрос не с localhost (§1):
+
+```
+forbidden — console commands allowed from localhost only
+```
+
 ## 8. Стоп игры (Stop)
 
 ```
@@ -384,6 +395,12 @@ POST /api/v1/stop
 method not allowed
 ```
 
+**Ответ (403 Forbidden)** — запрос не с localhost (§1), plain text:
+
+```
+forbidden — console commands allowed from localhost only
+```
+
 ## 9. Пауза (Pause)
 
 ```
@@ -412,6 +429,14 @@ POST /api/v1/pause
 }
 ```
 
+**Ответ (403 Forbidden)** — запрос не с localhost (§1):
+
+```json
+{
+  "error": "forbidden — console commands allowed from localhost only"
+}
+```
+
 ## 10. Возобновление (Resume)
 
 ```
@@ -434,6 +459,14 @@ POST /api/v1/resume
 ```json
 {
   "error": "POST required"
+}
+```
+
+**Ответ (403 Forbidden)** — запрос не с localhost (§1):
+
+```json
+{
+  "error": "forbidden — console commands allowed from localhost only"
 }
 ```
 

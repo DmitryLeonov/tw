@@ -161,6 +161,10 @@ tw/
 | `POST` | `/api/v1/pause` | Поставить игру на паузу (остановить обработку ходов) |
 | `POST` | `/api/v1/resume` | Продолжить игру (возобновить обработку ходов) |
 
+Управляющие эндпоинты (`start`/`stop`/`pause`/`resume`) доступны только с
+localhost: запрос с любого другого адреса получает `403 forbidden — console
+commands allowed from localhost only`.
+
 ### WebSocket
 
 ```
