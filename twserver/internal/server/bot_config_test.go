@@ -228,3 +228,35 @@ func TestLoadConfig_ViewerUpdateIntervalInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfig_TurnDelayOverride(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(path, []byte(`{"turn_delay": "2s"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.TurnDelay != "2s" {
+		t.Errorf("expected turn_delay 2s, got %s", cfg.TurnDelay)
+	}
+}
+
+// TestLoadConfig_TurnDelayInvalid: "1" has no unit and is not a duration;
+// the old code accepted it and main.go's parse fallback silently used the
+// built-in 15s instead (audit #42). Non-positive durations must fail too.
+func TestLoadConfig_TurnDelayInvalid(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	for _, v := range []string{`{"turn_delay": "1"}`, `{"turn_delay": "banana"}`, `{"turn_delay": "0s"}`, `{"turn_delay": "-5s"}`} {
+		if err := os.WriteFile(path, []byte(v), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(path); err == nil {
+			t.Fatalf("expected error for %s", v)
+		}
+	}
+}

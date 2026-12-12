@@ -87,6 +87,14 @@ func LoadConfig(path string) (*GameConfig, error) {
 	if cfg.TurnDelay == "" {
 		cfg.TurnDelay = "15s"
 	}
+	// Validate like the other duration settings: an unparsable value
+	// such as "1" must fail at startup, not silently fall back to the
+	// built-in 15s timeout in main.go (audit #42, twserver §10).
+	if d, err := time.ParseDuration(cfg.TurnDelay); err != nil {
+		return nil, fmt.Errorf("invalid turn_delay %q: %w", cfg.TurnDelay, err)
+	} else if d <= 0 {
+		return nil, fmt.Errorf("invalid turn_delay %q: must be > 0", cfg.TurnDelay)
+	}
 	// Resolve results_dir relative to the config file's directory.
 	if cfg.ResultsDir != "" && !filepath.IsAbs(cfg.ResultsDir) {
 		cfg.ResultsDir = filepath.Join(filepath.Dir(path), cfg.ResultsDir)
