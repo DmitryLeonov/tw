@@ -238,6 +238,30 @@ public class GameApiClient : IDisposable
         var wsBase = _baseUrl.Replace("http://", "ws://").Replace("https://", "wss://");
         wsBase = wsBase.TrimEnd('/');
         var wsUri = $"{wsBase}/ws?token={_token}";
+
+        // Tear down the socket of the previous connection before the field is
+        // overwritten. Only the newest socket is ever reachable from Dispose,
+        // so every reconnect left the abandoned ClientWebSocket (and its TCP
+        // descriptor) open until the finalizer ran (audit #126).
+        if (_webSocket != null)
+        {
+            try
+            {
+                // Abort() is valid in every state; CloseAsync would throw
+                // here — the reconnect path arrives with the socket already
+                // Aborted/Closed, and cancelling the read loop above aborts a
+                // live one. The server sees the closed socket on its side.
+                _webSocket.Abort();
+                _webSocket.Dispose();
+            }
+            catch (Exception ex)
+            {
+                // Best effort: the socket is unreachable either way.
+                Logger.WriteLine($"[WS] Previous socket teardown: {ex.Message}");
+            }
+            _webSocket = null;
+        }
+
         _webSocket = new ClientWebSocket();
         await _webSocket.ConnectAsync(new Uri(wsUri), ct);
         Logger.WriteLine("[INFO] WebSocket connected.");

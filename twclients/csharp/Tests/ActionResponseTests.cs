@@ -80,6 +80,80 @@ public class ActionResponseTests
         return ($"http://127.0.0.1:{port}", listener);
     }
 
+    /// <summary>
+    /// Mock WebSocket server that serves any number of connections and
+    /// counts how many of them the client has actually torn down at the TCP
+    /// level (EOF or reset), so tests can observe socket leaks.
+    /// </summary>
+    private static (string baseUrl, TcpListener listener, Func<int> closedConnections)
+        StartMockWebSocketPool()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        int closed = 0;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    var client = await listener.AcceptTcpClientAsync();
+                    _ = Task.Run(async () =>
+                    {
+                        using (client)
+                        {
+                            var stream = client.GetStream();
+                            var buf = new byte[4096];
+                            int n = await stream.ReadAsync(buf, 0, buf.Length);
+                            var request = Encoding.ASCII.GetString(buf, 0, n);
+
+                            string? key = null;
+                            foreach (var line in request.Split("\r\n"))
+                            {
+                                if (line.StartsWith("Sec-WebSocket-Key:",
+                                        StringComparison.OrdinalIgnoreCase))
+                                {
+                                    key = line.Split(':', 2)[1].Trim();
+                                    break;
+                                }
+                            }
+                            if (key == null) return;
+
+                            var accept = Convert.ToBase64String(SHA1.HashData(
+                                Encoding.ASCII.GetBytes(
+                                    key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+                            var response =
+                                "HTTP/1.1 101 Switching Protocols\r\n" +
+                                "Upgrade: websocket\r\n" +
+                                "Connection: Upgrade\r\n" +
+                                $"Sec-WebSocket-Accept: {accept}\r\n\r\n";
+                            await stream.WriteAsync(Encoding.ASCII.GetBytes(response));
+
+                            // Read until the client closes the connection.
+                            try
+                            {
+                                while (await stream.ReadAsync(buf, 0, buf.Length) > 0) { }
+                            }
+                            catch (IOException)
+                            {
+                                // RST instead of FIN — still a closed socket.
+                            }
+                            Interlocked.Increment(ref closed);
+                        }
+                    });
+                }
+            }
+            catch
+            {
+                // listener.Stop() ends the accept loop.
+            }
+        });
+
+        return ($"http://127.0.0.1:{port}", listener, () => Volatile.Read(ref closed));
+    }
+
     [Fact]
     public async Task WaitForActionResponseAsync_TimeoutIsNotReportedAsAccepted()
     {
@@ -126,6 +200,40 @@ public class ActionResponseTests
             // WaitForActionResponseAsync attributed it to the current
             // turn of the new connection (audit #51).
             Assert.Equal(0, api.BufferedMessageCount);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Audit #126: ConnectWebSocketAsync overwrote the socket field with the
+    /// new connection, so the ClientWebSocket of the previous one stayed open
+    /// until the finalizer ran — one leaked TCP descriptor per reconnect.
+    /// The mock server counts the connections it has seen closed; after a
+    /// reconnect the abandoned one must already be gone.
+    /// </summary>
+    [Fact]
+    public async Task ConnectWebSocketAsync_ClosesSocketOfPreviousConnection()
+    {
+        var (baseUrl, listener, closedConnections) = StartMockWebSocketPool();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            await api.ConnectWebSocketAsync(cts.Token);   // connection #1
+            await api.ConnectWebSocketAsync(cts.Token);   // reconnect: #2
+
+            // The new connection is alive, so only the abandoned one may show
+            // up as closed. Give the FIN a short window to reach the peer.
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (closedConnections() < 1 && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+
+            Assert.True(closedConnections() >= 1,
+                "the WebSocket of the previous connection was never closed (audit #126)");
         }
         finally
         {
