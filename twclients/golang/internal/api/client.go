@@ -137,36 +137,6 @@ func (c *Client) GetObservation(ctx context.Context) (*models.Observation, error
 	return &obs, nil
 }
 
-// SubmitAction sends an action message to the server via HTTP.
-// This is a fallback for when WebSocket is unavailable.
-func (c *Client) SubmitAction(ctx context.Context, msg models.ActionMessage) error {
-	url := fmt.Sprintf("%s/api/v1/action", c.baseURL)
-	payload, err := json.Marshal(msg)
-	if err != nil {
-		return fmt.Errorf("marshaling action: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("creating action request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.token)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("action request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("action failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	return nil
-}
-
 // SubmitActionWebSocket sends an action message via the WebSocket connection.
 func (c *Client) SubmitActionWebSocket(conn *websocket.Conn, msg models.ActionMessage) error {
 	c.writeMu.Lock()

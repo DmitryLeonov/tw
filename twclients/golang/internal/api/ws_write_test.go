@@ -4,12 +4,23 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"twclient/internal/models"
 )
+
+// TestNoHTTPActionSubmitter guards audit #54: actions go to the server
+// only over WebSocket — there is no POST /api/v1/action route on the
+// server, so the client must not carry an HTTP action-submission method
+// (dead code against a phantom endpoint).
+func TestNoHTTPActionSubmitter(t *testing.T) {
+	if _, found := reflect.TypeOf(&Client{}).MethodByName("SubmitAction"); found {
+		t.Fatal("Client.SubmitAction targets a nonexistent server endpoint")
+	}
+}
 
 // TestWebSocketWritesAreSerialized reproduces audit #52: action
 // submissions run on the main goroutine while the ping handler replies
