@@ -338,8 +338,8 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 	p2, _ := engine.Join("P2")
 
 	// Connect both players and submit actions to trigger turn resolution.
-	out1 := rm.Connect(nil, p1.ID)
-	out2 := rm.Connect(nil, p2.ID)
+	out1, _ := rm.Connect(nil, p1.ID)
+	out2, _ := rm.Connect(nil, p2.ID)
 
 	// Submit pass actions to resolve turns.
 	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, out1)
