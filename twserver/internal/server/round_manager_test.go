@@ -784,3 +784,80 @@ func TestPause_HeartbeatKeepsClientsAlive(t *testing.T) {
 	}
 	t.Fatal("no STILL_ALIVE heartbeat was sent while paused")
 }
+
+// --- Generation fence on disconnect (audit #35) ---
+
+// TestDisconnect_GenerationFence: an action that entered actionCh from a
+// connection which then died must never be attributed to the player's next
+// connection. Previously Disconnect left rm.clients[playerID] in place with
+// the same generation, so after a reconnect the run loop matched the stale
+// queued action against the NEW clientState (identical generation) and
+// submitted it to the engine on behalf of the dead connection.
+func TestDisconnect_GenerationFence(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  10 * time.Second, // nothing resolves during the test
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	defer rm.Shutdown()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	rm.Connect(nil, "p01")
+	<-rm.Ready()
+
+	// Pause the loop so the queued action is NOT processed before the
+	// disconnect/reconnect cycle rewrites the client state.
+	rm.Pause()
+
+	gen1 := rm.Generation("p01")
+	rm.SubmitAction("p01", game.ActionMessage{
+		Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "expand", Target: &game.Point{X: 5, Y: 5}}},
+	}, nil)
+
+	rm.Disconnect("p01", gen1)
+
+	outbound2 := rm.Connect(nil, "p01")
+	gen2 := rm.Generation("p01")
+	if gen2 == gen1 {
+		t.Fatalf("reconnect must get a new generation (both are %d)", gen2)
+	}
+
+	rm.Resume()
+
+	// The stale action must be dropped by the generation gate: the new
+	// connection receives no ACTION_ACCEPTED/ERROR for it and the engine
+	// never sees it.
+	select {
+	case ev := <-outbound2:
+		if ev.Type == "ACTION_ACCEPTED" || ev.Type == "ERROR" {
+			t.Fatalf("stale action from the dead connection was processed: %s (turn %d, %q)", ev.Type, ev.Turn, ev.Message)
+		}
+	case <-time.After(1200 * time.Millisecond):
+	}
+	if st := engine.Status(); st.PendingActions != 0 {
+		t.Errorf("stale action reached the engine: pending=%d", st.PendingActions)
+	}
+
+	// The new connection must still work normally.
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound2)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-outbound2:
+			if ev.Type == "ACTION_ACCEPTED" {
+				return
+			}
+			if ev.Type == "ERROR" {
+				t.Fatalf("action from the live connection rejected: %s", ev.Message)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("action from the live connection was never processed")
+		}
+	}
+}

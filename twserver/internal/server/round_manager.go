@@ -275,6 +275,12 @@ func (rm *RoundManager) Disconnect(playerID string, gen int64) {
 	}
 	cs.closed = true
 	close(cs.outbound)
+	// Fence the generation: entries are intentionally kept in rm.clients
+	// (run() validates actions against them), so without bumping rm.gen a
+	// later Connect would hand the new clientState the SAME generation and
+	// actions from the dead connection still sitting in actionCh would pass
+	// the generation gate and be attributed to the new client (audit #35).
+	rm.gen++
 	// Do NOT delete from rm.clients — the run() loop checks
 	// rm.clients[pa.playerID] to validate actions. If the entry
 	// is removed, subsequent actions from this playerID are silently
@@ -298,6 +304,10 @@ func (rm *RoundManager) Forget(playerID string) {
 		close(cs.outbound)
 	}
 	delete(rm.clients, playerID)
+	// Fence the generation: engine player IDs are reused after RemovePlayer,
+	// so a new registration must never inherit this connection's generation
+	// (audit #35).
+	rm.gen++
 }
 
 // enqueue sends an event to a player's outbound channel. If the channel
@@ -316,9 +326,12 @@ func (rm *RoundManager) enqueue(playerID string, event game.Event) {
 	select {
 	case cs.outbound <- event:
 	default:
-		// Queue full — disconnect this player.
+		// Queue full — disconnect this player. Fence the generation like
+		// Disconnect does: the kept entry must not let a reconnect inherit
+		// this connection's generation (audit #35).
 		cs.closed = true
 		close(cs.outbound)
+		rm.gen++
 	}
 }
 
@@ -728,6 +741,10 @@ func (rm *RoundManager) cleanupAll() {
 		}
 	}
 	rm.clients = make(map[string]*clientState)
+	// Fence the generation so actions queued by the old connections can
+	// never match the generation of clients registered after the wipe
+	// (audit #35).
+	rm.gen++
 }
 
 // Generation returns the current generation number for a player's connection.
