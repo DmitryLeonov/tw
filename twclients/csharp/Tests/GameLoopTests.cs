@@ -149,4 +149,80 @@ public class GameLoopTests
             listener.Close();
         }
     }
+    /// <summary>
+    /// Audit #91: on game over the loop printed only the player's own
+    /// score; GetLeaderboardAsync was dead code. The Go and Python
+    /// clients print the final leaderboard (parity, twclients/AGENTS §15).
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_GameOver_FetchesFinalLeaderboard()
+    {
+        int leaderboardHits = 0;
+        int port;
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); }
+                catch { return; }
+
+                string body;
+                if (ctx.Request.Url!.AbsolutePath == "/api/v1/state")
+                {
+                    body = """
+                        {"match_id":"m1","player_id":"p01","turn":5,"game_over":true,
+                         "width":40,"height":40,"energy":0,"score":42,
+                         "cells":[],"players":[],"available_actions":["pass"]}
+                        """;
+                }
+                else if (ctx.Request.Url.AbsolutePath == "/api/v1/leaderboard")
+                {
+                    Interlocked.Increment(ref leaderboardHits);
+                    body = """
+                        {"status":{"turn":5},
+                         "leaderboard":[{"player_id":"p01","score":42},{"player_id":"p02","score":30}],
+                         "results":[]}
+                        """;
+                }
+                else
+                {
+                    ctx.Response.StatusCode = 404;
+                    ctx.Response.Close();
+                    continue;
+                }
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "application/json";
+                var bytes = Encoding.UTF8.GetBytes(body);
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        try
+        {
+            using var api = new GameApiClient($"http://127.0.0.1:{port}", "tok", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+            await loop.RunAsync(cts.Token);
+
+            Assert.True(leaderboardHits >= 1,
+                "final leaderboard was never fetched on game over (audit #91)");
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
 }

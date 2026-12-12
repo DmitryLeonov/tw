@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using TerritoryWars.Api;
 using TerritoryWars.Models;
 using TerritoryWars.Strategy;
@@ -44,6 +45,7 @@ public class GameLoop
                 if (observation.GameOver)
                 {
                     Logger.WriteLine($"[GAME] Game over! Final score: {observation.Score}");
+                    await PrintFinalLeaderboardAsync(ct);
                     break;
                 }
 
@@ -174,5 +176,39 @@ public class GameLoop
         }
 
         Logger.WriteLine("[GAME] Game loop finished.");
+    }
+    /// <summary>
+    /// Fetches and prints the final leaderboard (audit #91, parity with
+    /// the Go/Python clients — GetLeaderboardAsync used to be dead code).
+    /// A failed fetch must not abort the shutdown path.
+    /// </summary>
+    private async Task PrintFinalLeaderboardAsync(CancellationToken ct)
+    {
+        try
+        {
+            var data = await _apiClient.GetLeaderboardAsync(ct);
+            // The dictionary values are JsonElement: the leaderboard is an
+            // array of {player_id, score} entries (see docs/api-spec.md).
+            if (data.TryGetValue("leaderboard", out var raw)
+                && raw is JsonElement element
+                && element.ValueKind == JsonValueKind.Array)
+            {
+                Logger.WriteLine("[GAME] --- Final Leaderboard ---");
+                int rank = 1;
+                foreach (var entry in element.EnumerateArray())
+                {
+                    var playerId = entry.TryGetProperty("player_id", out var id)
+                        ? id.GetString() ?? "?" : "?";
+                    var score = entry.TryGetProperty("score", out var s)
+                        && s.TryGetInt32(out int v) ? v : 0;
+                    Logger.WriteLine($"[GAME]   {rank}. {playerId}: score={score}");
+                    rank++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteLine($"[GAME] Could not fetch leaderboard: {ex.Message}");
+        }
     }
 }
