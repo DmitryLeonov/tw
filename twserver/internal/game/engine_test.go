@@ -3,6 +3,7 @@ package game
 import (
 	"encoding/json"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -385,6 +386,78 @@ func TestObservation_ReturnsValidState(t *testing.T) {
 	}
 	if len(o.Players) != 2 {
 		t.Errorf("expected 2 players, got %d", len(o.Players))
+	}
+}
+
+// TestObservation_PlayersCarryNameEnergyTerritory: PublicPlayer declares
+// name/energy/territory without omitempty and api-spec §4 documents them for
+// every entry of observation.players, so the engine must fill them and they
+// must agree with the leaderboard (twserver/AGENTS §3, §8).
+func TestObservation_PlayersCarryNameEnergyTerritory(t *testing.T) {
+	e := newTestEngine(t)
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	// Resolve one turn so energy income has been applied to both players.
+	e.BeginRound()
+	for _, id := range []string{"p01", "p02"} {
+		res := e.Submit(id, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
+		if res.RejectError != nil {
+			t.Fatalf("submit for %s: %v", id, res.RejectError)
+		}
+	}
+
+	o, err := e.Observation("p01")
+	if err != nil {
+		t.Fatalf("Observation: %v", err)
+	}
+	if len(o.Players) != 2 {
+		t.Fatalf("expected 2 players in observation, got %d", len(o.Players))
+	}
+
+	want := make(map[string]PublicPlayer, 2)
+	for _, p := range e.Leaderboard() {
+		want[p.ID] = p
+	}
+	for _, p := range o.Players {
+		lb, ok := want[p.ID]
+		if !ok {
+			t.Fatalf("observation player %s missing from leaderboard", p.ID)
+		}
+		if p.Name == "" {
+			t.Errorf("player %s: observation name must not be empty", p.ID)
+		}
+		if p.Name != lb.Name {
+			t.Errorf("player %s: observation name %q != leaderboard name %q", p.ID, p.Name, lb.Name)
+		}
+		if p.Energy != lb.Energy {
+			t.Errorf("player %s: observation energy %d != leaderboard energy %d", p.ID, p.Energy, lb.Energy)
+		}
+		if p.Territory != lb.Territory {
+			t.Errorf("player %s: observation territory %d != leaderboard territory %d", p.ID, p.Territory, lb.Territory)
+		}
+		if p.Territory < 1 {
+			t.Errorf("player %s: expected at least the base cell, territory=%d", p.ID, p.Territory)
+		}
+	}
+
+	// Wire format check: the documented keys must carry real values, not the
+	// zero values produced by an unfilled DTO.
+	raw, err := json.Marshal(o)
+	if err != nil {
+		t.Fatalf("marshal observation: %v", err)
+	}
+	for _, needle := range []string{`"name":"Alice"`, `"name":"Bob"`} {
+		if !strings.Contains(string(raw), needle) {
+			t.Errorf("observation JSON missing %s", needle)
+		}
+	}
+	if strings.Contains(string(raw), `"territory":0`) {
+		t.Errorf("observation JSON contains zero territory: %s", raw)
 	}
 }
 

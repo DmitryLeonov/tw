@@ -170,8 +170,13 @@ func (e *Engine) Observation(playerID string) (*Observation, error) {
 		}
 		return o.Cells[i].Y < o.Cells[j].Y
 	})
+	territory := e.territoryCountsLocked()
 	for _, other := range e.players {
-		o.Players = append(o.Players, PublicPlayer{ID: other.ID, X: other.X, Y: other.Y, Score: other.Score, Connected: other.Connected, Eliminated: other.Eliminated})
+		o.Players = append(o.Players, PublicPlayer{
+			ID: other.ID, Name: other.Name, X: other.X, Y: other.Y, Score: other.Score,
+			Energy: other.Energy, Territory: territory[other.ID],
+			Connected: other.Connected, Eliminated: other.Eliminated,
+		})
 	}
 	sort.Slice(o.Players, func(i, j int) bool { return o.Players[i].ID < o.Players[j].ID })
 	return o, nil
@@ -480,16 +485,24 @@ func (e *Engine) fortifyTargets(playerID string) []Point {
 	return targets
 }
 
-func (e *Engine) Leaderboard() []PublicPlayer {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	// Count territory per player.
+// territoryCountsLocked counts cells owned by each player. Callers must hold
+// at least the read lock. Shared by Observation and Leaderboard so the two
+// views can never disagree about territory (twserver/AGENTS §3).
+func (e *Engine) territoryCountsLocked() map[string]int {
 	territory := make(map[string]int, len(e.players))
 	for _, c := range e.cells {
 		if c.Owner != "" {
 			territory[c.Owner]++
 		}
 	}
+	return territory
+}
+
+func (e *Engine) Leaderboard() []PublicPlayer {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	// Count territory per player.
+	territory := e.territoryCountsLocked()
 	out := make([]PublicPlayer, 0, len(e.players))
 	for _, p := range e.players {
 		out = append(out, PublicPlayer{
