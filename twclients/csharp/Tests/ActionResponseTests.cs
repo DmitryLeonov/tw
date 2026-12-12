@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -159,4 +160,25 @@ public class ActionResponseTests
             listener.Stop();
         }
     }
+    /// <summary>
+    /// Audit #92: GAME_OVER used to fall into default: in
+    /// WaitForActionResponseAsync — the caller waited out the full 10s
+    /// response deadline before the game loop could notice game over via
+    /// HTTP. The event must end the wait immediately.
+    /// </summary>
+    [Fact]
+    public async Task WaitForActionResponseAsync_GameOverEndsWaitImmediately()
+    {
+        using var api = new GameApiClient("http://127.0.0.1:9", "", 5, "TestBot");
+        GetQueue(api).Enqueue("""{"type":"GAME_OVER","turn":1,"message":"game over"}""");
+
+        var sw = Stopwatch.StartNew();
+        var resp = await api.WaitForActionResponseAsync(1, CancellationToken.None);
+        sw.Stop();
+
+        Assert.True(resp.GameOver);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5),
+            $"GAME_OVER waited {sw.Elapsed.TotalSeconds:F1}s for the response deadline");
+    }
+
 }

@@ -380,6 +380,18 @@ public class GameApiClient : IDisposable
                             Reason = evt.Message
                         };
 
+                    case "GAME_OVER":
+                        // The server sends no final OBSERVATION after this
+                        // event. Falling into default: made the caller wait
+                        // out the full 10s response deadline before the
+                        // loop could notice game over via HTTP (audit #92).
+                        Logger.WriteLine("[WS] GAME_OVER received");
+                        return new ActionResponse
+                        {
+                            GameOver = true,
+                            Reason = "Game over"
+                        };
+
                     case "ACTION_ACCEPTED":
                         Logger.WriteLine($"[WS] Action accepted at turn {evt.Turn}");
                         return new ActionResponse { Accepted = true };
@@ -497,4 +509,11 @@ public class ActionResponse
     public bool Accepted { get; set; }
     public bool Rejected { get; set; }
     public string Reason { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The match ended (GAME_OVER event arrived on the WebSocket while
+    /// waiting for the action verdict). The game loop must stop, not
+    /// retry (audit #92).
+    /// </summary>
+    public bool GameOver { get; set; }
 }

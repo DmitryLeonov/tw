@@ -81,6 +81,20 @@ public class GameLoop
                 // and keep retrying stale targets.
                 var response = await _apiClient.WaitForActionResponseAsync(observation.Turn, ct);
 
+                if (response.GameOver)
+                {
+                    // The server sends GAME_OVER over the WebSocket and no
+                    // final OBSERVATION; detecting it here ends the game
+                    // immediately instead of waiting out the response
+                    // deadline (audit #92). Fetch the final state once for
+                    // the score line, then print the leaderboard (#91).
+                    Logger.WriteLine("[GAME] GAME_OVER received via WebSocket");
+                    var final = await _apiClient.GetObservationAsync(ct);
+                    Logger.WriteLine($"[GAME] Game over! Final score: {final.Score}");
+                    await PrintFinalLeaderboardAsync(ct);
+                    break;
+                }
+
                 if (response.Rejected)
                 {
                     Logger.WriteLine($"[GAME] Action rejected: {response.Reason}. Re-deciding...");
