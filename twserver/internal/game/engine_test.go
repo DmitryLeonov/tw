@@ -1,6 +1,10 @@
 package game
 
 import (
+	"encoding/json"
+	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -8,15 +12,34 @@ import (
 func newTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	return NewEngine(Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 }
 
 // --- Join / Authenticate ---
+
+func TestNewEngine_ClampsMaxPlayersToLowerBound(t *testing.T) {
+	// Invalid max_players (< 1) clamps to 1 — not to 30 (old behavior:
+	// a misconfiguration silently opened 30 slots). An explicit
+	// max_players: 1 is a legitimate solo match and must be honoured.
+	for _, v := range []int{0, -5, 1} {
+		e := NewEngine(Config{MaxPlayers: v, MaxTurns: 5, Width: 10, Height: 10})
+		st := e.Status()
+		if st.MaxPlayers != 1 {
+			t.Fatalf("MaxPlayers=%d: expected max_players 1, got %v", v, st.MaxPlayers)
+		}
+		if _, err := e.Join("A"); err != nil {
+			t.Fatalf("MaxPlayers=%d: first join: %v", v, err)
+		}
+		if _, err := e.Join("B"); err == nil {
+			t.Fatalf("MaxPlayers=%d: second join must fail (match is full)", v)
+		}
+	}
+}
 
 func TestJoin_ReturnsPlayerWithToken(t *testing.T) {
 	e := newTestEngine(t)
@@ -49,11 +72,11 @@ func TestJoin_DuplicateNameRejected(t *testing.T) {
 
 func TestJoin_FullMatch(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	_, err1 := e.Join("A")
 	if err1 != nil {
@@ -114,11 +137,11 @@ func TestSubmit_ReturnsAcceptedResult(t *testing.T) {
 
 func TestSubmit_GameOver(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    1,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -198,11 +221,11 @@ func TestResolveExpiredTurn_NoTimeout(t *testing.T) {
 
 func TestResolveExpiredTurn_AfterTimeout(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -218,11 +241,11 @@ func TestResolveExpiredTurn_AfterTimeout(t *testing.T) {
 
 func TestResolveExpiredTurn_AlreadyResolved(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  1,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 1,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	time.Sleep(200 * time.Millisecond)
@@ -234,15 +257,62 @@ func TestResolveExpiredTurn_AlreadyResolved(t *testing.T) {
 	}
 }
 
+func TestResolveExpiredTurn_IdleTurnResolves(t *testing.T) {
+	e := NewEngine(Config{
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	e.Join("Alice")
+	e.Join("Bob")
+	// Nobody submits any action — the expired turn must still resolve
+	// (idle players pass) instead of deadlocking the event loop.
+	time.Sleep(200 * time.Millisecond)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected idle turn to resolve after timeout")
+	}
+	turn, _ := e.TurnSignal()
+	if turn != 1 {
+		t.Fatalf("expected turn to advance to 1, got %d", turn)
+	}
+	// Immediately after resolution the round clock was refreshed, so a
+	// second call must not resolve the fresh turn.
+	if e.ResolveExpiredTurn() {
+		t.Fatal("expected no double resolution of the new turn")
+	}
+}
+
+func TestBeginRound_RestartsRoundClock(t *testing.T) {
+	e := NewEngine(Config{
+		MaxPlayers: 1,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	e.Join("Alice")
+	time.Sleep(150 * time.Millisecond) // round clock already expired
+	e.BeginRound()
+	if e.ResolveExpiredTurn() {
+		t.Fatal("expected no resolution right after BeginRound")
+	}
+	time.Sleep(150 * time.Millisecond)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected resolution after the new window elapsed")
+	}
+}
+
 // --- TurnSignal ---
 
 func TestTurnSignal_ClosedOnResolution(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -264,11 +334,11 @@ func TestTurnSignal_ClosedOnResolution(t *testing.T) {
 
 func TestTurnSignal_NewChannelAfterResolution(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -320,6 +390,78 @@ func TestObservation_ReturnsValidState(t *testing.T) {
 	}
 }
 
+// TestObservation_PlayersCarryNameEnergyTerritory: PublicPlayer declares
+// name/energy/territory without omitempty and api-spec §4 documents them for
+// every entry of observation.players, so the engine must fill them and they
+// must agree with the leaderboard (twserver/AGENTS §3, §8).
+func TestObservation_PlayersCarryNameEnergyTerritory(t *testing.T) {
+	e := newTestEngine(t)
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	// Resolve one turn so energy income has been applied to both players.
+	e.BeginRound()
+	for _, id := range []string{"p01", "p02"} {
+		res := e.Submit(id, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
+		if res.RejectError != nil {
+			t.Fatalf("submit for %s: %v", id, res.RejectError)
+		}
+	}
+
+	o, err := e.Observation("p01")
+	if err != nil {
+		t.Fatalf("Observation: %v", err)
+	}
+	if len(o.Players) != 2 {
+		t.Fatalf("expected 2 players in observation, got %d", len(o.Players))
+	}
+
+	want := make(map[string]PublicPlayer, 2)
+	for _, p := range e.Leaderboard() {
+		want[p.ID] = p
+	}
+	for _, p := range o.Players {
+		lb, ok := want[p.ID]
+		if !ok {
+			t.Fatalf("observation player %s missing from leaderboard", p.ID)
+		}
+		if p.Name == "" {
+			t.Errorf("player %s: observation name must not be empty", p.ID)
+		}
+		if p.Name != lb.Name {
+			t.Errorf("player %s: observation name %q != leaderboard name %q", p.ID, p.Name, lb.Name)
+		}
+		if p.Energy != lb.Energy {
+			t.Errorf("player %s: observation energy %d != leaderboard energy %d", p.ID, p.Energy, lb.Energy)
+		}
+		if p.Territory != lb.Territory {
+			t.Errorf("player %s: observation territory %d != leaderboard territory %d", p.ID, p.Territory, lb.Territory)
+		}
+		if p.Territory < 1 {
+			t.Errorf("player %s: expected at least the base cell, territory=%d", p.ID, p.Territory)
+		}
+	}
+
+	// Wire format check: the documented keys must carry real values, not the
+	// zero values produced by an unfilled DTO.
+	raw, err := json.Marshal(o)
+	if err != nil {
+		t.Fatalf("marshal observation: %v", err)
+	}
+	for _, needle := range []string{`"name":"Alice"`, `"name":"Bob"`} {
+		if !strings.Contains(string(raw), needle) {
+			t.Errorf("observation JSON missing %s", needle)
+		}
+	}
+	if strings.Contains(string(raw), `"territory":0`) {
+		t.Errorf("observation JSON contains zero territory: %s", raw)
+	}
+}
+
 func TestObservation_UnknownPlayer(t *testing.T) {
 	e := newTestEngine(t)
 	_, err := e.Observation("p99")
@@ -354,7 +496,57 @@ func TestResults_EmptyBeforeResolution(t *testing.T) {
 	}
 }
 
+// --- Status ---
+
+// TestStatus_JSONKeys pins the public JSON shape of Status: the
+// reference Go/Python/C# clients read these exact keys (api-spec §5).
+// Renaming or dropping a key must fail here and go through the spec.
+func TestStatus_JSONKeys(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice")
+	data, err := json.Marshal(e.Status())
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	want := []string{"game_over", "match_id", "max_players", "max_turns", "pending_actions", "players", "turn"}
+	if len(keys) != len(want) {
+		t.Fatalf("status keys = %v, want %v", keys, want)
+	}
+	for i := range want {
+		if keys[i] != want[i] {
+			t.Fatalf("status keys = %v, want %v", keys, want)
+		}
+	}
+}
+
 // --- Config ---
+
+func TestConfig_Mark(t *testing.T) {
+	cfg := Config{MarkRate: 10, MarkThreshold: 5}
+	cases := []struct{ territory, want int }{
+		{0, 0}, {4, 0}, {5, 1}, {14, 1}, {15, 2}, {49, 5}, {60, 5}, // clamp to threshold
+		{-3, 0}, // clamp to zero
+	}
+	for _, c := range cases {
+		if got := cfg.Mark(c.territory); got != c.want {
+			t.Errorf("Mark(%d) = %d, want %d", c.territory, got, c.want)
+		}
+	}
+	// MarkRate <= 0 means territory maps 1:1, still clamped.
+	zero := Config{MarkRate: 0, MarkThreshold: 5}
+	if got := zero.Mark(7); got != 5 {
+		t.Errorf("MarkRate=0: Mark(7) = %d, want 5", got)
+	}
+}
 
 func TestConfig_ReturnsDefaults(t *testing.T) {
 	e := newTestEngine(t)
@@ -379,11 +571,11 @@ func TestIsGameOver_BeforeMaxTurns(t *testing.T) {
 
 func TestIsGameOver_AfterMaxTurns(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    2,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   2,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -399,15 +591,157 @@ func TestIsGameOver_AfterMaxTurns(t *testing.T) {
 	}
 }
 
+// --- Stopped flag on game over ---
+
+func TestGameOver_ClosesRegistration(t *testing.T) {
+	e := NewEngine(Config{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	e.Join("Alice")
+	// Resolve the only turn: turn becomes 1 >= MaxTurns → game over.
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
+	time.Sleep(200 * time.Millisecond)
+	e.ResolveExpiredTurn()
+	if !e.IsGameOver() {
+		t.Fatal("expected game over after max turns")
+	}
+	if _, err := e.Join("Late"); err == nil || err.Error() != "game stopped — restart to play again" {
+		t.Fatalf("expected join rejection after game over, got %v", err)
+	}
+	// StopGame/restart path clears the flag and reopens registration.
+	e.ResetStopped()
+	if _, err := e.Join("Late"); err != nil {
+		t.Fatalf("expected join after ResetStopped, got %v", err)
+	}
+}
+
+// --- Elimination ---
+
+func TestResolve_EliminatesPlayerWithoutCells(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice") // p01
+	bob, _ := e.Join("Bob")
+
+	// Arrange: Alice owns a cell next to Bob's base, and Bob's base is one
+	// attack away from capture. Bob owns only that base cell.
+	adj := Point{bob.X - 1, bob.Y}
+	e.cells[adj].Owner, e.cells[adj].Health = "p01", 3
+	e.cells[Point{bob.X, bob.Y}].Health = 2
+
+	bobEnergyBefore := e.Players()["p02"].Energy
+
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0,
+		Actions: []Action{{Type: "attack", Target: &Point{X: bob.X, Y: bob.Y}}}})
+	time.Sleep(600 * time.Millisecond)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected turn to resolve")
+	}
+
+	bobAfter := e.Players()["p02"]
+	if !bobAfter.Eliminated {
+		t.Fatal("expected Bob to be eliminated after losing his last cell")
+	}
+	if bobAfter.Energy != bobEnergyBefore {
+		t.Errorf("eliminated player must not receive income: got %d, want %d",
+			bobAfter.Energy, bobEnergyBefore)
+	}
+
+	// Eliminated players are skipped in action resolution: their next
+	// submission produces no result entry.
+	resBefore := len(e.Results())
+	e.Submit("p02", ActionMessage{Type: "ACTION", Turn: 1,
+		Actions: []Action{{Type: "attack", Target: &adj}}})
+	time.Sleep(600 * time.Millisecond)
+	e.ResolveExpiredTurn()
+	for _, r := range e.Results()[resBefore:] {
+		if r.PlayerID == "p02" {
+			t.Error("eliminated player must be skipped during action resolution")
+		}
+	}
+}
+
+func TestSubmit_EarlyResolutionIgnoresEliminated(t *testing.T) {
+	// With one of two players eliminated, the remaining player's
+	// submission must resolve the turn immediately — the old condition
+	// len(pending) == len(players) counted the eliminated player, so the
+	// turn sat until the full TurnDelay expired (audit #41).
+	e := newTestEngine(t)
+	e.Join("Alice") // p01
+	e.Join("Bob")   // p02
+	e.players["p02"].Eliminated = true
+
+	res := e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0,
+		Actions: []Action{{Type: "pass"}}})
+	if res.RejectError != nil {
+		t.Fatalf("submit: %v", res.RejectError)
+	}
+	if turn := e.Turn(); turn != 1 {
+		t.Fatalf("turn = %d after the only active player submitted, want 1 (early resolution must ignore eliminated players)", turn)
+	}
+}
+
+func TestSubmit_EliminatedPlayerRejected(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice") // p01
+	e.Join("Bob")   // p02
+	e.players["p02"].Eliminated = true
+
+	res := e.Submit("p02", ActionMessage{Type: "ACTION", Turn: 0,
+		Actions: []Action{{Type: "pass"}}})
+	if res.RejectError == nil {
+		t.Fatal("eliminated player's submission must be rejected")
+	}
+
+	// The rejected action must not linger in pending: the active
+	// player's submission alone resolves the turn.
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0,
+		Actions: []Action{{Type: "pass"}}})
+	if turn := e.Turn(); turn != 1 {
+		t.Fatalf("turn = %d, want 1 — rejected action polluted the pending count", turn)
+	}
+}
+
+func TestReset_ClearsElimination(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice")
+	e.Join("Bob")
+	e.players["p02"].Eliminated = true
+
+	e.Reset()
+	if e.Players()["p02"].Eliminated {
+		t.Error("Reset must clear the eliminated flag")
+	}
+}
+
+// --- Players snapshot ---
+
+func TestPlayers_ReturnsCopies(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice")
+
+	snapshot := e.Players()
+	snapshot["p01"].Score = 999
+	snapshot["p01"].Energy = 999
+
+	live := e.Players()["p01"]
+	if live.Score == 999 || live.Energy == 999 {
+		t.Error("Players() must return copies; mutations must not affect engine state")
+	}
+}
+
 // --- ResultsForTurn ---
 
 func TestResultsForTurn(t *testing.T) {
 	e := NewEngine(Config{
-		MaxPlayers:  2,
-		MaxTurns:    10,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
@@ -428,5 +762,666 @@ func TestResultsForTurn_NoResults(t *testing.T) {
 	results := e.ResultsForTurn(5)
 	if len(results) != 0 {
 		t.Errorf("expected 0 results for turn 5, got %d", len(results))
+	}
+}
+
+// --- RemovePlayer ---
+
+func TestRemovePlayer_ReleasesTokenCellsAndSlot(t *testing.T) {
+	e := newTestEngine(t)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	if !e.RemovePlayer(bob.ID) {
+		t.Fatal("expected RemovePlayer to report the removal")
+	}
+	if e.RemovePlayer(bob.ID) {
+		t.Error("removing an unknown player must report false")
+	}
+
+	// Slot is free again.
+	if lb := e.Leaderboard(); len(lb) != 1 || lb[0].ID != alice.ID {
+		t.Fatalf("expected only Alice to remain, got %+v", lb)
+	}
+	if _, ok := e.Authenticate(bob.Token); ok {
+		t.Error("token of a removed player must be rejected")
+	}
+	if res := e.Submit(bob.ID, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}}); res.RejectError == nil {
+		t.Error("removed player must not be able to submit actions")
+	}
+
+	// Cells the removed player owned are released, not left dangling.
+	obs, err := e.Observation(alice.ID)
+	if err != nil {
+		t.Fatalf("observation: %v", err)
+	}
+	for _, c := range obs.Cells {
+		if c.Owner == bob.ID {
+			t.Errorf("cell (%d,%d) still owned by removed player", c.X, c.Y)
+		}
+	}
+
+	// The freed slot accepts a new participant.
+	if _, err := e.Join("Carol"); err != nil {
+		t.Errorf("expected the freed slot to be reusable: %v", err)
+	}
+}
+
+// --- Reset / ClearPlayers / RemovePlayer terrain restore ---
+
+// cellTypesSnapshot copies the current terrain types of every cell.
+func cellTypesSnapshot(e *Engine) map[Point]string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make(map[Point]string, len(e.cells))
+	for p, c := range e.cells {
+		out[p] = c.Type
+	}
+	return out
+}
+
+// TestReset_RestoresTerrainEnergyAndBases: Reset must return the map to its
+// initial terrain (a former base must not stay "base" forever — resource
+// income counts Type == "resource"), reset player energy/score and re-establish
+// the base cells of the kept players so the next resolution does not eliminate
+// the whole match (audit #33).
+func TestReset_RestoresTerrainEnergyAndBases(t *testing.T) {
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	e := NewEngine(cfg)
+	want := cellTypesSnapshot(NewEngine(cfg))
+
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	// Play one turn so energy income changes the starting values.
+	e.BeginRound()
+	for _, id := range []string{alice.ID, bob.ID} {
+		if res := e.Submit(id, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}}); res.RejectError != nil {
+			t.Fatalf("submit for %s: %v", id, res.RejectError)
+		}
+	}
+	if lb := e.Leaderboard(); lb[0].Energy <= initialEnergy {
+		t.Fatalf("expected energy income before Reset, got %d", lb[0].Energy)
+	}
+
+	e.Reset()
+
+	// Terrain: identical to a pristine engine, except the kept players'
+	// spawn cells are bases again.
+	got := cellTypesSnapshot(e)
+	bases := map[Point]string{
+		Point{alice.X, alice.Y}: "base",
+		Point{bob.X, bob.Y}:     "base",
+	}
+	for p, typ := range got {
+		if wantBase, ok := bases[p]; ok {
+			if typ != wantBase {
+				t.Errorf("cell %v: expected %q after Reset, got %q", p, wantBase, typ)
+			}
+			continue
+		}
+		if typ != want[p] {
+			t.Errorf("cell %v: terrain type after Reset is %q, pristine is %q", p, typ, want[p])
+		}
+	}
+
+	// Players: fresh energy and score, bases owned again with base health.
+	for _, p := range e.Leaderboard() {
+		if p.Energy != initialEnergy {
+			t.Errorf("player %s: energy after Reset is %d, want %d", p.ID, p.Energy, initialEnergy)
+		}
+		if p.Score != 0 {
+			t.Errorf("player %s: score after Reset is %d, want 0", p.ID, p.Score)
+		}
+		if p.Eliminated {
+			t.Errorf("player %s must not be eliminated by Reset", p.ID)
+		}
+		e.mu.RLock()
+		cell := e.cells[Point{p.X, p.Y}]
+		if cell.Owner != p.ID || cell.Health != baseCellHealth || cell.Type != "base" {
+			t.Errorf("player %s: base cell not re-established (owner=%q health=%d type=%q)",
+				p.ID, cell.Owner, cell.Health, cell.Type)
+		}
+		e.mu.RUnlock()
+	}
+
+	// Playability: the next resolution must not eliminate anyone.
+	e.BeginRound()
+	for _, id := range []string{alice.ID, bob.ID} {
+		if res := e.Submit(id, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}}); res.RejectError != nil {
+			t.Fatalf("submit after Reset for %s: %v", id, res.RejectError)
+		}
+	}
+	for _, p := range e.Leaderboard() {
+		if p.Eliminated {
+			t.Errorf("player %s eliminated on the first turn after Reset", p.ID)
+		}
+	}
+}
+
+// TestClearPlayers_RestoresTerrainTypes: after the last participant is gone,
+// no "base" residue may remain on the map.
+func TestClearPlayers_RestoresTerrainTypes(t *testing.T) {
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	e := NewEngine(cfg)
+	want := cellTypesSnapshot(NewEngine(cfg))
+
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	e.ClearPlayers()
+
+	for p, typ := range cellTypesSnapshot(e) {
+		if typ != want[p] {
+			t.Errorf("cell %v: terrain type after ClearPlayers is %q, pristine is %q", p, typ, want[p])
+		}
+	}
+}
+
+// TestRemovePlayer_RestoresTerrainType: releasing a removed player's cells
+// must restore the original terrain, including the former base cell.
+func TestRemovePlayer_RestoresTerrainType(t *testing.T) {
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	e := NewEngine(cfg)
+	want := cellTypesSnapshot(NewEngine(cfg))
+
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	if !e.RemovePlayer(bob.ID) {
+		t.Fatal("expected RemovePlayer to report the removal")
+	}
+
+	for p, typ := range cellTypesSnapshot(e) {
+		if p == (Point{alice.X, alice.Y}) {
+			continue // Alice's base stays a base
+		}
+		if typ != want[p] {
+			t.Errorf("cell %v: terrain type after RemovePlayer is %q, pristine is %q", p, typ, want[p])
+		}
+	}
+}
+
+// --- Action application effects (audit #78) ---
+
+// newFastEngine creates an engine with a short turn window so
+// ResolveExpiredTurn fires after a brief sleep.
+func newFastEngine(maxPlayers int) *Engine {
+	return NewEngine(Config{
+		MaxPlayers: maxPlayers,
+		MaxTurns:   50,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+}
+
+// resolveCurrentTurn waits out the turn window and resolves the turn,
+// failing the test if the expired turn does not resolve.
+func resolveCurrentTurn(t *testing.T, e *Engine) {
+	t.Helper()
+	time.Sleep(80 * time.Millisecond)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected the expired turn to resolve")
+	}
+}
+
+// joinBystander registers a second player that never submits actions:
+// with two active participants Submit never resolves the turn early, so
+// resolveCurrentTurn observes exactly one resolution per call.
+func joinBystander(t *testing.T, e *Engine) {
+	t.Helper()
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatalf("join bystander: %v", err)
+	}
+}
+
+// resultFor returns the result recorded for playerID in the given turn.
+func resultFor(t *testing.T, e *Engine, turn int, playerID string) Result {
+	t.Helper()
+	for _, r := range e.ResultsForTurn(turn) {
+		if r.PlayerID == playerID {
+			return r
+		}
+	}
+	t.Fatalf("no result for %s in turn %d: %+v", playerID, turn, e.ResultsForTurn(turn))
+	return Result{}
+}
+
+// cellAt returns the copy of the cell at (x,y) from the observation.
+func cellAt(t *testing.T, o *Observation, x, y int) Cell {
+	t.Helper()
+	for _, c := range o.Cells {
+		if c.X == x && c.Y == y {
+			return c
+		}
+	}
+	t.Fatalf("cell (%d,%d) not found in observation", x, y)
+	return Cell{}
+}
+
+func TestResolve_ExpandAppliesEffect(t *testing.T) {
+	e := newFastEngine(2)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	joinBystander(t, e)
+	// Pick a neutral neighbor that is plain terrain so the income math
+	// below is deterministic (a resource cell would add +1 energy).
+	target := Point{}
+	for _, n := range []Point{{alice.X + 1, alice.Y}, {alice.X - 1, alice.Y}, {alice.X, alice.Y + 1}, {alice.X, alice.Y - 1}} {
+		if initialCellType(n.X, n.Y) == "normal" {
+			target = n
+			break
+		}
+	}
+	if target == (Point{}) {
+		t.Fatal("no normal-terrain neighbor of the base")
+	}
+
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "expand", Target: &target}}})
+	resolveCurrentTurn(t, e)
+
+	res := e.ResultsForTurn(0)
+	if len(res) != 2 {
+		t.Fatalf("expected two results (Bob passes), got %+v", res)
+	}
+	if r := resultFor(t, e, 0, "p01"); !r.Accepted {
+		t.Fatalf("expand was not accepted: %+v", r)
+	}
+	obs, err := e.Observation("p01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cellAt(t, obs, target.X, target.Y)
+	if c.Owner != "p01" {
+		t.Errorf("expanded cell owner = %q, want p01", c.Owner)
+	}
+	if c.Health != 3 {
+		t.Errorf("expanded cell health = %d, want 3", c.Health)
+	}
+	// Energy: 5 start - 1 expand + 1 base income. Score: +1 for expand.
+	if obs.Energy != 5 {
+		t.Errorf("energy after expand+income = %d, want 5", obs.Energy)
+	}
+	if obs.Score != 1 {
+		t.Errorf("score after expand = %d, want 1", obs.Score)
+	}
+}
+
+func TestResolve_FortifyAppliesAndCapsHealth(t *testing.T) {
+	e := newFastEngine(2)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	joinBystander(t, e)
+	base := Point{alice.X, alice.Y}
+
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "fortify", Target: &base}}})
+	resolveCurrentTurn(t, e)
+
+	obs, _ := e.Observation("p01")
+	if c := cellAt(t, obs, base.X, base.Y); c.Health != 7 {
+		t.Errorf("base health after fortify = %d, want 7 (5+2)", c.Health)
+	}
+	// Energy: 5 - 2 fortify + 1 income = 4.
+	if obs.Energy != 4 {
+		t.Errorf("energy after fortify+income = %d, want 4", obs.Energy)
+	}
+
+	// Second fortify would push 7+2 past the cap — health must clamp at 7.
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 1, Actions: []Action{{Type: "fortify", Target: &base}}})
+	resolveCurrentTurn(t, e)
+
+	obs, _ = e.Observation("p01")
+	if c := cellAt(t, obs, base.X, base.Y); c.Health != 7 {
+		t.Errorf("base health after second fortify = %d, want 7 (cap)", c.Health)
+	}
+}
+
+// TestApplyActionLocked_RejectReasons walks every rejection branch of the
+// action validator with a table-driven test (audit #78): each invalid
+// action must be refused with the exact reason, and only then may the
+// energy branch fire.
+func TestApplyActionLocked_RejectReasons(t *testing.T) {
+	e := newTestEngine(t)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// Extra territory for the ownership cases: Alice owns the cell east of
+	// her base, Bob owns the cell south of it; both are adjacent to the base.
+	east := Point{alice.X + 1, alice.Y}
+	e.cells[east].Owner = "p01"
+	south := Point{alice.X, alice.Y + 1}
+	e.cells[south].Owner = "p02"
+	north := Point{alice.X, alice.Y - 1} // neutral, adjacent
+	far := Point{alice.X + 5, alice.Y}   // neutral, not adjacent
+	farEnemy := Point{alice.X + 6, alice.Y}
+	e.cells[farEnemy].Owner = "p02"
+
+	pt := func(p Point) *Point { q := p; return &q }
+	cases := []struct {
+		name       string
+		energy     int // energy installed before the call
+		act        Action
+		wantOK     bool
+		wantReason string
+	}{
+		{"pass", 5, Action{Type: "pass"}, true, ""},
+		{"expand without target", 5, Action{Type: "expand"}, false, "target is required"},
+		{"expand outside the map", 5, Action{Type: "expand", Target: pt(Point{25, 25})}, false, "target is outside the map"},
+		{"expand not adjacent", 5, Action{Type: "expand", Target: pt(far)}, false, "target must be adjacent to your territory"},
+		{"expand own cell", 5, Action{Type: "expand", Target: pt(east)}, false, "target is not neutral"},
+		{"expand enemy cell", 5, Action{Type: "expand", Target: pt(south)}, false, "target is not neutral"},
+		{"expand no energy", 0, Action{Type: "expand", Target: pt(north)}, false, "not enough energy"},
+		{"attack not adjacent", 5, Action{Type: "attack", Target: pt(farEnemy)}, false, "target must be adjacent to your territory"},
+		{"attack neutral", 5, Action{Type: "attack", Target: pt(north)}, false, "target must belong to an enemy"},
+		{"attack own cell", 5, Action{Type: "attack", Target: pt(east)}, false, "target must belong to an enemy"},
+		{"attack no energy", 1, Action{Type: "attack", Target: pt(south)}, false, "not enough energy"},
+		{"fortify neutral", 5, Action{Type: "fortify", Target: pt(north)}, false, "you can only fortify your own cell"},
+		{"fortify enemy cell", 5, Action{Type: "fortify", Target: pt(south)}, false, "you can only fortify your own cell"},
+		{"fortify no energy", 1, Action{Type: "fortify", Target: pt(Point{alice.X, alice.Y})}, false, "not enough energy"},
+		{"unknown action", 5, Action{Type: "teleport", Target: pt(Point{alice.X, alice.Y})}, false, "unknown action"},
+		{"unknown action without target", 5, Action{Type: "teleport"}, false, "target is required"},
+	}
+	for _, c := range cases {
+		p := e.players["p01"]
+		p.Energy = c.energy
+		r := e.applyActionLocked(p, c.act)
+		if r.Accepted != c.wantOK {
+			t.Errorf("%s: accepted = %v, want %v (reason %q)", c.name, r.Accepted, c.wantOK, r.Reason)
+		}
+		if r.Reason != c.wantReason {
+			t.Errorf("%s: reason = %q, want %q", c.name, r.Reason, c.wantReason)
+		}
+	}
+}
+
+func TestResolve_AttackConquestDamageAndScoreClamp(t *testing.T) {
+	e := newFastEngine(2)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	e.mu.Lock()
+	// Two enemy cells adjacent to Alice's base: one one hit from conquest,
+	// one that survives a single attack.
+	taken := Point{alice.X + 1, alice.Y}
+	e.cells[taken].Owner = "p02"
+	e.cells[taken].Health = 2
+	survivor := Point{alice.X, alice.Y + 1}
+	e.cells[survivor].Owner = "p02"
+	e.cells[survivor].Health = 3
+	e.mu.Unlock()
+
+	// Turn 0: conquest — health 2-2 <= 0 flips ownership. The victim's -2
+	// penalty must clamp at 0 (Bob starts at 0).
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "attack", Target: &taken}}})
+	resolveCurrentTurn(t, e)
+
+	if r := resultFor(t, e, 0, "p01"); !r.Accepted {
+		t.Fatalf("attack not accepted: %+v", r)
+	}
+	obs, _ := e.Observation("p01")
+	if c := cellAt(t, obs, taken.X, taken.Y); c.Owner != "p01" || c.Health != 3 {
+		t.Errorf("conquered cell = %+v, want owner p01 health 3", c)
+	}
+	if obs.Score != 3 {
+		t.Errorf("attacker score = %d, want +3 for conquest", obs.Score)
+	}
+	if b := e.Players()["p02"]; b.Score != 0 {
+		t.Errorf("victim score = %d, want 0 (penalty clamped, never negative)", b.Score)
+	}
+
+	// Turn 1: damage without conquest — health 3-2 = 1, ownership kept.
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 1, Actions: []Action{{Type: "attack", Target: &survivor}}})
+	resolveCurrentTurn(t, e)
+
+	obs, _ = e.Observation("p01")
+	if c := cellAt(t, obs, survivor.X, survivor.Y); c.Owner != "p02" || c.Health != 1 {
+		t.Errorf("attacked cell = %+v, want owner p02 health 1", c)
+	}
+	if obs.Score != 3 {
+		t.Errorf("attacker score = %d, want 3 (no bonus without conquest)", obs.Score)
+	}
+}
+
+func TestResolve_ResourceIncomeAndEnergyCap(t *testing.T) {
+	e := newFastEngine(2)
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatal(err)
+	}
+	joinBystander(t, e)
+	e.mu.Lock()
+	// Two resource cells far from the base: income = 1 + one per owned
+	// resource cell.
+	for _, p := range []Point{{0, 0}, {5, 5}} {
+		e.cells[p].Owner = "p01"
+		e.cells[p].Type = "resource"
+	}
+	e.mu.Unlock()
+
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
+	resolveCurrentTurn(t, e)
+
+	obs, _ := e.Observation("p01")
+	if obs.Energy != 8 { // 5 + (1 + 2 resources)
+		t.Errorf("energy with two resource cells = %d, want 8", obs.Energy)
+	}
+
+	// Income must clamp at the 20 energy cap.
+	e.mu.Lock()
+	e.players["p01"].Energy = 19
+	e.mu.Unlock()
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 1, Actions: []Action{{Type: "pass"}}})
+	resolveCurrentTurn(t, e)
+
+	obs, _ = e.Observation("p01")
+	if obs.Energy != 20 {
+		t.Errorf("energy after income at 19 = %d, want 20 (cap)", obs.Energy)
+	}
+}
+
+func TestResolve_ConflictOnSameCellFirstWins(t *testing.T) {
+	e := newFastEngine(2)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatal(err)
+	}
+	target := Point{alice.X + 1, alice.Y}
+	e.mu.Lock()
+	// Bob touches the same neutral cell from the south.
+	e.cells[Point{target.X, target.Y + 1}].Owner = "p02"
+	e.mu.Unlock()
+
+	// Both expand into the same cell in the same turn. Resolution runs in
+	// rotating order; turn 0 starts with p01, so Alice lands first and
+	// Bob's action must be refused at resolution, not silently applied.
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "expand", Target: &target}}})
+	e.Submit("p02", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "expand", Target: &target}}})
+	resolveCurrentTurn(t, e)
+
+	res := e.ResultsForTurn(0)
+	if len(res) != 2 {
+		t.Fatalf("expected two results, got %+v", res)
+	}
+	var a, b Result
+	for _, r := range res {
+		if r.PlayerID == "p01" {
+			a = r
+		} else {
+			b = r
+		}
+	}
+	if !a.Accepted {
+		t.Errorf("first mover's expand rejected: %+v", a)
+	}
+	if b.Accepted || b.Reason != "target is not neutral" {
+		t.Errorf("second mover on a taken cell: accepted=%v reason=%q, want rejected \"target is not neutral\"", b.Accepted, b.Reason)
+	}
+	obs, _ := e.Observation("p01")
+	if c := cellAt(t, obs, target.X, target.Y); c.Owner != "p01" {
+		t.Errorf("contested cell owner = %q, want p01", c.Owner)
+	}
+}
+
+func TestAdjacent_ToroidalWrap(t *testing.T) {
+	// NewEngine clamps Width/Height below 10, so 10 is the smallest map
+	// whose edges actually wrap.
+	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: 50 * time.Millisecond, Width: 10, Height: 10})
+	alice, err := e.Join("A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinBystander(t, e)
+	// Give the player a cell on the right edge so the left edge becomes
+	// reachable through the wrap (X: Width-1 -> 0).
+	e.mu.Lock()
+	e.cells[Point{9, alice.Y}].Owner = "p01"
+	e.mu.Unlock()
+
+	// Expand across the X wrap: (0, alice.Y) touches (9, alice.Y) only
+	// through the toroidal edge.
+	wrapX := Point{0, alice.Y}
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "expand", Target: &wrapX}}})
+	resolveCurrentTurn(t, e)
+	if r := resultFor(t, e, 0, "p01"); !r.Accepted {
+		t.Fatalf("expand across the X wrap rejected: %+v", r)
+	}
+
+	// Expand across the Y wrap: (0,9) touches (0,0) — owned since turn 0 —
+	// only through the vertical edge.
+	wrapY := Point{0, 9}
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 1, Actions: []Action{{Type: "expand", Target: &wrapY}}})
+	resolveCurrentTurn(t, e)
+	if r := resultFor(t, e, 1, "p01"); !r.Accepted {
+		t.Fatalf("expand across the Y wrap rejected: %+v", r)
+	}
+
+	// A cell that touches nothing owned (even diagonally through a corner
+	// wrap) must still be refused: (3,2) neighbors are (2,2),(4,2),(3,1),(3,3).
+	notAdjacent := Point{3, 2}
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 2, Actions: []Action{{Type: "expand", Target: &notAdjacent}}})
+	resolveCurrentTurn(t, e)
+	if r := resultFor(t, e, 2, "p01"); r.Accepted || r.Reason != "target must be adjacent to your territory" {
+		t.Fatalf("non-adjacent expand on a wrapped map: %+v", r)
+	}
+}
+
+func TestJoin_TokenFormat(t *testing.T) {
+	e := newTestEngine(t)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alice.Token) != 48 {
+		t.Errorf("token %q has length %d, want 48 hex chars", alice.Token, len(alice.Token))
+	}
+	for i, ch := range alice.Token {
+		if !strings.ContainsRune("0123456789abcdef", ch) {
+			t.Errorf("token position %d: %q is not a hex digit", i, ch)
+		}
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bob.Token == alice.Token {
+		t.Error("two players must not share a token")
+	}
+}
+
+// TestConcurrent_SubmitAndResolve exercises the engine's only
+// synchronization boundary from inside the package (audit #78): several
+// submitters racing the resolver on a short turn window. Run with -race.
+func TestConcurrent_SubmitAndResolve(t *testing.T) {
+	e := NewEngine(Config{MaxPlayers: 4, MaxTurns: 30, TurnDelay: time.Millisecond, Width: 10, Height: 10})
+	for _, n := range []string{"A", "B", "C", "D"} {
+		if _, err := e.Join(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 1; i <= 4; i++ {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if e.IsGameOver() {
+					return
+				}
+				// Stale/duplicate submissions are rejected by design —
+				// what matters here is that concurrent access never
+				// corrupts state.
+				e.Submit(id, ActionMessage{Type: "ACTION", Turn: e.Turn(), Actions: []Action{{Type: "pass"}}})
+			}
+		}("p0" + string(rune('0'+i)))
+	}
+
+	deadline := time.After(10 * time.Second)
+	for !e.IsGameOver() {
+		time.Sleep(2 * time.Millisecond)
+		e.ResolveExpiredTurn()
+		select {
+		case <-deadline:
+			t.Fatalf("match did not finish: turn=%d pending=%d", e.Turn(), e.Status().PendingActions)
+		default:
+		}
+	}
+	close(stop)
+	wg.Wait()
+
+	if turn := e.Turn(); turn != 30 {
+		t.Errorf("final turn = %d, want 30", turn)
+	}
+	for _, p := range e.Players() {
+		if p.Energy <= 0 {
+			t.Errorf("player %s energy = %d, want positive (income never negative)", p.ID, p.Energy)
+		}
 	}
 }

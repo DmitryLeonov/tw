@@ -6,7 +6,7 @@ A Python client for the [Territory Wars](../../README.md) game server. Register,
 
 This client connects to a Territory Wars game server, registers a player, and plays the game using a configurable strategy. It demonstrates:
 
-- HTTP API interaction (registration, state polling, leaderboard)
+- HTTP API interaction (registration, re-join on reconnect, leaderboard)
 - WebSocket communication (action submission, event reception)
 - Strategy pattern for game AI
 - Robust error handling with retry logic
@@ -63,7 +63,7 @@ uv sync
 ```
 
 This installs:
-- **httpx** — Async-capable HTTP client with retry support
+- **httpx** — HTTP client (the client uses the synchronous `httpx.Client`; HTTP calls block the event loop)
 - **websockets** — WebSocket client for action submission
 - **pytest** (dev group) — runs the unit tests in `tests/`
 
@@ -256,7 +256,7 @@ Connection error: Connection refused
 
 **Fix**: Ensure the server is running:
 ```bash
-cd /apps/tw/twserver
+cd twserver
 go build -o bin/server ./cmd/server/
 ./bin/server -config config.json
 ```
@@ -313,6 +313,7 @@ twclients/python/
     ├── __init__.py
     ├── test_models.py
     ├── test_strategy.py
+    ├── test_game_loop.py
     └── test_api.py
 ```
 

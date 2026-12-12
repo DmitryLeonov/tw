@@ -62,16 +62,20 @@ type JoinResponse struct {
 
 // Event is a server-to-client event received over WebSocket.
 type Event struct {
-	Type    string      `json:"type"`
-	Turn    int         `json:"turn,omitempty"`
-	Message string      `json:"message,omitempty"`
-	Results []Result    `json:"results,omitempty"`
+	Type    string   `json:"type"`
+	Turn    int      `json:"turn,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Results []Result `json:"results,omitempty"`
 }
 
 // Result is a single action result in a turn.
+// Mirrors the server's Result (twserver/internal/game/types.go): the
+// action itself is a nested object, not a flat "action_type" string
+// (audit #55 — the old tag never matched any server field).
 type Result struct {
+	Turn     int    `json:"turn"`
 	PlayerID string `json:"player_id"`
-	Type     string `json:"action_type"`
+	Action   Action `json:"action"`
 	Accepted bool   `json:"accepted"`
 	Reason   string `json:"reason,omitempty"`
 }

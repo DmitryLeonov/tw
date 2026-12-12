@@ -32,33 +32,45 @@ type viewerEvent struct {
 // Viewer provides HTTP endpoints for the game visualization interface.
 // It broadcasts game state updates to connected SSE clients.
 type Viewer struct {
-	mu         sync.RWMutex
-	clients    map[*viewerClient]bool
-	engine     *game.Engine
-	botManager *BotManager
-	history    []BotLogEntry
-	lastTurn   int
+	mu             sync.RWMutex
+	clients        map[*viewerClient]bool
+	engine         *game.Engine
+	botManager     *BotManager
+	updateInterval time.Duration
 }
 
 // NewViewer creates a new Viewer.
 func NewViewer(engine *game.Engine, botManager *BotManager) *Viewer {
 	return &Viewer{
-		clients:    make(map[*viewerClient]bool),
-		engine:     engine,
-		botManager: botManager,
+		clients:        make(map[*viewerClient]bool),
+		engine:         engine,
+		botManager:     botManager,
+		updateInterval: 5 * time.Second,
+	}
+}
+
+// SetUpdateInterval sets the periodic SSE state broadcast interval.
+// Must be called before StartMonitoring.
+func (v *Viewer) SetUpdateInterval(d time.Duration) {
+	if d > 0 {
+		v.updateInterval = d
 	}
 }
 
 // StartMonitoring begins watching for turn resolution events and broadcasting
 // state updates to all connected SSE clients. Also sends periodic state
-// broadcasts (every 5s) so the viewer stays current during idle periods
-// (e.g. while clients are connecting before game start).
+// broadcasts (every updateInterval, default 5s) so the viewer stays current
+// during idle periods (e.g. while clients are connecting before game start).
 func (v *Viewer) StartMonitoring(ctx context.Context) {
 	if v == nil || ctx == nil {
 		return
 	}
+	interval := v.updateInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
 	go func() {
-		stateTicker := time.NewTicker(5 * time.Second)
+		stateTicker := time.NewTicker(interval)
 		defer stateTicker.Stop()
 		for {
 			_, signalCh := v.engine.TurnSignal()
@@ -120,6 +132,24 @@ func (v *Viewer) broadcastHistory() {
 	}
 }
 
+// minimalState returns a cell-less snapshot for the moments when no
+// per-player Observation is available (no players registered yet, or every
+// candidate disappeared between Leaderboard() and Observation()).
+// Dimensions come from the engine, not constants (twserver/AGENTS §7, §10).
+func (v *Viewer) minimalState(status game.Status) map[string]interface{} {
+	cfg := v.engine.Config()
+	return map[string]interface{}{
+		"match_id":  status.MatchID,
+		"turn":      status.Turn,
+		"max_turns": status.MaxTurns,
+		"game_over": status.GameOver,
+		"width":     cfg.Width,
+		"height":    cfg.Height,
+		"players":   []map[string]interface{}{},
+		"cells":     []map[string]interface{}{},
+	}
+}
+
 // buildViewerState constructs a viewer-friendly DTO from the engine state.
 func (v *Viewer) buildViewerState() map[string]interface{} {
 	status := v.engine.Status()
@@ -127,19 +157,23 @@ func (v *Viewer) buildViewerState() map[string]interface{} {
 
 	// Build minimal state when no players exist.
 	if len(leaderboard) == 0 {
-		return map[string]interface{}{
-			"match_id":  status["match_id"],
-			"turn":      status["turn"],
-			"max_turns": status["max_turns"],
-			"game_over": status["game_over"],
-			"width":     40,
-			"height":    40,
-			"players":   []map[string]interface{}{},
-			"cells":     []map[string]interface{}{},
-		}
+		return v.minimalState(status)
 	}
 
-	obs, _ := v.engine.Observation(leaderboard[0].ID)
+	// Players can vanish between Leaderboard() and Observation() (a
+	// concurrent StopGame clears them). Try every candidate and fall back
+	// to the minimal snapshot: dereferencing a nil Observation would panic
+	// inside the monitoring goroutine and take the whole process down.
+	var obs *game.Observation
+	for _, p := range leaderboard {
+		if o, err := v.engine.Observation(p.ID); err == nil {
+			obs = o
+			break
+		}
+	}
+	if obs == nil {
+		return v.minimalState(status)
+	}
 
 	botIDs := v.botManager.BotIDs()
 
@@ -178,10 +212,10 @@ func (v *Viewer) buildViewerState() map[string]interface{} {
 	}
 
 	return map[string]interface{}{
-		"match_id":    status["match_id"],
-		"turn":        status["turn"],
-		"max_turns":   status["max_turns"],
-		"game_over":   status["game_over"],
+		"match_id":    status.MatchID,
+		"turn":        status.Turn,
+		"max_turns":   status.MaxTurns,
+		"game_over":   status.GameOver,
 		"width":       obs.Width,
 		"height":      obs.Height,
 		"players":     players,

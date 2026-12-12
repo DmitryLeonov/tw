@@ -100,12 +100,13 @@ class TestSimpleStrategy:
         action = self.strategy.decide(obs)
         assert action.type == "pass"
 
-    def test_returns_pass_when_no_valid_action(self):
-        """Strategy returns pass when surrounded by own cells with high health."""
+    def test_fortifies_weakest_when_no_attack_or_expand(self):
+        """Surrounded by own healthy cells: the normal branch fortifies the
+        weakest owned cell (server simpleBot parity, AGENTS §18.3) — not pass."""
         obs = make_observation(
             owned_cells=[
                 {"x": 5, "y": 5, "health": 5, "type": "base"},
-                {"x": 4, "y": 5, "health": 5, "type": "normal"},
+                {"x": 4, "y": 5, "health": 4, "type": "normal"},
                 {"x": 6, "y": 5, "health": 5, "type": "normal"},
                 {"x": 5, "y": 4, "health": 5, "type": "normal"},
                 {"x": 5, "y": 6, "health": 5, "type": "normal"},
@@ -114,7 +115,10 @@ class TestSimpleStrategy:
             enemy_cells=[],
         )
         action = self.strategy.decide(obs)
-        assert action.type == "pass"
+        assert action.type == "fortify"
+        assert action.target is not None
+        assert action.target.x == 4
+        assert action.target.y == 5
 
     def test_coordinates_within_map_bounds(self):
         """All returned targets are within map bounds."""
@@ -191,6 +195,24 @@ class TestSimpleStrategy:
         assert action.target is not None
         assert action.target.x == 5
         assert action.target.y == 5
+
+    def test_defensive_fortify_target_is_point_payload(self):
+        """The defensive fortify target must be a Point (x, y only) — same
+        contract as every other target and as the Go/C# clients. A Cell
+        object would leak owner/health/type into the wire payload."""
+        obs = make_observation(
+            owned_cells=[{"x": 5, "y": 5, "health": 2, "type": "base"}],
+            enemy_cells=[{"x": 4, "y": 5, "health": 3, "type": "normal"}],
+            neutral_cells=[],
+        )
+        action = self.strategy.decide(obs)
+        assert action.type == "fortify"
+        assert isinstance(action.target, Point)
+        assert action.to_dict() == {"type": "fortify", "target": {"x": 5, "y": 5}}
+        # Round-trip through the server-side shape must preserve the action.
+        restored = Action.from_dict(action.to_dict())
+        assert restored.type == "fortify"
+        assert restored.target == Point(5, 5)
 
     def test_passes_when_insufficient_energy_for_attack(self):
         """Strategy passes when energy < 2 and no expand possible."""

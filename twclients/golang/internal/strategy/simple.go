@@ -10,10 +10,10 @@ import (
 // SimpleStrategy implements a basic heuristic-based decision loop.
 //
 // Priority order:
-//   1. Attack an adjacent enemy cell (if energy >= 2 and weakest cell health > 3).
-//   2. Expand into an adjacent neutral cell (if energy >= 1).
-//   3. Fortify the weakest owned cell (if energy >= 2).
-//   4. Pass.
+//  1. Attack an adjacent enemy cell (if energy >= 2 and weakest cell health > 3).
+//  2. Expand into an adjacent neutral cell (if energy >= 1).
+//  3. Fortify the weakest owned cell (if energy >= 2).
+//  4. Pass.
 //
 // Defensive fallback: when weakest cell health <= 3, attack is skipped.
 // Priority becomes: fortify weakest > expand > pass.
@@ -106,8 +106,10 @@ func (s *SimpleStrategy) Decide(obs *models.Observation) *models.Action {
 		return &models.Action{Type: "expand", Target: &models.Point{X: target.X, Y: target.Y}}
 	}
 
-	// Priority 3: Fortify weakest cell (costs 2 energy).
-	if obs.Energy >= 2 {
+	// Priority 3: Fortify weakest cell (costs 2 energy). A player that owns
+	// nothing has no cell to fortify — pass instead of dereferencing nil
+	// (all-zero cells observation is malformed but must not crash the client).
+	if weakestCell != nil && obs.Energy >= 2 {
 		s.logger.Info("deciding fortify", "turn", obs.Turn, "x", weakestCell.X, "y", weakestCell.Y, "health", weakestCell.Health)
 		return &models.Action{Type: "fortify", Target: &models.Point{X: weakestCell.X, Y: weakestCell.Y}}
 	}
@@ -178,24 +180,6 @@ func (s *SimpleStrategy) findAdjacentNeutralCells(obs *models.Observation, playe
 	}
 
 	return neutrals
-}
-
-// findLowHealthOwnedCells returns owned cells with health <= 3, sorted by
-// ascending health (most vulnerable first).
-func (s *SimpleStrategy) findLowHealthOwnedCells(owned []*models.Cell) []*models.Cell {
-	candidates := make([]*models.Cell, 0)
-	for _, c := range owned {
-		if c.Health <= 3 {
-			candidates = append(candidates, c)
-		}
-	}
-	// Sort by health ascending (simple insertion sort for small slices).
-	for i := 1; i < len(candidates); i++ {
-		for j := i; j > 0 && candidates[j].Health < candidates[j-1].Health; j-- {
-			candidates[j], candidates[j-1] = candidates[j-1], candidates[j]
-		}
-	}
-	return candidates
 }
 
 // dirs are the four cardinal directions (dx, dy).

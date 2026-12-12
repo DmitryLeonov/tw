@@ -161,6 +161,10 @@ tw/
 | `POST` | `/api/v1/pause` | Pause the game (stop turn processing) |
 | `POST` | `/api/v1/resume` | Resume the game (restart turn processing) |
 
+Control endpoints (`start`/`stop`/`pause`/`resume`) are restricted to
+localhost: requests from any other host get `403 forbidden — console commands
+allowed from localhost only`.
+
 ### WebSocket
 
 ```
@@ -192,8 +196,9 @@ Action format:
 ./run.sh --no-browser  # Do not open the viewer in the default browser
 ```
 
-At game start the server fills the remaining slots with built-in bots:
-`bot_count = max_players − registered_clients`. With the default
+At game start the server fills the remaining player slots with built-in
+bots — one bot per free slot (`max_players − registered_clients`; the bot
+count is not a separate config parameter). With the default
 `max_players: 30` and 15 clients, that is 15 bots.
 
 ### Manual (5 copies each)
@@ -254,7 +259,8 @@ The server auto-generates bots when `bots_enabled` is true in `twserver/config.j
   "width": 40,
   "height": 40,
   "turn_delay": "1s",
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_decision_timeout": "5s"
 }
 ```
 

@@ -74,7 +74,8 @@ twclients/python/
 └── tests/
     ├── test_api.py
     ├── test_models.py
-    └── test_strategy.py
+    ├── test_strategy.py
+    └── test_game_loop.py
 ```
 
 ### 3.3 C#-клиент
@@ -84,13 +85,20 @@ twclients/csharp/
 ├── Program.cs                   # Точка входа
 ├── TerritoryWars.Client.csproj
 ├── Logger.cs                    # Dual writer (Console + file)
+├── Config.cs                    # Разрешение настроек (CLI > config.json/env > defaults)
 ├── Api/GameApiClient.cs         # HTTP + WebSocket API
 ├── Game/GameLoop.cs             # Игровой цикл
 ├── Models/                      # Models (Observation, Cell, Action, etc.)
 ├── Strategy/
 │   ├── IGameStrategy.cs         # Интерфейс стратегии
 │   └── SimpleStrategy.cs        # Простая стратегия
-├── Tests/StrategyTests.cs       # Тесты стратегии
+├── Tests/
+│   ├── StrategyTests.cs         # Тесты стратегии (xUnit)
+│   ├── ConfigTests.cs           # Тесты конфигурации (xUnit)
+│   ├── JoinTests.cs             # Разбор join-ответов, фатальные ошибки (xUnit)
+│   ├── GameLoopTests.cs         # Игровой цикл на mock-API (xUnit)
+│   ├── ActionResponseTests.cs   # Ожидание результата действия, mock WS (xUnit)
+│   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
 ├── config.json
 ├── build.sh / build.cmd         # Скрипты сборки
 ├── run.sh / run.cmd             # Скрипты запуска
@@ -390,6 +398,13 @@ Log file: `logs_dir/player_name.log`.
 2. При потере WS → проверка `game_over` через HTTP → re-join (новый токен) → reconnect.
 3. `max_retries` (по умолчанию 10) — максимальное количество переподключений.
 4. После re-join клиент продолжает игру с новым токеном.
+5. **Бэк-офф:** все три клиента выдерживают одинаковую паузу 2 с между
+   неудачными попытками переподключения (`reconnectDelay` в Go,
+   `DefaultReconnectDelay` в C#, `RECONNECT_DELAY_SECONDS` в Python).
+   С `max_retries=10` клиент завершается через ~20 с после исчезновения
+   сервера — ни один клиент не «доживает» до следующего запуска сервера
+   и не переносится в следующую игру (audit #102). Значения запинены
+   тестами во всех трёх клиентах.
 
 ### 13.2 Re-join
 
@@ -400,7 +415,15 @@ Log file: `logs_dir/player_name.log`.
 3. Если не game_over → `Join` с новым токеном.
 4. Переподключиться к WS с новым токеном.
 
-**Правило:** Все три клиента реализуют re-join. Go и C# проверяют строки ошибок (`registration is closed`, `game stopped`, `match is full`) для graceful exit.
+**Правило:** Все три клиента реализуют re-join. Фактические строки ошибок
+`Join` от сервера: `match is full`, `game stopped — restart to play
+again`, `player name "..." already registered as ...`, `game already
+started — new players can join only before the start` (см. api-spec §3).
+Go и C# дополнительно (защитно) матчат устаревшую строку
+`registration is closed`, которую текущий сервер не возвращает — она
+оставлена для совместимости со старыми версиями сервера. Совпадение с
+любой из этих строк — fatal, клиент выходит gracefully; сетевые ошибки
+и таймауты — не fatal, re-join повторяется.
 
 ### 13.3 WebSocket ping/pong
 
@@ -438,27 +461,61 @@ cd twclients/python && uv run pytest tests/ -v
 - `test_api.py` — URL construction (http→ws, https→wss, trailing slash, port).
 - `test_models.py` — serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event).
 - `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback).
+- `test_game_loop.py` — игровой цикл на mock-API: reconnect с re-join под новым
+  токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на
+  неожиданной ошибке re-join, потеря соединения при ожидании OBSERVATION,
+  обновление токена в API-клиенте, 2-секундный бэк-офф между ретраями
+  `_recover` (§13.1), настройка логирования (stdout + файл).
 
 ### 14.2 C#
 
-Тесты:
+Тесты в отдельном xUnit-проекте `Tests/TerritoryWars.Client.Tests.csproj`
+(xunit + Microsoft.NET.Test.Sdk, `ProjectReference` на основной проект;
+сам основной проект исключает `Tests/**` из своей компиляции):
 - `Tests/StrategyTests.cs` — Decide возвращает допустимый тип действия, пустые клетки, attack/expand/fortify/pass, оборонительный режим, ограничения по энергии.
-
-**Ограничение:** тестового проекта нет — файлы `Tests/**` исключены из сборки
-(`<Compile Remove="Tests\**" />`), пакет тестового фреймворка не подключён.
-Команда `dotnet test` не выполняет ничего. Чтобы тесты начали выполняться, нужен
-отдельный проект с xUnit.
+- `Tests/ConfigTests.cs` — `ConfigLoader`: значения по умолчанию, чтение config.json,
+  переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные и
+  неположительные числа → defaults, путь лог-файла от имени игрока.
+- `Tests/JoinTests.cs` — разбор join-ответов (201 → player+token, 409 с телом
+  ошибки сервера, невалидный JSON), классификация фатальных ошибок join
+  («game stopped», «already registered»).
+- `Tests/GameLoopTests.cs` — игровой цикл на mock-API: завершение после
+  максимального числа реконнектов при HTTP 401, pass-ход без бесконечного опроса,
+  пин 2-секундного бэк-оффа реконнекта (§13.1) и проверка, что пауза реально
+  выдерживается между попытками.
+- `Tests/ActionResponseTests.cs` — `WaitForActionResponseAsync`: timeout не
+  трактуется как принятое действие, ERROR из очереди, очистка очереди при
+  реконнекте, `Dispose()` без зависания, когда сервер не отвечает на close
+  handshake (mock WebSocket-сервер).
 
 ```bash
-cd twclients/csharp && dotnet build && dotnet run -- --config config.json
+cd twclients/csharp && dotnet build && dotnet test Tests/
+cd twclients/csharp && dotnet run -- --config config.json
 ```
 
 ### 14.3 Go
 
-Go-клиент имеет тесты загрузки конфигурации: `internal/config/config_test.go`
-(значения по умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
-Стратегия `SimpleStrategy` отдельных тестов не имеет и тестируется косвенно через
-серверные интеграционные тесты.
+Тесты Go-клиента:
+- `internal/config/config_test.go` — загрузка конфигурации (значения по
+  умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
+- `internal/strategy/simple_test.go` — стратегия `SimpleStrategy`
+  (приоритеты attack/expand/fortify/pass, пороги энергии, оборонительная
+  ветка, тороидальная смежность, пустое владение).
+- `internal/models/models_test.go` — JSON-контракт моделей против сервера
+  (snake_case-ключи, round-trip Observation/Action/ActionMessage/
+  JoinResponse/Event/Result, omitempty: `owner`, `target`, `reason`,
+  опциональные поля Event; толерантность к `expand/attack/fortify_targets`).
+- `internal/api/client_test.go` — join-хендшейк (201 → player/token/ws_url,
+  adoption токена, 409 с телом ошибки сервера, невалидный JSON), `401`
+  в `GetObservation`, WS-dial из `websocket_url` ответа + `?token=`,
+  `BuildActionMessage` (pass-конвенция).
+- `internal/api/ws_write_test.go` — сериализация записей в WS под `-race`
+  (ping/pong + 20k actions), guard против фантомного HTTP-submitter.
+- `internal/game/loop_test.go` — fatal-строки join (§13.2), пин 2-секундного
+  бэк-оффа реконнекта (§13.1), наследование
+  `http_timeout` при re-join, логирование ERROR-событий, остановка по
+  `max_reconnects`, отсутствие churn при паузе, выходы цикла при game
+  over: GAME_OVER из WS, game_over через HTTP-state, уже завершённый матч.
 
 ```bash
 cd twclients/golang && go test ./...
@@ -515,9 +572,20 @@ Python, C# и Go клиенты должны иметь одинаковую ф�
 
 ### 17.3 Linux/macOS (run.sh)
 
-- Go: `go run ./cmd/client/ --config config.json --name Name`.
-- Python: `uv run python main.py --config config.json --name Name`.
-- C#: `dotnet run --project . -- --config config.json --name Name`.
+Клиенты запускаются по паттерну build-then-execute, а не через
+`go run` / `dotnet run`:
+
+- Go: сборка `go build -o bin/client ./cmd/client`, запуск
+  `./bin/client --name Name --config config.json`.
+- Python: интерпретируемый запуск `uv run python main.py --name Name --config config.json`.
+- C#: публикация `dotnet publish -c Release`, запуск
+  `dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name Name --config config.json`.
+
+Индивидуальные `run.sh` клиентов следуют тому же паттерну: Go-клиент
+запускает заранее собранный `./bin/client` (сборка — `build.sh`), C#-клиент —
+опубликованный DLL (сборка `build.sh` = `dotnet publish`), Python-клиент —
+`uv run python main.py`. Корневой `run.sh` сам выполняет сборки перед
+запуском клиентов.
 
 ## 18. Расхождения между клиентами
 
@@ -543,13 +611,19 @@ Python, C# и Go клиенты должны иметь одинаковую ф�
 
 ### 18.3 Приоритет действий в SimpleStrategy
 
-| Клиент | Приоритет |
-|--------|-----------|
-| Go | attack → expand → fortify → pass |
-| Python | attack → expand → fortify → pass |
-| C# | attack → expand → fortify → pass |
+Эталонная SimpleStrategy идентична серверному `simpleBot` и всем трём
+клиентам. Решение делится на две ветки по здоровью слабейшей своей клетки:
 
-**Примечание:** Все три клиента имеют одинаковый приоритет в SimpleStrategy.
+| Ветка | Условие | Приоритет |
+|-------|---------|-----------|
+| Защитная | `health` слабейшей своей клетки ≤ 3 | fortify (энергия ≥ 2) → expand (энергия ≥ 1) → pass |
+| Обычная | слабейшая клетка > 3 | attack (энергия ≥ 2) → expand (энергия ≥ 1) → fortify слабейшей клетки (энергия ≥ 2) → pass |
+
+**Правило:** Все три клиента и серверный `simpleBot` реализуют обе ветки
+одинаково («comparable scores»). Fortify в обычной ветке укрепляет слабейшую
+клетку без дополнительного порога по здоровью. Клиент не должен отправлять
+действие, стоимость которого превышает текущую энергию, — сервер отклонит
+такое действие (ERROR), и ход будет потерян.
 
 ## 19. Известные ограничения
 
@@ -560,6 +634,18 @@ Python, C# и Go клиенты должны иметь одинаковую ф�
 5. Go-клиент использует `gorilla/websocket`, Python — `websockets`, C# — `System.Net.WebSockets.ClientWebSocket`. Разные библиотеки, разные API.
 6. C#-клиент не имеет `AggressiveStrategy` (только `SimpleStrategy`).
 7. Python-клиент имеет `AggressiveStrategy`, но она не доступна в Go и C# клиентах.
+8. Модели данных всех трёх клиентов намеренно не включают поля
+   `expand/attack/fortify_targets` и `players[].name/energy/territory`,
+   которые сервер отправляет (api-spec §4): эталонные стратегии вычисляют
+   цели сами, а лишние ключи одинаково игнорируются десериализацией во всех
+   трёх языках — информационного преимущества нет ни у кого. Студент может
+   добавить эти поля в модель своего клиента без изменений на сервере.
+9. Python-клиент использует синхронный `httpx.Client` для HTTP
+   (`client/api.py`): активный HTTP-вызов блокирует событийный цикл
+   `asyncio` до ответа или таймаута — в это время не обрабатываются
+   WS-фреймы и pong-ответы. Штатный игровой цикл последовательный, поэтому
+   риск проявляется только при медленном сервере/реконнекте; перевод на
+   `httpx.AsyncClient` менял бы сигнатуры API и все тесты.
 
 ## 20. Завершение работы
 

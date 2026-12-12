@@ -39,12 +39,16 @@ func main() {
 	// Command-line flags.
 	configPath := flag.String("config", "", "Path to JSON config file (optional)")
 	flag.Parse()
-	flag.CommandLine.Usage = func() {} // Suppress default usage
 
 	port := env("PORT", "8080")
-	players := intEnv("MAX_PLAYERS", 30)
+	// The player-cap default comes from the server package constant so the
+	// env-only and config-file paths cannot diverge (audit #65).
+	players := intEnv("MAX_PLAYERS", server.DefaultMaxPlayers)
 	maxTurns := intEnv("MAX_TURNS", 200)
 	turnTimeout := time.Duration(intEnv("TURN_TIMEOUT_SECONDS", 15)) * time.Second
+	// SSE broadcast gap; widened from the config below so the HTTP write
+	// timeout can stay above it (see newHTTPServer).
+	viewerInterval := 5 * time.Second
 
 	var engine *game.Engine
 	var srv *server.Server
@@ -73,10 +77,11 @@ func main() {
 			mw.file = f
 			log.Printf("Logging to %s", logPath)
 		}
-		if cfg.ResultsDir != "" {
-			if err := os.MkdirAll(cfg.ResultsDir, 0755); err != nil {
-				log.Fatalf("Failed to create results dir %s: %v", cfg.ResultsDir, err)
-			}
+		// LoadConfig guarantees a results directory (DefaultResultsDir when
+		// the config omits results_dir), so the record location never depends
+		// on the working directory the launcher started the server from.
+		if err := os.MkdirAll(cfg.ResultsDir, 0755); err != nil {
+			log.Fatalf("Failed to create results dir %s: %v", cfg.ResultsDir, err)
 		}
 		log.SetOutput(mw)
 
@@ -99,6 +104,9 @@ func main() {
 				turnTimeout = d
 			}
 		}
+		if d, err := time.ParseDuration(cfg.ViewerUpdateInterval); err == nil && d > 0 {
+			viewerInterval = d
+		}
 
 		engine = game.NewEngine(game.Config{
 			MaxPlayers:    cfg.MaxPlayers,
@@ -112,40 +120,28 @@ func main() {
 
 		srv = server.NewWithConfig(engine, cfg)
 	} else {
-		// Use default config (no bots).
+		// No config file: built-in defaults (bots disabled). Production
+		// always runs through NewWithConfig so behavior cannot diverge
+		// between configured and unconfigured startups.
+		cfg := server.DefaultConfig()
+		cfg.MaxPlayers = players
+		cfg.MaxTurns = maxTurns
+		cfg.TurnDelay = turnTimeout.String()
 		engine = game.NewEngine(game.Config{
-			MaxPlayers:    players,
-			MaxTurns:      maxTurns,
+			MaxPlayers:    cfg.MaxPlayers,
+			MaxTurns:      cfg.MaxTurns,
 			TurnDelay:     turnTimeout,
-			Width:         40,
-			Height:        40,
-			MarkRate:      10,
-			MarkThreshold: 5,
+			Width:         cfg.Width,
+			Height:        cfg.Height,
+			MarkRate:      cfg.MarkRate,
+			MarkThreshold: cfg.MarkThreshold,
 		})
-		srv = server.New(engine)
+		srv = server.NewWithConfig(engine, cfg)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", srv.Health)
-	mux.HandleFunc("/api/v1/join", srv.Join)
-	mux.HandleFunc("/api/v1/state", srv.State)
-	mux.HandleFunc("/api/v1/leaderboard", srv.Leaderboard)
-	mux.HandleFunc("/api/v1/results", srv.Results)
-	mux.HandleFunc("/api/v1/start", srv.Start)
-	mux.HandleFunc("/api/v1/stop", srv.Stop)
-	mux.HandleFunc("/api/v1/pause", srv.PauseHTTP)
-	mux.HandleFunc("/api/v1/resume", srv.ResumeHTTP)
-	mux.HandleFunc("/ws", srv.WebSocket)
-
-	// Viewer routes.
-	if srv != nil {
-		viewer := srv.GetViewer()
-		if viewer != nil {
-			mux.HandleFunc("/", viewer.ServeViewerHandler)
-			mux.HandleFunc("/viewer", viewer.ServeViewerHandler)
-			mux.HandleFunc("/api/v1/viewer/", viewer.ServeViewerHandler)
-		}
-	}
+	// Routing table (API + viewer + JSON 404 for unknown /api/v1/* paths)
+	// is owned by the server package so it is testable (audit #43).
+	handler := srv.Handler()
 
 	addr := ":" + port
 	log.Printf("Territory Wars server listening on %s", addr)
@@ -154,10 +150,7 @@ func main() {
 		log.Printf("Viewer: http://localhost:%s/viewer", port)
 	}
 
-	httpServer := &http.Server{
-		Addr:    addr,
-		Handler: withCORS(mux),
-	}
+	httpServer := newHTTPServer(addr, withCORS(handler), viewerInterval)
 
 	// Ignore SIGINT/SIGTERM so the server survives harness process-group kills.
 	// The server can still be stopped via /api/v1/stop or console "quit" command.
@@ -167,6 +160,43 @@ func main() {
 	go srv.Console()
 
 	log.Fatal(httpServer.ListenAndServe())
+}
+
+// HTTP protection timeouts (root AGENTS §8: network operations must have
+// timeouts). Without them a slow or dead client pins a connection
+// goroutine forever (Slowloris-style header stalls, half-sent bodies,
+// idle keep-alive sockets). They are vars so tests can shrink the windows.
+//
+// Hijacked WebSocket connections are outside these timeouts: after the
+// upgrade the WS handler arms its own read/write deadlines (audit #36).
+//
+// WriteTimeout applies to ordinary responses; the viewer SSE stream
+// flushes every viewer_update_interval and net/http re-arms the write
+// deadline on each flush, so httpWriteTimeout keeps the window above
+// that broadcast gap.
+var (
+	httpReadHeaderTimeout = 10 * time.Second
+	httpReadTimeout       = 30 * time.Second
+	httpIdleTimeout       = 120 * time.Second
+	httpWriteTimeoutFloor = 60 * time.Second
+)
+
+func httpWriteTimeout(viewerInterval time.Duration) time.Duration {
+	if w := viewerInterval + 30*time.Second; w > httpWriteTimeoutFloor {
+		return w
+	}
+	return httpWriteTimeoutFloor
+}
+
+func newHTTPServer(addr string, handler http.Handler, viewerInterval time.Duration) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadTimeout:       httpReadTimeout,
+		WriteTimeout:      httpWriteTimeout(viewerInterval),
+		IdleTimeout:       httpIdleTimeout,
+	}
 }
 
 func env(key, fallback string) string {

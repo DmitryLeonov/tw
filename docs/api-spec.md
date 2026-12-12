@@ -3,10 +3,19 @@
 ## 1. Общие правила
 
 - Все маршруты префиксированы `/api/v1/` (кроме `/health` и `/ws`).
+- Неизвестный путь с префиксом `/api/v1/` — `404` с телом
+  `{"error": "unknown endpoint"}` (`application/json`), а не HTML вьюера.
 - Все JSON-поля используют `snake_case`.
 - Ответы сервера — `application/json`.
 - Токен передаётся через `Authorization: Bearer <token>` header или query parameter `?token=`.
-- Размер тела запроса ограничен 4096 байт (`http.MaxBytesReader`).
+- Размер тела запроса ограничен 4096 байт (`http.MaxBytesReader`) для всех
+  POST-эндпоинтов. Превышение объявленного размера (`Content-Length`) — `413`;
+  на эндпоинтах с JSON-телом превышение проявляется как ошибка парсинга — `400`.
+- Управляющие (консольные) эндпоинты `POST /api/v1/start`, `POST /api/v1/stop`,
+  `POST /api/v1/pause`, `POST /api/v1/resume` доступны только с localhost
+  (`127.0.0.1`, `::1`, `localhost`). Запрос с любого другого адреса получает `403` с телом
+  `forbidden — console commands allowed from localhost only` (у `start`/`stop`
+  — plain text, у `pause`/`resume` — JSON `{"error": "..."}`).
 
 ## 2. Health Check
 
@@ -35,8 +44,16 @@ Body: {"name": "PlayerName"}
 **Ограничения:**
 - `name` — не более 4096 байт.
 - `name` trim-ится (пробелы по краям удаляются).
-- Регистрация закрыта после `StartGame()` или `StopGame()` (до следующего `Join`).
-- Максимум `max_players` игроков (по умолчанию 20).
+- `name` должен быть уникален в рамках матча.
+- Максимум `max_players` игроков (по умолчанию 30).
+- Join возможен только до начала матча: `start` закрывает окно регистрации,
+  и до завершения матча (штатного или через `stop`) новые клиенты не
+  допускаются (§7, ответ 409 «game already started»). После `stop` токены
+  инвалидируются, окно открывается снова, игроку нужен новый Join.
+- Клиент, зарегистрировавшийся до старта и отключившийся до начала матча,
+  удаляется из игры полностью (слот, токен и базовая клетка освобождаются);
+  отключённый во время матча сохраняется в статистике с возможностью
+  реконнекта (§11).
 
 **Ответ (201 Created):**
 
@@ -56,7 +73,7 @@ Body: {"name": "PlayerName"}
 
 ```json
 {
-  "error": "registration is closed"
+  "error": "match is full"
 }
 ```
 
@@ -64,7 +81,32 @@ Body: {"name": "PlayerName"}
 
 ```json
 {
-  "error": "match is full"
+  "error": "player name \"Alice\" already registered as p01"
+}
+```
+
+или (если сервер находится в остановленном состоянии, а также после
+окончания матча — до `/stop` или `/start`, которые сбрасывают флаг)
+
+```json
+{
+  "error": "game stopped — restart to play again"
+}
+```
+
+или — матч уже идёт, окно регистрации закрыто до его завершения:
+
+```json
+{
+  "error": "game already started — new players can join only before the start"
+}
+```
+
+или — `name` пуст (после trim):
+
+```json
+{
+  "error": "player name is required"
 }
 ```
 
@@ -72,6 +114,12 @@ Body: {"name": "PlayerName"}
 
 ```
 invalid JSON
+```
+
+**Ответ (405 Method Not Allowed)** — запрос не `POST`, plain text:
+
+```
+method not allowed
 ```
 
 ## 4. Наблюдение (State)
@@ -116,9 +164,7 @@ Authorization: Bearer <token>
     }
   ],
   "available_actions": ["expand", "attack", "fortify", "pass"],
-  "expand_targets": [{"x": 1, "y": 0}],
-  "attack_targets": [],
-  "fortify_targets": []
+  "expand_targets": [{"x": 1, "y": 0}]
 }
 ```
 
@@ -128,7 +174,7 @@ Authorization: Bearer <token>
 |------|-----|----------|
 | `match_id` | string | Уникальный идентификатор матча |
 | `player_id` | string | ID текущего игрока |
-| `turn` | int | Текущий ход (0 = ожидание старта) |
+| `turn` | int | Текущий ход (0 — первый ход; до старта игры также 0) |
 | `game_over` | bool | true, если игра окончена |
 | `width` | int | Ширина карты |
 | `height` | int | Высота карты |
@@ -137,9 +183,9 @@ Authorization: Bearer <token>
 | `cells` | Cell[] | Все клетки на карте |
 | `players` | PublicPlayer[] | Все игроки |
 | `available_actions` | string[] | Доступные типы действий |
-| `expand_targets` | Point[] | Координаты соседних нейтральных клеток (опционально) |
-| `attack_targets` | Point[] | Координаты соседних вражеских клеток (опционально) |
-| `fortify_targets` | Point[] | Координаты соседних своих клеток с health <= 3 (опционально) |
+| `expand_targets` | Point[] | Координаты соседних нейтральных клеток (опционально, отсутствует при пустом списке) |
+| `attack_targets` | Point[] | Координаты соседних вражеских клеток (опционально, отсутствует при пустом списке) |
+| `fortify_targets` | Point[] | Координаты всех своих клеток — без фильтра по health и соседству (опционально, отсутствует при пустом списке) |
 
 **Поля Cell:**
 
@@ -147,7 +193,7 @@ Authorization: Bearer <token>
 |------|-----|----------|
 | `x` | int | Координата X |
 | `y` | int | Координата Y |
-| `owner` | string | ID владельца (пустая строка = нейтральная) |
+| `owner` | string | ID владельца (опционально, отсутствует у нейтральных клеток — `omitempty`; пустой строки в JSON не бывает) |
 | `health` | int | Здоровье клетки (normal=3, base=5, макс=7) |
 | `type` | string | Тип: `base`, `normal`, `resource` |
 
@@ -163,7 +209,7 @@ Authorization: Bearer <token>
 | `energy` | int | Энергия |
 | `territory` | int | Количество клеток под контролем |
 | `connected` | bool | Подключён ли игрок |
-| `eliminated` | bool | Исключён ли игрок |
+| `eliminated` | bool | Исключён ли игрок: true, если после разрешения хода он не контролирует ни одной клетки; такой игрок не участвует в разрешении действий и не получает доход; его действия отклоняются с ERROR, а ход разрешается досрочно, как только отправят действия все не исключённые игроки |
 
 **Ответ (401 Unauthorized):**
 
@@ -192,18 +238,21 @@ GET /api/v1/leaderboard
     "turn": 5,
     "max_turns": 200,
     "game_over": false,
-    "stopped": false
+    "players": 3,
+    "max_players": 20,
+    "pending_actions": 1
   },
   "leaderboard": [
     {
-      "turn": 5,
       "player_id": "p01",
-      "action": {
-        "type": "expand",
-        "target": {"x": 1, "y": 0}
-      },
-      "accepted": true,
-      "reason": ""
+      "name": "PlayerName",
+      "x": 0,
+      "y": 0,
+      "score": 0,
+      "energy": 5,
+      "territory": 1,
+      "connected": true,
+      "eliminated": false
     }
   ],
   "results": [
@@ -214,11 +263,22 @@ GET /api/v1/leaderboard
         "type": "expand",
         "target": {"x": 1, "y": 0}
       },
-      "accepted": true,
-      "reason": ""
+      "accepted": true
     }
   ]
 }
+```
+
+- `status` — краткое состояние матча (ключ `stopped` отсутствует).
+- `leaderboard` — список игроков (`PublicPlayer`), отсортированный по
+  `territory` (убывание), при равенстве — по `score` (убывание).
+- `results` — результаты всех действий за все ходы (`reason`
+  отсутствует, если пуст).
+
+**Ответ (405 Method Not Allowed):**
+
+```
+method not allowed
 ```
 
 **Аутентификация:** не требуется.
@@ -239,8 +299,9 @@ GET /api/v1/results
 }
 ```
 
-- `turn` — счёт первого игрока в leaderboard (фактически текущий ход).
-- `leaderboard` — список игроков, отсортированный по score (убывание).
+- `turn` — текущий номер хода.
+- `leaderboard` — список игроков, отсортированный по `territory`
+  (убывание), при равенстве — по `score` (убывание).
 - `results` — результаты всех действий за все ходы.
 
 **Ответ (405 Method Not Allowed):**
@@ -276,11 +337,40 @@ POST /api/v1/start
 - `StartGame()` закрывает `gameStarted` channel, разрешая ходы.
 - Запускает ботов для заполнения оставшихся слотов (`max_players - human_players`).
 - Боты регистрируются через `engine.Join()` и подключаются к RoundManager.
+- Старт запрещён, если в игре нет ни одного участника и боты не включены в конфигурации
+  (иначе матч только зря израсходовал бы `max_turns`).
+- После старта закрывается окно регистрации: `POST /api/v1/join` отвечает 409,
+  пока матч не завершён (штатно или через `stop`) — см. §3.
+- Завершённый матч (достигнут `max_turns`) не может быть «перезапущен» этим запросом:
+  сначала нужно остановить его (`POST /api/v1/stop` или Enter в консоли), который сбрасывает
+  состояние движка, токены и соединения.
+
+**Ответ (409 Conflict)** — нет зарегистрированных участников:
+
+```json
+{
+  "error": "cannot start: no players registered"
+}
+```
+
+или — матч уже завершён и требует остановки перед новым стартом:
+
+```json
+{
+  "error": "game is over — stop the match before starting a new one"
+}
+```
 
 **Ответ (405 Method Not Allowed):**
 
 ```
 method not allowed
+```
+
+**Ответ (403 Forbidden)** — запрос не с localhost (§1):
+
+```
+forbidden — console commands allowed from localhost only
 ```
 
 ## 8. Стоп игры (Stop)
@@ -303,23 +393,39 @@ POST /api/v1/stop
 2. `rounds.cleanupAll()` — закрытие всех WS-соединений.
 3. `shutdownCancel()` — остановка Viewer monitoring goroutine.
 4. `rounds.Stop()` — остановка RoundManager event loop.
-5. `engine.Reset()` — сброс состояния движка.
-6. `engine.ClearPlayers()` — очистка игроков.
-7. `ResetGameStarted()` — пересоздание `gameStarted` channel.
-8. `botManager.Shutdown()` — остановка ботов.
-9. `rounds.Restart()` — перезапуск RoundManager event loop.
-10. `engine.ResetStopped()` — разрешение новой регистрации.
-11. Пересоздание shutdown context + restart Viewer monitoring.
+5. `rounds.SaveResultsOnStop()` — сохранение результатов матча, остановленного
+   до естественного конца (печать таблицы + файл). Пропускается, если матч ещё
+   не вошёл в игровой цикл (остановка на регистрации) или если результаты уже
+   сохранены завершившейся игрой. Выполняется до `engine.Reset()`, поэтому в
+   файл попадает фактическое состояние остановленного матча.
+6. `engine.Reset()` — сброс состояния движка.
+7. `engine.ClearPlayers()` — очистка игроков.
+8. `resetGameStartedLocked()` — пересоздание `gameStarted` channel.
+9. `botManager.Shutdown()` — остановка ботов.
+10. `rounds.Restart()` — перезапуск RoundManager event loop.
+11. `engine.ResetStopped()` — разрешение новой регистрации.
+12. Пересоздание shutdown context + restart Viewer monitoring.
 
 **После StopGame:**
 - Все токены инвалидированы. Клиенты получают `unauthorized` при попытке подключения.
-- После `max_retries` переподключений клиенты выходят.
+- Клиенты заново проходят `join` и продолжают игру с новым токеном
+  (контракт `twclients/AGENTS.md` §13.2). Выходят они только если сервер
+  недоступен на всём бюджете переподключений: пауза 2 с × `max_retries` (10)
+  ≈ 20 с.
+- Результаты остановленного матча сохраняются так же, как у завершившегося
+  (пункт 5 последовательности выше).
 - Регистрация снова открыта.
 
 **Ответ (405 Method Not Allowed):**
 
 ```
 method not allowed
+```
+
+**Ответ (403 Forbidden)** — запрос не с localhost (§1), plain text:
+
+```
+forbidden — console commands allowed from localhost only
 ```
 
 ## 9. Пауза (Pause)
@@ -337,12 +443,24 @@ POST /api/v1/pause
 ```
 
 **Поведение:** Останавливает RoundManager event loop от обработки действий и продвижения ходов.
+Пауза замораживает часы текущего хода: оставшееся до разрешения хода окно сохраняется
+и отсчитывается дальше после `resume`, а не сгорает во время паузы. Клиенты продолжают
+получать `STILL_ALIVE` (heartbeat) на паузе. Действия, отправленные во время паузы,
+обрабатываются после возобновления в рамках того же хода.
 
 **Ответ (405 Method Not Allowed):**
 
 ```json
 {
   "error": "POST required"
+}
+```
+
+**Ответ (403 Forbidden)** — запрос не с localhost (§1):
+
+```json
+{
+  "error": "forbidden — console commands allowed from localhost only"
 }
 ```
 
@@ -360,7 +478,8 @@ POST /api/v1/resume
 }
 ```
 
-**Поведение:** Снимает блокировку RoundManager event loop.
+**Поведение:** Снимает блокировку RoundManager event loop. Текущий ход получает остаток окна,
+который оставался на момент паузы.
 
 **Ответ (405 Method Not Allowed):**
 
@@ -370,17 +489,22 @@ POST /api/v1/resume
 }
 ```
 
+**Ответ (403 Forbidden)** — запрос не с localhost (§1):
+
+```json
+{
+  "error": "forbidden — console commands allowed from localhost only"
+}
+```
+
 ## 11. WebSocket
 
 ```
 ws://localhost:8080/ws?token=<token>
 ```
 
-или
-
-```
-wss://localhost:8080/ws?token=<token>
-```
+Сервер работает без TLS — только схема `ws://` (при внешнем доступе TLS
+обеспечивается внешним прокси, если он разворачивается).
 
 Токен передаётся через query parameter `?token=` или `Authorization: Bearer` header.
 
@@ -416,6 +540,11 @@ wss://localhost:8080/ws?token=<token>
 | `turn` | int | Текущий ход |
 | `actions` | Action[] | Список действий (одно действие за ход) |
 
+Действия принимаются и на ходе 0, в том числе до старта игры: они ставятся
+в очередь RoundManager и исполняются при первом разрешении хода. Ход 0 —
+полноценный игровой ход, клиенты не должны ждать `turn > 0` (встроенные
+боты действуют на ходе 0 на равных с внешними участниками).
+
 **Приём событий (сервер → клиент):**
 
 ```json
@@ -436,22 +565,27 @@ wss://localhost:8080/ws?token=<token>
 | `TURN_RESOLVED` | Раунд разрешён (отправляется всем подключённым) |
 | `GAME_OVER` | Игра окончена |
 | `ERROR` | Ошибка |
+| `STILL_ALIVE` | Heartbeat сервера: рассылается каждые 3 секунды всем зарегистрированным игрокам (в ожидании старта, на паузе и во время матча), чтобы клиент отличал «сервер жив, ход ещё не разрешён» от зависшего соединения; несёт только `type` и `message` («server alive») |
 
-**Поля Event:**
+**Поля Event** (кроме `type`, все поля имеют `omitempty` и отсутствуют, когда не используются):
 
 | Поле | Тип | Описание |
 |------|-----|----------|
-| `type` | string | Тип события |
-| `turn` | int | Номер хода |
-| `message` | string | Сообщение (для ERROR) |
-| `observation` | Observation | Снимок состояния (для OBSERVATION) |
-| `results` | Result[] | Результаты хода (для TURN_RESOLVED) |
+| `type` | string | Тип события (всегда присутствует) |
+| `turn` | int | Номер хода (`OBSERVATION`, `ACTION_ACCEPTED`, `TURN_RESOLVED`, `ERROR`) |
+| `message` | string | Сообщение: текст ошибки (`ERROR`), статусные строки `CONNECTED` («connected to Territory Wars»), `GAME_OVER` («game has ended»), `STILL_ALIVE` («server alive») |
+| `observation` | Observation | Снимок состояния (только `OBSERVATION`) |
+| `results` | Result[] | Результаты хода (только `TURN_RESOLVED`) |
+
+`CONNECTED` и `STILL_ALIVE` несут только `type` и `message`; `ACTION_ACCEPTED` —
+только `type` и `turn`.
 
 **Жизненный цикл события:**
 
 1. **ACTION_ACCEPTED** — отправляется игроку, который отправил действие, сразу после принятия.
 2. **TURN_RESOLVED** — транслируется всем подключённым клиентам при разрешении раунда.
 3. **OBSERVATION** — отправляется каждому клиенту после TURN_RESOLVED.
+4. **STILL_ALIVE** — heartbeat каждые 3 секунды всем зарегистрированным игрокам, независимо от фазы матча (ожидание старта / пауза / игра).
 
 Инвариант: `ACTION_ACCEPTED → TURN_RESOLVED → OBSERVATION`.
 
@@ -466,6 +600,13 @@ wss://localhost:8080/ws?token=<token>
 - При каждом переподключении generation монотонно увеличивается.
 - Старые соединения игнорируются (generation mismatch).
 - `Disconnect(playerID, generation)` — отключение с проверкой generation.
+
+**Политика отключения (разрыв WS):**
+
+- Во время матча игрок остаётся зарегистрированным: территория, счёт и
+  токен сохраняются, ходы для него проходят, реконнект возможен.
+- До старта матча разрыв снимает регистрацию: слот, токен и базовая клетка
+  освобождаются, имя можно занять заново (§3).
 
 **Outbound queue:**
 
@@ -541,6 +682,14 @@ GET /api/v1/viewer/state
 
 **Аутентификация:** не требуется.
 
+**Урезанный снимок:** когда ни одного игрока нет (до первого `join`, после
+`stop`, или при гонке удаления игроков), возвращается сокращённый снимок:
+`players` и `cells` — пустые массивы, `width`/`height` берутся из
+конфигурации движка, поля `bot_players` и `history` **отсутствуют**.
+
+В отличие от Observation (§4), клетки снимка вьюера всегда содержат поле
+`owner` — у нейтральных клеток это пустая строка.
+
 ### 12.3 SSE-стриминг (Events)
 
 ```
@@ -556,7 +705,7 @@ event: state
 data: {"match_id":"...","turn":5,...}
 
 event: history
-data: [{"player":"Bot-aggressive-1","action":"expand","turn":1,...}]
+data: [{"turn":1,"player_id":"p01","player_name":"Bot-aggressive-1","action_type":"expand","accepted":true}]
 
 ```
 
@@ -564,7 +713,7 @@ data: [{"player":"Bot-aggressive-1","action":"expand","turn":1,...}]
 
 | Событие | Описание |
 |---------|----------|
-| `state` | Полный снимок состояния игры |
+| `state` | Снимок состояния игры (структура как у `/api/v1/viewer/state`, включая урезанный вариант при отсутствии игроков) |
 | `history` | История действий ботов |
 
 **Headers:**
@@ -590,15 +739,25 @@ GET /api/v1/viewer/history
 ```json
 [
   {
-    "player": "Bot-aggressive-1",
-    "action": "expand",
     "turn": 1,
-    "x": 1,
-    "y": 0,
-    "reason": ""
+    "player_id": "p01",
+    "player_name": "Bot-aggressive-1",
+    "action_type": "expand",
+    "accepted": true
   }
 ]
 ```
+
+- Записывает действия встроенных ботов (`BotLogEntry`); `reason`
+  отсутствует, если пуст. Координат цели в записи нет — только тип
+  действия и результат принятия.
+- `accepted` — фактический вердикт движка, а не факт приёма сообщения:
+  для действий, прошедших валидацию подачи, запись создаётся при
+  разрешении хода и совпадает с per-action `Result` из `TURN_RESOLVED`
+  (действие могло быть отклонено на разрешении); для отказов уровня
+  сообщения (устаревший ход, повторная подача, превышение per-player
+  лимита необработанных действий) запись создаётся сразу с
+  `accepted: false` и причиной отказа.
 
 **Аутентификация:** не требуется.
 
@@ -608,7 +767,7 @@ GET /api/v1/viewer/history
 |-----|-----------|----------|
 | `expand` | 1 energy | Расширение на соседнюю нейтральную клетку |
 | `attack` | 2 energy | Атака на соседнюю вражескую клетку |
-| `fortify` | 2 energy | Укрепление своей клетки (health <= 3) |
+| `fortify` | 2 energy | Укрепление своей клетки (+2 health, максимум 7; базовая health 3, база 5) |
 | `pass` | 0 | Пропуск хода |
 
 **Action:**
@@ -633,8 +792,7 @@ GET /api/v1/viewer/history
     "type": "expand",
     "target": {"x": 1, "y": 0}
   },
-  "accepted": true,
-  "reason": ""
+  "accepted": true
 }
 ```
 
@@ -646,7 +804,7 @@ GET /api/v1/viewer/history
 | `player_id` | string | ID игрока |
 | `action` | Action | Действие игрока |
 | `accepted` | bool | Принято ли действие |
-| `reason` | string | Причина отклонения (если accepted=false) |
+| `reason` | string | Причина отклонения (отсутствует, если пусто) |
 
 ## 15. Конфигурация сервера
 
@@ -664,7 +822,10 @@ GET /api/v1/viewer/history
   "logs_dir": "logs",
   "mark_rate": 10,
   "mark_threshold": 5,
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_seed": 42,
+  "bot_decision_timeout": "5s",
+  "viewer_update_interval": "5s"
 }
 ```
 
@@ -673,22 +834,46 @@ GET /api/v1/viewer/history
 | Поле | По умолчанию |
 |------|-------------|
 | `port` | 8080 |
-| `max_players` | 20 |
+| `max_players` | 30 (единая константа `server.DefaultMaxPlayers` для обоих путей запуска) |
 | `max_turns` | 200 |
 | `width` | 40 |
 | `height` | 40 |
-| `turn_delay` | 15s |
+| `turn_delay` | 15s (невалидное значение или ≤ 0 — ошибка запуска) |
+| `results_dir` | `results` (файлы результатов пишутся всегда, «выключить» их нельзя); относительный путь, включая значение по умолчанию, разрешается относительно каталога конфиг-файла |
+| `logs_dir` | пусто (лог только в stdout); относительный путь разрешается относительно каталога конфиг-файла |
 | `mark_rate` | 10 |
 | `mark_threshold` | 5 |
+| `bots_enabled` | false |
+| `bot_seed` | 42 (если поле отсутствует; бот i получает seed `bot_seed + i`) |
+| `bot_decision_timeout` | 5s (ограничивает один вызов стратегии встроенного бота; невалидное значение — ошибка запуска) |
+| `viewer_update_interval` | 5s (периодических SSE-рассылок состояния; невалидное значение или ≤ 0 — ошибка запуска) |
+
+Клампинг `max_players` двухслойный: загрузчик конфига заменяет
+отсутствующее или ≤ 0 значение на 30 (`bot_config.go`), а движок
+(`game.NewEngine`) дополнительно поднимает любое < 1 до 1 — `max_players: 1`
+при этом остаётся легитимным соло-матчем. Через конфиг-файл движковый
+кламп недостижим: значения ≤ 0 уже заменены на 30.
+
+Ботами добиваются свободные слоты до `max_players` при `StartGame`
+(`bots_enabled: true`); отдельный параметр количества ботов отсутствует —
+оно всегда равно числу незанятых слотов. Стратегии назначаются
+последовательной ротацией (aggressive, defensive, expansion, random,
+simple), выбором из конфига не управляются.
+
+Итоговая оценка (mark) считается движком (`game.Config.Mark`):
+`mark = (territory + mark_rate/2) / mark_rate` (округление по rate;
+при `mark_rate <= 0` — равна territory), ограниченная сверху
+`mark_threshold` и снизу нулём. Оценка не отдаётся через JSON API —
+она используется только при печати результатов матча.
 
 **Env-переменные (переопределяют config.json):**
 
 | Переменная | По умолчанию | Описание |
 |------------|-------------|----------|
 | `PORT` | 8080 | HTTP порт |
-| `MAX_PLAYERS` | 20 | Максимум игроков |
+| `MAX_PLAYERS` | 30 | Максимум игроков |
 | `MAX_TURNS` | 200 | Максимум ходов |
-| `TURN_TIMEOUT_SECONDS` | 15 | Таймаут хода (не используется) |
+| `TURN_TIMEOUT_SECONDS` | 15 | Таймаут хода в секундах; если задан — переопределяет `turn_delay` из config.json |
 
 **CLI-флаг:** `-config` — путь к JSON config file.
 
@@ -708,12 +893,42 @@ GET /api/v1/viewer/history
 | Команда | Описание |
 |---------|----------|
 | `start` | Запуск игры (аналог POST /api/v1/start) |
-| `stop` | Остановка игры (аналог POST /api/v1/stop) |
+| `stop` | Остановка игры (аналог POST /api/v1/stop); результаты матча сохраняются |
 | `pause` | Пауза (аналог POST /api/v1/pause) |
 | `resume` | Возобновление (аналог POST /api/v1/resume) |
 | `results` | Вывод результатов в stdout + сохранение в файл |
-| `quit` | Остановка сервера |
+| `quit` | Остановка сервера; если матч идёт, его результаты сохраняются перед выходом |
 
 **Сохранение результатов:**
 
-Файл: `results_dir/results.yy.mm.dd.hhmm.txt`
+Файл: `results_dir/results.YYMMDD.HHMM.txt` (Go layout `060102.1504`, локальное время)
+
+Каталог задаётся конфигом и всегда существует: `results_dir` по умолчанию
+равен `results`, относительный путь (в том числе значение по умолчанию)
+разрешается относительно каталога конфиг-файла, а без конфиг-файла —
+относительно каталога запуска сервера. Отключить запись файлов результатов
+конфигурацией нельзя (audit #103).
+
+Записывается один раз на матч:
+
+- при естественном завершении игры (`GAME_OVER`);
+- при любой остановке идущего матча — `stop` (консоль или `POST /api/v1/stop`)
+  и `quit` (audit #104). Матч, остановленный до естественного конца, получает
+  тот же файл, что и завершившийся; повторной записи для уже сохранённого
+  матча не бывает;
+- по команде `results` — это снимок по требованию оператора, он не заменяет
+  запись об окончании матча.
+
+Остановка на регистрации (матч ещё не начал разрешать ходы) файл не пишет.
+
+Первые строки файла — счётчик реально разрешённых ходов и признак завершения:
+
+```
+=== Game Results ===
+Turns played: 37 of 200
+Game over: no
+```
+
+`Turns played` берётся из счётчика движка, который продвигается только при
+разрешении хода, поэтому остановленный досрочно матч показывает фактическое
+число сыгранных ходов, а не конфигурационный максимум.

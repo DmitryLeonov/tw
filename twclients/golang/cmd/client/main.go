@@ -17,6 +17,7 @@ import (
 	"twclient/internal/api"
 	"twclient/internal/config"
 	"twclient/internal/game"
+	"twclient/internal/models"
 	"twclient/internal/strategy"
 )
 
@@ -81,25 +82,34 @@ func main() {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	// Join the game.
+	// Join the game. The returned client is used for the whole process:
+	// the game loop's re-join reads the player name from this very
+	// instance (l.api.PlayerName()), and Join() records the name on the
+	// client that performed it. The old code joined on a throwaway
+	// joinClient and handed the loop a second, nameless client — every
+	// re-join then POSTed an empty name and the server answered 409
+	// "player name is required", so re-join never worked at all and the
+	// client died after StopGame instead of re-registering (audit #101).
 	httpTimeout := time.Duration(cfg.HTTPTimeout) * time.Second
 	logger.Info("registering player", "name", cfg.PlayerName, "http_timeout", httpTimeout)
-	joinClient := api.New(cfg.Server, "")
-	joinClient.SetTimeout(httpTimeout)
-	joinResp, err := joinClient.Join(ctx, cfg.PlayerName)
+	client, joinResp, err := joinServer(ctx, cfg, logger)
 	if err != nil {
 		logger.Error("failed to join game", "error", err)
 		os.Exit(1)
 	}
 	logger.Info("joined game", "player_id", joinResp.PlayerID, "websocket_url", joinResp.WebsocketURL)
-
-	// Create API client with token.
-	client := api.NewWithLogger(cfg.Server, joinResp.Token, logger)
-	client.SetTimeout(httpTimeout)
 	defer client.Close()
 
-	// Create strategy.
-	strat := createStrategy(cfg.Strategy, logger)
+	// Create strategy. An unknown name is a configuration error — exit 1
+	// like the Python/C# clients instead of silently downgrading to
+	// simple, which would run an algorithm the student did not write
+	// (audit #94).
+	strat, err := createStrategy(cfg.Strategy, logger)
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
+		client.Close()
+		os.Exit(1)
+	}
 
 	// Create and run game loop.
 	loop := game.NewWithLogger(client, strat, logger, cfg.MaxRetries)
@@ -111,6 +121,19 @@ func main() {
 	}
 
 	logger.Info("client exiting successfully")
+}
+
+// joinServer registers the player and returns the single API client the
+// whole process must use — the game loop re-joins through it and needs
+// the player name Join stored on it (see the comment in main).
+func joinServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*api.Client, *models.JoinResponse, error) {
+	client := api.NewWithLogger(cfg.Server, "", logger)
+	client.SetTimeout(time.Duration(cfg.HTTPTimeout) * time.Second)
+	joinResp, err := client.Join(ctx, cfg.PlayerName)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client, joinResp, nil
 }
 
 // setupLogger creates a slog.Logger configured with the given log level
@@ -167,13 +190,15 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return ctx, cancel
 }
 
-// createStrategy instantiates a strategy based on the config.
-func createStrategy(strategyName string, logger *slog.Logger) strategy.Strategy {
+// createStrategy instantiates a strategy based on the config. An unknown
+// strategy name is an error, not something to silently fall back from:
+// the client must not play a strategy the configuration did not ask for
+// (parity with Python's build_strategy, audit #94).
+func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy, error) {
 	switch strings.ToLower(strategyName) {
 	case "simple":
-		return strategy.NewSimpleStrategy(logger)
+		return strategy.NewSimpleStrategy(logger), nil
 	default:
-		logger.Warn("unknown strategy, falling back to simple", "strategy", strategyName)
-		return strategy.NewSimpleStrategy(logger)
+		return nil, fmt.Errorf("unknown strategy %q (available: \"simple\")", strategyName)
 	}
 }

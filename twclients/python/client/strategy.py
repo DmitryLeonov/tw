@@ -57,9 +57,12 @@ class SimpleStrategy(IGameStrategy):
         # losing all territory when under pressure from enemy counter-attacks.
         if weakest_health <= 3:
             # Priority 1: Fortify weakest cell (costs 2 energy).
+            # Target is a Point (x, y) — same as every other action target
+            # and as the Go/C# clients; passing the Cell object itself would
+            # serialize extra fields (owner/health/type) into the payload.
             if observation.energy >= 2:
                 logger.info("Fortifying (defensive, weakest=%d)", weakest_health)
-                return Action(type="fortify", target=weakest_cell)
+                return Action(type="fortify", target=Point(x=weakest_cell.x, y=weakest_cell.y))
             # Priority 2: Expand to recover territory (costs 1 energy).
             expand_target = self._find_expand_target(observation, owned)
             if expand_target is not None and observation.energy >= 1:
@@ -128,12 +131,16 @@ class SimpleStrategy(IGameStrategy):
     def _find_fortify_target(
         self, observation: Observation, owned: List[Cell]
     ) -> Optional[Point]:
-        """Find an owned cell with health <= 3 to fortify."""
-        candidates = [c for c in owned if c.health <= 3]
-        if not candidates:
+        """Find the weakest owned cell to fortify.
+
+        No health filter: the server simpleBot fortifies the weakest cell
+        unconditionally in the normal branch (weakest health > 3), and the
+        reference SimpleStrategy must match it (AGENTS §18.3).
+        """
+        if not owned:
             return None
         # Pick the weakest cell
-        weakest = min(candidates, key=lambda c: c.health)
+        weakest = min(owned, key=lambda c: c.health)
         return Point(x=weakest.x, y=weakest.y)
 
     @staticmethod
@@ -207,6 +214,13 @@ class AggressiveStrategy(IGameStrategy):
     def _find_fortify_target(
         self, observation: Observation, owned: List[Cell]
     ) -> Optional[Point]:
+        """Fortify only a DAMAGED owned cell (health <= 3).
+
+        Deliberately differs from SimpleStrategy's helper (which fortifies
+        the weakest cell unconditionally to match the server simpleBot):
+        AggressiveStrategy has no defensive branch, so this filter is what
+        keeps it from spending energy on healthy cells.
+        """
         candidates = [c for c in owned if c.health <= 3]
         if not candidates:
             return None

@@ -127,8 +127,11 @@ if "%RUN_BOTS%"=="true" (
     set "SERVER_CONFIG=%SERVER_DIR%\config.json"
     echo Server started [bots enabled]
 ) else (
-    set "SERVER_CONFIG=%TEMP%\server_nobots.json"
-    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots": { "enabled": false } } > "!SERVER_CONFIG!"
+    REM Config next to the server's own config.json: relative paths inside it
+    REM (results_dir, default "results") resolve against the config file's
+    REM directory, so results land in %SERVER_DIR%\results for both paths.
+    set "SERVER_CONFIG=%SERVER_DIR%\server_nobots.json"
+    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots_enabled": false } > "!SERVER_CONFIG!"
     echo Server started [no bots -- clients play]
 )
 if "!USE_WT!"=="true" (
@@ -227,14 +230,8 @@ if "%RUN_FORCE_START%"=="true" (
     echo.
 )
 
-REM If no bots, wait for clients to register then start the game
-if "%RUN_BOTS%"=="false" (
-    echo === Waiting for clients to register [15s] ===
-    timeout /t 15 /nobreak >nul
-    echo === Starting game manually ===
-    curl -s -m 10 -X POST http://localhost:8080/api/v1/start
-    echo.
-)
+REM No implicit auto-start: the game starts only via --force-start or menu
+item 1, exactly like run.sh.
 
 echo.
 echo === All processes started ===
@@ -258,7 +255,7 @@ echo   1^) start  - start the game
 echo   2^) stop   - stop the game
 echo   3^) pause  - pause the game
 echo   4^) resume - resume the game
-echo   5^) state  - show game state
+echo   5^) state  - show game state (viewer snapshot)
 echo   6^) leaderboard - show leaderboard
 echo   q^) quit   - stop all processes
 echo.
@@ -296,7 +293,9 @@ curl -s -m 10 -X POST !SERVER_URL!/api/v1/resume || echo  FAIL
 goto :console_loop
 
 :cmd_state
-curl -s -m 10 !SERVER_URL!/api/v1/state
+REM /api/v1/state needs a player Bearer token; the viewer snapshot is
+REM the auth-free read-only view of the same board.
+curl -s -m 10 !SERVER_URL!/api/v1/viewer/state
 goto :console_loop
 
 :cmd_leaderboard

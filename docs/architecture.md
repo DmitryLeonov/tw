@@ -33,40 +33,55 @@ tw/
 
 Engine — единственный источник истины о состоянии игры. Он не знает о HTTP, WebSocket или клиентах. Все изменения состояния проходят через методы Engine.
 
-**Основные методы:**
+**Основные методы (экспортируемые, `engine.go`):**
 
 | Метод | Описание |
 |-------|----------|
 | `NewEngine(cfg Config)` | Создание нового движка |
 | `Join(name string) (*Player, error)` | Регистрация игрока, возвращает ID + Token |
-| `Authenticate(token string) (*Player, bool)` | Идентификация по сессии |
-| `Submit(playerID string, action Action) error` | Приём действия |
-| `ResolveTurn() ([]Result, error)` | Одновременное разрешение всех действий |
-| `Observation(playerID string) (*Observation, error)` | Снимок состояния |
-| `Leaderboard() []Result` | Таблица лидеров |
-| `Results() []Result` | Результаты игры |
-| `Status() map[string]any` | Статус игры |
-| `Reset()` | Сброс состояния |
-| `ClearTokens()` | Инвалидация всех токенов |
-| `ClearPlayers()` | Очистка игроков |
+| `Authenticate(token string) (*Player, bool)` | Идентификация по токену |
 | `SetConnected(playerID string, connected bool)` | Обновление статуса подключения |
-| `TurnSignal() (<-chan struct{}, <-chan struct{})` | Сигнал о завершении хода |
-| `GameOver() bool` | Проверка окончания игры |
-| `Stopped() bool` | Проверка остановки |
+| `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока |
+| `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия с валидацией (ресурсы, координаты, допустимость); результат — `SubmitResult` |
+| `BeginRound()` | Отмечает начало раунда: обновляет метку `roundStarted` (первый ход получает полное окно `TurnDelay`); действия не трогает |
+| `ResolveExpiredTurn() bool` | Принудительное разрешение хода по истечении TurnDelay (незавершённые игроки просто не участвуют) |
+| `ResumeRoundClock(pausedFor time.Duration) time.Duration` | Возобновление часов хода после паузы, возвращает остаток окна |
+| `ExpandTargets/AttackTargets/FortifyTargets(playerID string) []Point` | Допустимые цели действий (публичный контракт Observation) |
+| `Leaderboard() []PublicPlayer` | Публичные снимки игроков |
+| `Status() Status` | Статус матча (типизированная JSON-форма) |
+| `Turn() int` | Текущий ход |
+| `Results() []Result` | Все результаты матча |
+| `ResultsForTurn(turn int) []Result` | Результаты конкретного хода |
+| `TurnSignal() (int, <-chan struct{})` | Текущий ход + канал его разрешения (снимок согласован под RLock) |
+| `WaitForTurn(turn int, ctx context.Context)` | Ожидание разрешения указанного хода |
+| `IsGameOver() bool` | Проверка окончания игры |
+| `Config() Config` | Конфигурация движка |
+| `Players() map[string]*Player` | Внутренние игроки (только пакет server/bots, не JSON) |
+| `Reset()` | Сброс состояния |
 | `ResetStopped()` | Сброс флага остановки |
-| `ResetGameStarted()` | Сброс gameStarted флага |
-| `Players() []Player` | Список всех игроков |
+| `SetStopped(v bool)` | Флаг «матч остановлен» (закрывает регистрацию) |
+| `ClearTokens()` | Инвалидация всех токенов |
+| `RemovePlayer(playerID string) bool` | Удаление игрока |
+| `ClearPlayers()` | Очистка игроков |
 
 **Типы данных:**
 
 - **Config:** `MaxPlayers`, `MaxTurns`, `TurnDelay`, `Width`, `Height`, `MarkRate`, `MarkThreshold`
-- **Player:** `ID`, `Name`, `Token`, `X`, `Y`, `Energy`, `Score`, `Connected`, `Submitted`, `Eliminated`
+- **Player:** `ID`, `Name`, `Token`, `X`, `Y`, `Energy`, `Score`, `Connected`, `Eliminated`
 - **Cell:** `X`, `Y`, `Owner`, `Health`, `Type` (`base`, `normal`, `resource`)
 - **Observation:** `MatchID`, `PlayerID`, `Turn`, `GameOver`, `Width`, `Height`, `Energy`, `Score`, `Cells`, `Players`, `AvailableActions`, `ExpandTargets`, `AttackTargets`, `FortifyTargets`
 - **Action:** `Type` (`expand`, `attack`, `fortify`, `pass`), `Target` (`Point`)
 - **Point:** `X`, `Y`
 - **Result:** `Turn`, `PlayerID`, `Action`, `Accepted`, `Reason`
 - **PublicPlayer:** `ID`, `Name`, `X`, `Y`, `Score`, `Energy`, `Territory`, `Connected`, `Eliminated`
+
+**Граница публичного контракта (AGENTS §11):** публичные JSON-модели API —
+`Observation`, `PublicPlayer`, `Cell`, `Result`, `Status`, `Action`, `Point`,
+`Event`; они собираются движком field-by-field как view-представления.
+Внутренняя модель `Player` json-тегов не имеет и в JSON не сериализуется.
+Форма `status` закреплена типом `game.Status` и тестом `TestStatus_JSONKeys`
+(её читают клиенты Go/Python/C#). Изменение любого публичного поля — только
+через спецификацию (§4.1 корневых правил).
 
 **Правила Engine:**
 
@@ -76,6 +91,9 @@ Engine — единственный источник истины о состо�
 4. `pending` map — действия, ожидающие разрешения.
 5. `gameOver` и `stopped` флаги управляют жизненным циклом.
 6. `turnChanged` channel пересоздаётся после каждого разрешения хода.
+7. `Config.Mark(territory)` — единственное правило итоговой оценки:
+   округление `territory` по `MarkRate`, кламп `[0, MarkThreshold]`;
+   слой вывода (RoundManager.printResults) не пересчитывает оценку.
 
 ### 3.2 RoundManager
 
@@ -88,10 +106,12 @@ RoundManager — единственный координатор раундов.
 | Метод | Описание |
 |-------|----------|
 | `NewRoundManager(engine, gameStarted)` | Создание RoundManager |
-| `Connect(conn, playerID) <-chan Event` | Подключение игрока, возвращает outbound channel |
+| `Connect(conn, playerID) (chan game.Event, int64)` | Подключение WS-игрока, возвращает outbound channel и generation |
+| `ConnectBot(playerID) int64` | Подключение встроенного бота (без WS), возвращает generation |
 | `Disconnect(playerID, generation)` | Отключение с проверкой generation |
-| `Generation(playerID) int64` | Текущий generation игрока |
-| `SubmitAction(playerID, msg, outbound)` | Отправка действия в event loop |
+| `Forget(playerID)` | Снятие регистрации клиента |
+| `SubmitAction(playerID, msg)` | Постановка действия в общую inbound очередь (с поколением соединения) |
+| `SetActionOutcome(h)` | Колбэк результата действия для BotManager |
 | `Pause()` / `Resume()` | Пауза / возобновление event loop |
 | `Shutdown()` / `Stop()` / `Restart()` | Управление жизненным циклом |
 | `Ready() <-chan struct{}` | Канал готовности event loop |
@@ -110,8 +130,14 @@ RoundManager — единственный координатор раундов.
 **Правила RoundManager:**
 
 1. Один `run()` goroutine — единственный обработчик действий.
-2. Per-player action channels (`actionCh`) — WS-хендлер пишет в канал, `run()` читает.
-3. Generation counter — предотвращает обработку действий от старых соединений.
+2. Единая bounded inbound очередь действий (`actionCh`, capacity 256) —
+   WS-хендлер пишет в неё, `run()` читает. Очередь общая, но честность
+   обеспечивает per-player лимит необработанных действий
+   (`defaultMaxPendingActions` = 8): превышение — действие отклоняется с ERROR,
+   нарушитель не может затормозить ходы остальных игроков.
+3. Generation counter — предотвращает обработку действий от старых соединений:
+   каждое действие снабжается поколением соединения при подаче, `run()`
+   отбрасывает действия с устаревшим поколением.
 4. Bounded outbound queue (capacity 256) — переполнение → disconnect.
 5. `cleanupAll()` — закрывает все WS-соединения при `StopGame`.
 
@@ -121,7 +147,7 @@ RoundManager — единственный координатор раундов.
 
 Сервер предоставляет REST API и WebSocket для взаимодействия с клиентами.
 
-**Маршруты (регистрируются в `cmd/server/main.go`):**
+**Маршруты (регистрируются в `Server.Handler()`, пакет `internal/server`):**
 
 | Method | Path | Handler | Auth |
 |--------|------|---------|------|
@@ -130,10 +156,10 @@ RoundManager — единственный координатор раундов.
 | `GET` | `/api/v1/state` | `State` | `Bearer TOKEN` |
 | `GET` | `/api/v1/leaderboard` | `Leaderboard` | Нет |
 | `GET` | `/api/v1/results` | `Results` | Нет |
-| `POST` | `/api/v1/start` | `Start` | Нет |
-| `POST` | `/api/v1/stop` | `Stop` | Нет |
-| `POST` | `/api/v1/pause` | `PauseHTTP` | Нет |
-| `POST` | `/api/v1/resume` | `ResumeHTTP` | Нет |
+| `POST` | `/api/v1/start` | `Start` | localhost-only (иначе 403) |
+| `POST` | `/api/v1/stop` | `Stop` | localhost-only (иначе 403) |
+| `POST` | `/api/v1/pause` | `PauseHTTP` | localhost-only (иначе 403) |
+| `POST` | `/api/v1/resume` | `ResumeHTTP` | localhost-only (иначе 403) |
 | `GET` | `/ws` | `WebSocket` | `Bearer TOKEN` (query/header) |
 | `GET` | `/`, `/viewer` | `ServeViewerHandler` | Нет |
 | `GET` | `/api/v1/viewer/state` | `ServeState` | Нет |
@@ -180,7 +206,7 @@ type PlayerAgent interface {
 | `StrategyAggressive` | `"aggressive"` | Приоритет атаки |
 | `StrategyDefensive` | `"defensive"` | Приоритет защиты |
 | `StrategyExpansion` | `"expansion"` | Приоритет расширения |
-| `StrategySimple` | `"simple"` | Простая эвристика (определён, но не используется в BuildBotList) |
+| `StrategySimple` | `"simple"` | Простая эвристика (совпадает с эталонной SimpleStrategy клиентов) |
 
 **BotManager:**
 
@@ -197,7 +223,7 @@ type PlayerAgent interface {
 
 1. Боты НЕ запускаются автоматически при старте сервера.
 2. Боты запускаются через `StartBotsOnDemand()` при вызове `StartGame()`.
-3. `BuildBotList(enabled, maxPlayers)` — создаёт агентов с ротацией стратегий и уникальными seed (base=42).
+3. `BuildBotList(cfg *GameConfig)` — при `bots_enabled` создаёт `max_players` агентов с ротацией стратегий (aggressive → defensive → expansion → random → simple) и уникальными seed (base=42, +i).
 4. Имена ботов: `Bot-aggressive-1`, `Bot-defensive-2`, `Bot-expansion-3`, `Bot-random-4`, `Bot-simple-5`.
 5. Боты реализуют `PlayerAgent`, а не `IGameStrategy`.
 
@@ -295,7 +321,10 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 1. **Stopped** — сервер запущен, регистрация открыта, игра не началась.
 2. **Started** — `StartGame()` вызван, боты запущены, ходы идут.
 3. **Paused** — `Pause()` вызван, event loop заблокирован.
-4. **GameOver** — `MAX_TURNS` достигнут или все игроки eliminated.
+4. **GameOver** — `MAX_TURNS` достигнут; при этом устанавливается флаг
+   `stopped` (регистрация закрыта до `StopGame()`/`StartGame()`). Игрок,
+   не контролирующий ни одной клетки после разрешения хода, помечается
+   `eliminated` и исключается из разрешения действий и начисления дохода.
 5. **Reset** — `StopGame()` вызван, состояние сброшено, регистрация открыта.
 
 ### 5.2 StopGame
@@ -338,11 +367,16 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
   "logs_dir": "logs",
   "mark_rate": 10,
   "mark_threshold": 5,
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_seed": 42,
+  "bot_decision_timeout": "5s",
+  "viewer_update_interval": "5s"
 }
 ```
 
-**Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_TIMEOUT_SECONDS` (не используется).
+Боты добивают свободные слоты до `max_players` при `StartGame` (число ботов не настраивается отдельно), стратегии назначаются последовательной ротацией. `bot_seed` — базовый seed генераторов ботов (бот i получает `bot_seed + i`; по умолчанию 42). `bot_decision_timeout` — ограничение одного вызова стратегии бота (по умолчанию 5s). `viewer_update_interval` — период периодических SSE-рассылок состояния (по умолчанию 5s).
+
+**Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_TIMEOUT_SECONDS` (таймаут хода в секундах; переопределяет `turn_delay` из config.json).
 
 ### 6.2 Клиенты
 
@@ -405,10 +439,16 @@ cd twserver && go test -race -v ./...
 | Файл | Что тестирует |
 |------|--------------|
 | `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver |
+| `turn_signal_test.go` | TurnSignal/WaitForTurn: согласованная пара (ход, канал) под одним RLock |
 | `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits |
+| `turn_timer_test.go` | Stop таймера хода при re-arm (без утечек таймеров), Pause останавливает таймер хода сразу |
+| `ws_deadline_test.go` | Молчаливый WS-клиент отключается по write deadline |
 | `integration_test.go` | Реальные WS-клиенты через `httptest.Server`, action flow, timeout resolution, reconnect, event ordering |
+| `lifecycle_test.go` | Одновременный StartGame (один стартер), start/stop-шторм, StopGame параллельно с game-over обработчиком, concurrent Shutdown/ResetContext BotManager, отказ стартовать завершённый матч |
+| `routes_test.go` | `Server.Handler()`: неизвестный `/api/v1/*` → JSON 404, приоритет зарегистрированных маршрутов |
+| `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op |
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
-| `bot_config_test.go` | LoadConfig, defaults, overrides, invalid JSON, file not found, negative values, relative/absolute paths |
+| `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, relative/absolute paths |
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown |
 | `viewer_test.go` | ServeViewer, ServeState, ServeHistory, ServeEvents (SSE), routing, buildViewerState, client removal |
 
@@ -423,16 +463,26 @@ cd twclients/python && uv run pytest tests/ -v
 | `test_api.py` | URL construction (http→ws, https→wss, trailing slash, port) |
 | `test_models.py` | Serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event) |
 | `test_strategy.py` | SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback) |
+| `test_game_loop.py` | Игровой цикл на mock-API: reconnect с re-join под новым токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на неожиданной ошибке re-join, сентинель `DISCONNECTED` при ожидании OBSERVATION, обновление токена, логирование |
 
 ### 9.3 Клиенты (C#)
 
 ```bash
-cd twclients/csharp && dotnet test
+cd twclients/csharp && dotnet test Tests/
 ```
+
+`dotnet test` в корне каталога тесты не запускает: решения (.sln) нет, а
+корневой `TerritoryWars.Client.csproj` — это Exe-проект, исключающий
+`Tests\**` из компиляции, поэтому команда в корне ограничивается restore
+без тестового прогона. Тестовый проект — `Tests/TerritoryWars.Client.Tests.csproj`.
 
 | Файл | Что тестирует |
 |------|--------------|
 | `Tests/StrategyTests.cs` | Decide returns valid action type, handles empty cells, attack/expand/fortify/pass, defensive fallback, energy constraints |
+| `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults, путь лог-файла от имени игрока |
+| `Tests/JoinTests.cs` | Разбор join-ответов (201 → player+token, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered») |
+| `Tests/GameLoopTests.cs` | Игровой цикл на mock-API: завершение после max reconnects при HTTP 401, pass-ход без бесконечного опроса |
+| `Tests/ActionResponseTests.cs` | WaitForActionResponseAsync: timeout не считается принятым, ERROR из очереди, очистка очереди при реконнекте, `Dispose()` без зависания при безмолвном сервере (mock WS) |
 
 ## 10. Расхождения между клиентами
 
@@ -454,7 +504,14 @@ cd twclients/csharp && dotnet test
 
 ### 10.3 Приоритет действий в SimpleStrategy
 
-Все три клиента имеют одинаковый приоритет: attack → expand → fortify → pass (с defensive fallback при weakest_health <= 3).
+Эталонная стратегия одинакова у всех трёх клиентов и у серверного
+`simpleBot` (авторитетное описание — twclients/AGENTS §18.3). Решение
+делится на две ветки по здоровью слабейшей собственной клетки:
+
+| Ветка | Условие | Приоритет |
+|-------|---------|-----------|
+| Защитная | `health` слабейшей своей клетки ≤ 3 | fortify (энергия ≥ 2) → expand (энергия ≥ 1) → pass |
+| Обычная | слабейшая клетка > 3 | attack (энергия ≥ 2) → expand (энергия ≥ 1) → fortify слабейшей клетки (энергия ≥ 2) → pass |
 
 ## 11. Известные ограничения MVP
 
@@ -463,4 +520,4 @@ cd twclients/csharp && dotnet test
 3. Нет persistence, TLS, rate limiting, replay storage, admin authentication.
 4. Наблюдение раскрывает все клетки. Добавить fog-of-war при необходимости.
 5. Текущий ruleset намеренно мал. Нужен playtesting для баланса.
-6. Round coordinator использует bounded outbound queue. Клиент, который не потребляет события, disconnects.
+6. Round coordinator использует bounded outbound queue. Клиент, который не потребляет события, disconnects. Симметрично ограничен inbound: per-player лимит необработанных действий (§3.2, правило 2) — излишки отклоняются с ERROR, соединение не разрывается.

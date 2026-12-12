@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -23,6 +25,7 @@ func TestCreateBot_AllStrategies(t *testing.T) {
 		StrategyAggressive,
 		StrategyDefensive,
 		StrategyExpansion,
+		StrategySimple,
 	}
 	for _, s := range strategies {
 		agent, err := CreateBot("test-"+string(s), s, 42)
@@ -160,7 +163,7 @@ func TestExpansionBot_Decide(t *testing.T) {
 // --- BuildBotList ---
 
 func TestBuildBotList_Disabled(t *testing.T) {
-	agents, err := BuildBotList(false, 20)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: false, MaxPlayers: 20})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
@@ -170,7 +173,7 @@ func TestBuildBotList_Disabled(t *testing.T) {
 }
 
 func TestBuildBotList_FillsMaxPlayers(t *testing.T) {
-	agents, err := BuildBotList(true, 20)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 20})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
@@ -184,7 +187,7 @@ func TestBuildBotList_FillsMaxPlayers(t *testing.T) {
 }
 
 func TestBuildBotList_StrategyRotation(t *testing.T) {
-	agents, err := BuildBotList(true, 5)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 5})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
@@ -199,19 +202,53 @@ func TestBuildBotList_StrategyRotation(t *testing.T) {
 	}
 }
 
+// botRng returns the agent's private generator, or nil for strategies that
+// do not use randomness (simpleBot).
+func botRng(agent PlayerAgent) *rand.Rand {
+	switch b := agent.(type) {
+	case *randomBot:
+		return b.rng
+	case *aggressiveBot:
+		return b.rng
+	case *defensiveBot:
+		return b.rng
+	case *expansionBot:
+		return b.rng
+	default:
+		return nil
+	}
+}
+
+// TestBuildBotList_SeedUniqueness: every agent must own an independent
+// generator seeded with bot_seed+i (default 42) — checking name uniqueness
+// proves nothing about the seeds.
 func TestBuildBotList_SeedUniqueness(t *testing.T) {
-	agents, err := BuildBotList(true, 3)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 5})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
-	// Each bot should have a different seed (42, 43, 44), so decisions differ.
-	// We verify by checking names are unique.
-	names := make(map[string]bool)
-	for _, a := range agents {
-		names[a.Name()] = true
+	if len(agents) != 5 {
+		t.Fatalf("got %d agents, want 5", len(agents))
 	}
-	if len(names) != 3 {
-		t.Errorf("expected 3 unique names, got %d", len(names))
+	for i, a := range agents {
+		rng := botRng(a)
+		if _, ok := a.(*simpleBot); ok {
+			if rng != nil {
+				t.Errorf("agent %d (%s): simpleBot must not carry a generator", i, a.Name())
+			}
+			continue
+		}
+		if rng == nil {
+			t.Fatalf("agent %d (%s): expected a seeded generator", i, a.Name())
+		}
+		want := rand.New(rand.NewSource(int64(42 + i)))
+		for k := 0; k < 5; k++ {
+			if got, exp := rng.Int63(), want.Int63(); got != exp {
+				t.Errorf("agent %d (%s): draw %d = %d, want %d (seed must be 42+%d)",
+					i, a.Name(), k, got, exp, i)
+				break
+			}
+		}
 	}
 }
 
@@ -229,6 +266,9 @@ func TestBotStrategyConstants(t *testing.T) {
 	}
 	if StrategyExpansion != "expansion" {
 		t.Errorf("StrategyExpansion = %q, want %q", StrategyExpansion, "expansion")
+	}
+	if StrategySimple != "simple" {
+		t.Errorf("StrategySimple = %q, want %q", StrategySimple, "simple")
 	}
 }
 
@@ -250,5 +290,144 @@ func TestBot_DecideWithTimeout(t *testing.T) {
 	}
 	if action == nil {
 		t.Fatal("expected non-nil action")
+	}
+}
+
+// --- botPlayer decision timeout (twserver/AGENTS §6.1: per-bot timeout) ---
+
+// blockingAgent never returns until its context is cancelled.
+type blockingAgent struct{}
+
+func (blockingAgent) Name() string     { return "blocker" }
+func (blockingAgent) Strategy() string { return "blocking" }
+func (a blockingAgent) Decide(ctx context.Context, obs *game.Observation) (*game.Action, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// ignoringAgent hangs for up to 10s regardless of ctx (simulating a truly
+// stuck strategy) — the wrapper must still bound the decision so the bot
+// loop cannot block; the goroutine self-exits to avoid leaking in tests.
+type ignoringAgent struct{}
+
+func (ignoringAgent) Name() string     { return "hanger" }
+func (ignoringAgent) Strategy() string { return "hanging" }
+func (a ignoringAgent) Decide(ctx context.Context, obs *game.Observation) (*game.Action, error) {
+	time.Sleep(10 * time.Second)
+	return nil, fmt.Errorf("hanger finished late")
+}
+
+func TestBotPlayer_DecisionTimeout_BlockedByContext(t *testing.T) {
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
+	bp := newBotPlayer(blockingAgent{}, "p01", rm, engine, 100*time.Millisecond, &botLogger{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := bp.decide(ctx, &game.Observation{Turn: 0})
+	if err == nil {
+		t.Fatal("expected error for blocked decision")
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("decide blocked too long: %v", time.Since(start))
+	}
+}
+
+func TestBotPlayer_DecisionTimeout_HungStrategyTimedOut(t *testing.T) {
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
+	bp := newBotPlayer(ignoringAgent{}, "p01", rm, engine, 100*time.Millisecond, &botLogger{})
+
+	start := time.Now()
+	_, err := bp.decide(context.Background(), &game.Observation{Turn: 0})
+	if err == nil {
+		t.Fatal("expected timeout error for ctx-ignoring strategy")
+	}
+	if d := time.Since(start); d < 90*time.Millisecond || d > 1*time.Second {
+		t.Fatalf("decision timeout not enforced, elapsed=%v", d)
+	}
+}
+
+func TestBotPlayer_DecisionTimeout_NormalAgent(t *testing.T) {
+	agent, _ := CreateBot("simple-test", StrategySimple, 42)
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
+	bp := newBotPlayer(agent, "p01", rm, engine, 2*time.Second, &botLogger{})
+
+	action, err := bp.decide(context.Background(), &game.Observation{Turn: 0, Energy: 5})
+	if err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	if action == nil {
+		t.Fatal("expected non-nil action")
+	}
+}
+
+func TestBotPlayer_DefaultDecisionTimeout(t *testing.T) {
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 5, Height: 5})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
+	bp := newBotPlayer(ignoringAgent{}, "p01", rm, engine, 0, &botLogger{})
+	if bp.decisionTimeout != defaultBotDecisionTimeout {
+		t.Errorf("expected default %v, got %v", defaultBotDecisionTimeout, bp.decisionTimeout)
+	}
+}
+
+// TestBuildBotList_SeedFromConfig: bot_seed from config makes bot
+// decisions reproducible across runs — same seed, same observation,
+// same action (twserver AGENTS §6.2: воспроизводимость при одинаковом
+// seed).
+func TestBuildBotList_SeedFromConfig(t *testing.T) {
+	seed := int64(7)
+	cfg := &GameConfig{BotsEnabled: true, MaxPlayers: 5, BotSeed: &seed}
+	list1, err := BuildBotList(cfg)
+	if err != nil {
+		t.Fatalf("BuildBotList: %v", err)
+	}
+	list2, err := BuildBotList(cfg)
+	if err != nil {
+		t.Fatalf("BuildBotList: %v", err)
+	}
+	// Rotation: aggressive, defensive, expansion, random, simple.
+	// The random bot consumes its rng the most visibly.
+	b1, b2 := list1[3], list2[3]
+	if b1.Name() != "Bot-random-4" || b2.Name() != "Bot-random-4" {
+		t.Fatalf("expected Bot-random-4, got %s / %s", b1.Name(), b2.Name())
+	}
+	obs := &game.Observation{
+		Turn:          0,
+		Energy:        10,
+		ExpandTargets: []game.Point{{X: 1, Y: 0}, {X: 0, Y: 1}, {X: 2, Y: 2}, {X: 3, Y: 3}, {X: 4, Y: 4}},
+		AttackTargets: []game.Point{{X: 5, Y: 5}, {X: 6, Y: 6}},
+	}
+	ctx := context.Background()
+	a1, err := b1.Decide(ctx, obs)
+	if err != nil {
+		t.Fatalf("Decide 1: %v", err)
+	}
+	a2, err := b2.Decide(ctx, obs)
+	if err != nil {
+		t.Fatalf("Decide 2: %v", err)
+	}
+	if a1.Type != a2.Type {
+		t.Fatalf("same seed must reproduce action type: %s vs %s", a1.Type, a2.Type)
+	}
+	t1, t2 := "-", "-"
+	if a1.Target != nil {
+		t1 = fmt.Sprintf("%d,%d", a1.Target.X, a1.Target.Y)
+	}
+	if a2.Target != nil {
+		t2 = fmt.Sprintf("%d,%d", a2.Target.X, a2.Target.Y)
+	}
+	if t1 != t2 {
+		t.Fatalf("same seed must reproduce target: %s vs %s", t1, t2)
 	}
 }

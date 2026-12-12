@@ -4,7 +4,7 @@ C#-клиент для игрового сервера Territory Wars, реал�
 
 ## Назначение
 
-Этот клиент подключается к игровому серверу Territory Wars, получает наблюдения за состоянием игры и отправляет стратегические действия через WebSocket. Он демонстрирует, как построить ИИ-агента для игры на C# и .NET 10.
+Этот клиент подключается к игровому серверу Territory Wars, получает наблюдения за состоянием игры по HTTP и отправляет стратегические действия через WebSocket. Он демонстрирует, как построить ИИ-агента для игры на C# и .NET 10.
 
 ## Архитектура
 
@@ -37,7 +37,9 @@ C#-клиент для игрового сервера Territory Wars, реал�
 - **IGameStrategy.cs** — Интерфейс стратегии. Определяет, как бот принимает решение о действии каждый ход.
 - **SimpleStrategy.cs** — Стратегия по умолчанию: оборонительный режим при здоровье слабойшей клетки ≤ 3 (fortify → expand → pass), иначе attack → expand → fortify → pass.
 - **Models/** — Классы данных, соответствующие JSON-контракту сервера.
-- **Tests/** — Юнит-тесты логики стратегии. Исключены из сборки (`<Compile Remove="Tests\**" />` в csproj), тестового проекта нет — `dotnet test` их не выполняет.
+- **Tests/** — Юнит-тесты логики стратегии. Отдельный xUnit-проект
+  (`Tests/TerritoryWars.Client.Tests.csproj`, ProjectReference на основной проект);
+  запуск: `dotnet test Tests/`. Основной проект исключает `Tests/**` из своей сборки.
 
 ## Установка
 
@@ -49,7 +51,7 @@ C#-клиент для игрового сервера Territory Wars, реал�
 ### Сборка
 
 ```bash
-cd /apps/tw/twclients/csharp
+cd twclients/csharp
 dotnet restore
 dotnet publish --configuration Release
 ```
@@ -75,22 +77,23 @@ dotnet run -- --strategy Simple
 ### Запуск всех клиентов (Go + Python + C#)
 
 ```bash
+# Пути относительно корня репозитория. Если uv/dotnet не в PATH,
+# добавьте их заранее (расположение зависит от окружения).
+
 # Go-клиенты
-cd /apps/tw/twclients/golang
+cd twclients/golang
 for i in 1 2 3 4 5; do
   nohup ./bin/client --name "GoClient$i" &
 done
 
 # Python-клиенты
-cd /apps/tw/twclients/python
-export PATH="/root/.local/bin:$PATH"
+cd ../python
 for i in 1 2 3 4 5; do
   nohup uv run python main.py --name "PythonClient$i" &
 done
 
 # C#-клиенты
-cd /apps/tw/twclients/csharp
-export PATH="/opt/dotnet:$PATH"
+cd ../csharp
 for i in 1 2 3 4 5; do
   nohup dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "CSharpClient$i" --strategy simple &
 done
@@ -317,6 +320,7 @@ twclients/csharp/
 ├── config.json
 ├── Program.cs                    # Точка входа
 ├── Logger.cs                     # Двойной вывод: консоль + файл журнала
+├── Config.cs                     # Разрешение настроек (CLI > config/env > defaults)
 ├── Api/
 │   └── GameApiClient.cs          # HTTP + WebSocket-клиент
 ├── Game/
@@ -336,5 +340,10 @@ twclients/csharp/
 ├── build.sh / build.cmd          # Скрипты сборки
 ├── run.sh / run.cmd              # Скрипты запуска
 └── Tests/
-    └── StrategyTests.cs          # Юнит-тесты (исключены из билда, тестового проекта нет)
+    ├── StrategyTests.cs          # Юнит-тесты (xUnit)
+    ├── ConfigTests.cs            # Тесты ConfigLoader (xUnit)
+    ├── JoinTests.cs              # Разбор join-ответов, фатальные ошибки (xUnit)
+    ├── GameLoopTests.cs          # Игровой цикл на mock-API (xUnit)
+    ├── ActionResponseTests.cs    # Результат действия, mock WS (xUnit)
+    └── TerritoryWars.Client.Tests.csproj  # Тестовый проект
 ```

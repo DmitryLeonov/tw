@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -27,6 +28,12 @@ type Client struct {
 	playerName string
 	logger     *slog.Logger
 	timeout    time.Duration
+
+	// writeMu serializes every write to the active WebSocket connection.
+	// gorilla/websocket supports only one concurrent writer: action
+	// submissions run on the main goroutine while pong replies run inside
+	// the ping handler on the read goroutine (audit #52).
+	writeMu sync.Mutex
 }
 
 // New creates a Client ready to interact with the server.
@@ -53,6 +60,11 @@ func (c *Client) SetTimeout(timeout time.Duration) {
 	}
 	c.timeout = timeout
 	c.httpClient.Timeout = timeout
+}
+
+// Timeout returns the current HTTP/WebSocket timeout.
+func (c *Client) Timeout() time.Duration {
+	return c.timeout
 }
 
 // NewWithLogger creates a Client with a custom logger.
@@ -130,38 +142,10 @@ func (c *Client) GetObservation(ctx context.Context) (*models.Observation, error
 	return &obs, nil
 }
 
-// SubmitAction sends an action message to the server via HTTP.
-// This is a fallback for when WebSocket is unavailable.
-func (c *Client) SubmitAction(ctx context.Context, msg models.ActionMessage) error {
-	url := fmt.Sprintf("%s/api/v1/action", c.baseURL)
-	payload, err := json.Marshal(msg)
-	if err != nil {
-		return fmt.Errorf("marshaling action: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("creating action request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.token)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("action request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("action failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	return nil
-}
-
 // SubmitActionWebSocket sends an action message via the WebSocket connection.
 func (c *Client) SubmitActionWebSocket(conn *websocket.Conn, msg models.ActionMessage) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if err := conn.WriteJSON(msg); err != nil {
 		return fmt.Errorf("writing action to WebSocket: %w", err)
 	}
@@ -226,7 +210,9 @@ func (c *Client) ConnectWebSocket(ctx context.Context) (*websocket.Conn, error) 
 		wsFullURL = "ws://" + fullURL[len("http://"):]
 	}
 
-	c.logger.Info("WebSocket URL", "url", wsFullURL)
+	// Never log the full URL: it carries ?token=..., and tokens must not
+	// appear in stdout or log files. Log only the token-free endpoint.
+	c.logger.Info("WebSocket URL", "url", strings.Split(wsFullURL, "?")[0])
 
 	dialer := websocket.Dialer{
 		HandshakeTimeout: c.timeout,
@@ -238,8 +224,12 @@ func (c *Client) ConnectWebSocket(ctx context.Context) (*websocket.Conn, error) 
 	}
 
 	// Respond to server pings with pongs so the server doesn't
-	// close the connection due to read deadline expiry.
+	// close the connection due to read deadline expiry. The handler runs
+	// on the read goroutine, so its write goes through the same mutex as
+	// action submissions (gorilla allows a single writer, audit #52).
 	conn.SetPingHandler(func(message string) error {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
 		return conn.WriteMessage(websocket.PongMessage, []byte(message))
 	})
 

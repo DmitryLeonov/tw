@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
-import time
+import re
 from typing import Any, Dict, Optional
 
 import asyncio
 import httpx
 import websockets
+from websockets.asyncio.client import ClientConnection
 
 from .models import (
     ActionMessage,
@@ -19,6 +20,15 @@ from .models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def redact_ws_url(ws_url: str) -> str:
+    """Hide the token value in a WebSocket URL so it is safe to log.
+
+    The connect URL carries the player token as a query parameter; logging
+    it verbatim writes the credential to every log file (audit #46).
+    """
+    return re.sub(r"([?&]token=)[^&]*", r"\1***", ws_url)
 
 
 class GameApiClient:
@@ -34,10 +44,17 @@ class GameApiClient:
             await client.close()
     """
 
-    def __init__(self, base_url: str, token: str, timeout: float = 10.0) -> None:
+    def __init__(self, base_url: str, token: str, timeout: float = 10.0,
+                 player_name: str = "", websocket_url: str = "/ws") -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        # Player name is kept for re-joining with a fresh token after the
+        # server invalidated the old one (StopGame, elimination).
+        self.player_name = player_name
+        # WebSocket path comes from the join response; hardcoding "/ws"
+        # ignored a server-provided path (audit #88, parity with Go).
+        self.websocket_url = websocket_url or "/ws"
         self._http_client = httpx.Client(timeout=timeout)
         self._ws = None
 
@@ -65,11 +82,16 @@ class GameApiClient:
         resp = self._http_client.post(f"{self.base_url}/api/v1/join", json=payload)
         if resp.status_code in (200, 201):
             data = resp.json()
-            return JoinResponse(
+            result = JoinResponse(
                 player_id=data["player_id"],
                 token=data["token"],
                 websocket_url=data.get("websocket_url", "/ws"),
             )
+            # Keep the client usable with the fresh token straight away
+            # (re-join after StopGame invalidates the old one).
+            self.token = result.token
+            self.websocket_url = result.websocket_url or "/ws"
+            return result
         raise RuntimeError(f"join failed with status {resp.status_code}: {resp.text}")
 
     def get_observation(self) -> Observation:
@@ -92,7 +114,7 @@ class GameApiClient:
     # WebSocket
     # ------------------------------------------------------------------
 
-    async def connect(self) -> websockets.WebSocketClientProtocol:
+    async def connect(self) -> ClientConnection:
         """Open a WebSocket connection to the server.
 
         The connection URL is built from the base_url and the websocket_url
@@ -107,7 +129,9 @@ class GameApiClient:
             self._ws = None
         
         ws_url = self._build_ws_url()
-        logger.info("Connecting to WebSocket %s", ws_url)
+        # The token must never reach the logs (twclients §12) — the
+        # connection uses the full URL, the log line gets a redacted one.
+        logger.info("Connecting to WebSocket %s", redact_ws_url(ws_url))
         ws = await websockets.connect(
             ws_url,
             ping_interval=20,
@@ -153,23 +177,6 @@ class GameApiClient:
             self._ws = None
             return None
 
-    async def wait_for_event(self, timeout: float = 5.0) -> Optional[Event]:
-        """Wait for a single WebSocket event with a short timeout.
-
-        Used by the game loop to poll for events without blocking for too long.
-        """
-        if self._ws is None:
-            return None
-        try:
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=timeout)
-            return Event.from_json(raw)
-        except asyncio.TimeoutError:
-            return None
-        except websockets.exceptions.ConnectionClosed as exc:
-            logger.warning("WebSocket closed: %s", exc)
-            self._ws = None
-            return None
-
     async def close(self) -> None:
         """Close the HTTP client and WebSocket connection."""
         if self._ws is not None:
@@ -186,9 +193,12 @@ class GameApiClient:
     # ------------------------------------------------------------------
 
     def _build_ws_url(self) -> str:
-        """Convert http://host:port to ws://host:port and append websocket path."""
+        """Convert http://host:port to ws://host:port and append the
+        websocket path reported by the server at join time."""
         scheme = self.base_url.split("://")[0]
         ws_scheme = "ws" if scheme == "http" else "wss"
         host_port = self.base_url.split("://", 1)[1]
-        ws_path = "/ws"
+        ws_path = self.websocket_url or "/ws"
+        if not ws_path.startswith("/"):
+            ws_path = "/" + ws_path
         return f"{ws_scheme}://{host_port}{ws_path}?token={self.token}"

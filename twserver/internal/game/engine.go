@@ -30,14 +30,20 @@ type Engine struct {
 	roundStarted  time.Time
 
 	// turnChanged is recreated after every resolution. Callers must use
-	// TurnSignal() to get a fresh channel each time.
-	turnChanged   chan struct{}
-	turnChangedMu sync.Mutex // protects turnChanged creation/closure
+	// TurnSignal() to get a fresh channel each time. It is guarded by
+	// e.mu together with turn so that TurnSignal can hand out a
+	// consistent (turn, signal) pair — resolveLocked already holds e.mu
+	// when it closes and swaps the channel (audit #40).
+	turnChanged chan struct{}
 }
 
 func NewEngine(cfg Config) *Engine {
-	if cfg.MaxPlayers < 2 {
-		cfg.MaxPlayers = 30
+	// Lower bound 1: an explicit max_players: 1 is a legitimate solo match
+	// (useful for tests/debugging) and must be honoured. Only invalid
+	// values (< 1) are clamped — previously they were silently replaced
+	// by 30, turning a misconfigured max_players into a 30-slot match.
+	if cfg.MaxPlayers < 1 {
+		cfg.MaxPlayers = 1
 	}
 	if cfg.MaxTurns <= 0 {
 		cfg.MaxTurns = 200
@@ -65,13 +71,21 @@ func NewEngine(cfg Config) *Engine {
 func (e *Engine) initMap() {
 	for y := 0; y < e.cfg.Height; y++ {
 		for x := 0; x < e.cfg.Width; x++ {
-			kind := "normal"
-			if (x*17+y*31)%37 == 0 {
-				kind = "resource"
-			}
-			e.cells[Point{x, y}] = &Cell{X: x, Y: y, Health: 3, Type: kind}
+			e.cells[Point{x, y}] = &Cell{X: x, Y: y, Health: 3, Type: initialCellType(x, y)}
 		}
 	}
+}
+
+// initialCellType is the single source of truth for the map layout: a cell's
+// type before any player touched it. Reset, ClearPlayers and RemovePlayer
+// restore cells through this function so a base or a conquered cell can never
+// permanently overwrite the underlying terrain (resource income depends on
+// Type == "resource", twserver/AGENTS §3.1).
+func initialCellType(x, y int) string {
+	if (x*17+y*31)%37 == 0 {
+		return "resource"
+	}
+	return "normal"
 }
 
 func (e *Engine) Join(name string) (*Player, error) {
@@ -83,8 +97,6 @@ func (e *Engine) Join(name string) (*Player, error) {
 	if len(e.players) >= e.cfg.MaxPlayers {
 		return nil, errors.New("match is full")
 	}
-	// Registration is closed after the first turn starts (turn > 0).
-	// Pending actions from early joiners are still accepted.
 	if name == "" {
 		return nil, errors.New("player name is required")
 	}
@@ -102,13 +114,21 @@ func (e *Engine) Join(name string) (*Player, error) {
 	}
 	positions := spawnPositions(e.cfg.Width, e.cfg.Height, e.cfg.MaxPlayers)
 	pos := positions[n]
-	p := &Player{ID: id, Name: name, Token: token, X: pos.X, Y: pos.Y, Energy: 5, Connected: false}
+	p := &Player{ID: id, Name: name, Token: token, X: pos.X, Y: pos.Y, Energy: initialEnergy, Connected: false}
 	e.players[id] = p
 	e.tokenToPlayer[token] = id
 	cell := e.cells[pos]
-	cell.Owner, cell.Health, cell.Type = id, 5, "base"
+	cell.Owner, cell.Health, cell.Type = id, baseCellHealth, "base"
 	return clonePlayer(p), nil
 }
+
+const (
+	// initialEnergy is the energy every participant starts a match with
+	// (Join and Reset keep these values in lockstep).
+	initialEnergy = 5
+	// baseCellHealth is the health of a player's base cell.
+	baseCellHealth = 5
+)
 
 func spawnPositions(w, h, count int) []Point {
 	out := make([]Point, 0, count)
@@ -155,9 +175,9 @@ func (e *Engine) Observation(playerID string) (*Observation, error) {
 		Width: e.cfg.Width, Height: e.cfg.Height, Energy: p.Energy, Score: p.Score,
 		AvailableActions: []string{"expand", "attack", "fortify", "pass"},
 		Cells:            make([]Cell, 0, len(e.cells)), Players: make([]PublicPlayer, 0, len(e.players)),
-		ExpandTargets:    e.expandTargets(playerID),
-		AttackTargets:    e.attackTargets(playerID),
-		FortifyTargets:   e.fortifyTargets(playerID),
+		ExpandTargets:  e.expandTargets(playerID),
+		AttackTargets:  e.attackTargets(playerID),
+		FortifyTargets: e.fortifyTargets(playerID),
 	}
 	for _, c := range e.cells {
 		o.Cells = append(o.Cells, *c)
@@ -168,8 +188,13 @@ func (e *Engine) Observation(playerID string) (*Observation, error) {
 		}
 		return o.Cells[i].Y < o.Cells[j].Y
 	})
+	territory := e.territoryCountsLocked()
 	for _, other := range e.players {
-		o.Players = append(o.Players, PublicPlayer{ID: other.ID, X: other.X, Y: other.Y, Score: other.Score, Connected: other.Connected, Eliminated: other.Eliminated})
+		o.Players = append(o.Players, PublicPlayer{
+			ID: other.ID, Name: other.Name, X: other.X, Y: other.Y, Score: other.Score,
+			Energy: other.Energy, Territory: territory[other.ID],
+			Connected: other.Connected, Eliminated: other.Eliminated,
+		})
 	}
 	sort.Slice(o.Players, func(i, j int) bool { return o.Players[i].ID < o.Players[j].ID })
 	return o, nil
@@ -194,6 +219,12 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 	if _, ok := e.players[playerID]; !ok {
 		return &SubmitResult{Turn: e.turn, RejectError: errors.New("unknown player")}
 	}
+	if e.players[playerID].Eliminated {
+		// Eliminated players are skipped by the resolver, so accepting
+		// their actions would only fake an "accepted" response and, with
+		// the early-resolution count below, stall the turn (audit #41).
+		return &SubmitResult{Turn: e.turn, RejectError: errors.New("player is eliminated")}
+	}
 	if msg.Type != "ACTION" {
 		return &SubmitResult{Turn: e.turn, RejectError: errors.New("message type must be ACTION")}
 	}
@@ -210,8 +241,19 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 	action := msg.Actions[0]
 	e.pending[playerID] = action
 
-	// If all players have submitted, resolve immediately.
-	if len(e.pending) == len(e.players) {
+	// If all players that can still act have submitted, resolve
+	// immediately. Eliminated players never submit again (rejected above),
+	// so counting them in the total would disable early resolution for
+	// the rest of the match — every turn would wait the full TurnDelay
+	// (audit #41). active == 0 cannot submit, so it stays on the timeout
+	// path.
+	active := 0
+	for _, p := range e.players {
+		if !p.Eliminated {
+			active++
+		}
+	}
+	if active > 0 && len(e.pending) == active {
 		e.resolveTurnLocked()
 	}
 
@@ -224,6 +266,11 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 
 // ResolveExpiredTurn resolves the current turn if the timeout has elapsed.
 // Returns true if a resolution actually happened (prevents double-resolution).
+// A turn with NO submitted actions resolves as well: players that did not act
+// simply pass. A turn must never wait forever for the first action — an idle
+// game would otherwise deadlock the event loop (twserver AGENTS §5).
+// Double resolution is prevented by the roundStarted timestamp, which
+// resolveTurnLocked refreshes on every resolution.
 func (e *Engine) ResolveExpiredTurn() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -233,13 +280,34 @@ func (e *Engine) ResolveExpiredTurn() bool {
 	if time.Since(e.roundStarted) < e.cfg.TurnDelay {
 		return false
 	}
-	// Only resolve if there are pending actions (i.e. the turn hasn't been
-	// resolved already).
-	if len(e.pending) == 0 {
-		return false
-	}
 	e.resolveTurnLocked()
 	return true
+}
+
+// BeginRound restarts the round clock for the current (not yet resolved)
+// turn. The event loop calls it when it enters the main loop at game start
+// so that the first turn gets a full TurnDelay window instead of resolving
+// immediately against the stale timestamp left by engine creation or Join.
+func (e *Engine) BeginRound() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.roundStarted = time.Now()
+}
+
+// ResumeRoundClock shifts the round start timestamp forward by the time the
+// match spent paused, so a paused match does not burn its turn window, and
+// returns the time left before the current turn expires. The RoundManager
+// calls it on resume and re-arms its deadline with the returned remainder
+// (twserver/AGENTS §4).
+func (e *Engine) ResumeRoundClock(pausedFor time.Duration) time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.roundStarted = e.roundStarted.Add(pausedFor)
+	remaining := e.cfg.TurnDelay - time.Since(e.roundStarted)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
 }
 
 func (e *Engine) resolveTurnLocked() {
@@ -265,6 +333,10 @@ func (e *Engine) resolveTurnLocked() {
 		r := e.applyActionLocked(p, a)
 		e.results = append(e.results, r)
 	}
+	// Players that ended the round owning no cells are eliminated: they
+	// skip action resolution and energy income from now on (the checks
+	// above and below already honor the flag).
+	e.updateEliminationLocked()
 	for _, p := range e.players {
 		if !p.Eliminated {
 			income := 1
@@ -278,21 +350,41 @@ func (e *Engine) resolveTurnLocked() {
 				p.Energy = 20
 			}
 		}
-		p.Submitted = false
 	}
 	e.turn++
 	e.pending = make(map[string]Action)
 	e.roundStarted = time.Now()
 	if e.turn >= e.cfg.MaxTurns {
 		e.gameOver = true
+		// Registration closes when the match ends; StopGame/Reset reopen
+		// it (ResetStopped). Join answers "game stopped — restart to play
+		// again" in the window between game over and stop.
+		e.stopped = true
 	}
 
-	// Signal turn completion. Use the mutex to prevent races with
-	// TurnSignal() callers who may be reading the channel.
-	e.turnChangedMu.Lock()
+	// Signal turn completion: close the current channel and swap in a
+	// fresh one. This runs under e.mu (held by the resolver), and
+	// TurnSignal/WaitForTurn read the channel under e.mu too, so the
+	// (turn, signal) pair handed to callers never straddles a resolution
+	// (audit #40).
 	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
-	e.turnChangedMu.Unlock()
+}
+
+// updateEliminationLocked marks registered players that own no cells as
+// eliminated. Callers must hold e.mu (write).
+func (e *Engine) updateEliminationLocked() {
+	owned := make(map[string]int, len(e.players))
+	for _, c := range e.cells {
+		if c.Owner != "" {
+			owned[c.Owner]++
+		}
+	}
+	for _, p := range e.players {
+		if owned[p.ID] == 0 {
+			p.Eliminated = true
+		}
+	}
 }
 
 func (e *Engine) applyActionLocked(p *Player, a Action) Result {
@@ -445,16 +537,24 @@ func (e *Engine) fortifyTargets(playerID string) []Point {
 	return targets
 }
 
-func (e *Engine) Leaderboard() []PublicPlayer {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	// Count territory per player.
+// territoryCountsLocked counts cells owned by each player. Callers must hold
+// at least the read lock. Shared by Observation and Leaderboard so the two
+// views can never disagree about territory (twserver/AGENTS §3).
+func (e *Engine) territoryCountsLocked() map[string]int {
 	territory := make(map[string]int, len(e.players))
 	for _, c := range e.cells {
 		if c.Owner != "" {
 			territory[c.Owner]++
 		}
 	}
+	return territory
+}
+
+func (e *Engine) Leaderboard() []PublicPlayer {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	// Count territory per player.
+	territory := e.territoryCountsLocked()
 	out := make([]PublicPlayer, 0, len(e.players))
 	for _, p := range e.players {
 		out = append(out, PublicPlayer{
@@ -472,19 +572,37 @@ func (e *Engine) Leaderboard() []PublicPlayer {
 	return out
 }
 
-func (e *Engine) Status() map[string]any {
+func (e *Engine) Status() Status {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return map[string]any{"match_id": e.matchID, "turn": e.turn, "max_turns": e.cfg.MaxTurns, "game_over": e.gameOver, "players": len(e.players), "max_players": e.cfg.MaxPlayers, "pending_actions": len(e.pending)}
+	return Status{
+		MatchID:        e.matchID,
+		Turn:           e.turn,
+		MaxTurns:       e.cfg.MaxTurns,
+		GameOver:       e.gameOver,
+		Players:        len(e.players),
+		MaxPlayers:     e.cfg.MaxPlayers,
+		PendingActions: len(e.pending),
+	}
 }
 
-// Players returns a copy of the players map.
+// Turn returns the current turn number.
+func (e *Engine) Turn() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.turn
+}
+
+// Players returns a snapshot of the players map. The returned Player
+// values are copies — mutating them cannot affect engine state, so the
+// live internal pointers are never exposed (AGENTS §5).
 func (e *Engine) Players() map[string]*Player {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	out := make(map[string]*Player, len(e.players))
 	for k, v := range e.players {
-		out[k] = v
+		cp := *v
+		out[k] = &cp
 	}
 	return out
 }
@@ -507,16 +625,14 @@ func randomHex(n int) string {
 }
 
 // TurnSignal returns the current turn number and a channel that is closed
-// when that turn resolves. The caller must call this again after the channel
-// closes to get the next turn's signal channel.
+// when that turn resolves. The pair comes from a single snapshot of e.mu,
+// so the channel always belongs to the returned turn (audit #40). The
+// caller must call this again after the channel closes to get the next
+// turn's signal channel.
 func (e *Engine) TurnSignal() (int, <-chan struct{}) {
 	e.mu.RLock()
-	turn := e.turn
-	e.mu.RUnlock()
-	e.turnChangedMu.Lock()
-	ch := e.turnChanged
-	e.turnChangedMu.Unlock()
-	return turn, ch
+	defer e.mu.RUnlock()
+	return e.turn, e.turnChanged
 }
 
 // WaitForTurn blocks until the engine's turn is greater than the given turn.
@@ -524,13 +640,11 @@ func (e *Engine) WaitForTurn(turn int, ctx context.Context) {
 	for {
 		e.mu.RLock()
 		current := e.turn
+		ch := e.turnChanged
 		e.mu.RUnlock()
 		if current > turn {
 			return
 		}
-		e.turnChangedMu.Lock()
-		ch := e.turnChanged
-		e.turnChangedMu.Unlock()
 		select {
 		case _, ok := <-ch:
 			if !ok {
@@ -580,25 +694,38 @@ func (e *Engine) Reset() {
 	e.results = nil
 	e.roundStarted = time.Now()
 
-	// Recreate turnChanged channel.
-	e.turnChangedMu.Lock()
+	// Recreate turnChanged channel (under e.mu, like every other access
+	// to it — audit #40). Waiters on the old channel get their close.
 	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
-	e.turnChangedMu.Unlock()
 
-	// Reset all cells to initial state.
+	// Reset all cells to their true initial state: ownership and health are
+	// cleared AND the underlying terrain type is restored. Without the type
+	// restore a cell that once hosted a base stays "base" forever, silently
+	// deleting a resource from the map (income counts Type == "resource").
 	for y := 0; y < e.cfg.Height; y++ {
 		for x := 0; x < e.cfg.Width; x++ {
-			p := Point{x, y}
-			cell := e.cells[p]
+			cell := e.cells[Point{x, y}]
 			cell.Owner = ""
 			cell.Health = 3
+			cell.Type = initialCellType(x, y)
 		}
 	}
 
-	// Reset players: keep them, but reset scores.
+	// Reset players: keep them, but reset scores and elimination
+	// (cells are restored to initial state above).
 	for _, p := range e.players {
 		p.Score = 0
+		p.Eliminated = false
+		p.Energy = initialEnergy
+		// Re-establish the base cell the player received at Join: without
+		// it every kept player owns zero cells and the first resolution
+		// eliminates the whole match.
+		if cell := e.cells[Point{p.X, p.Y}]; cell != nil {
+			cell.Owner = p.ID
+			cell.Health = baseCellHealth
+			cell.Type = "base"
+		}
 	}
 }
 
@@ -624,6 +751,34 @@ func (e *Engine) ClearTokens() {
 	e.tokenToPlayer = make(map[string]string)
 }
 
+// RemovePlayer drops one participant from the match and releases the cells
+// they owned. It exists to undo a failed registration (built-in bot startup
+// rollback): a half-registered player would occupy a slot, hold a token and
+// keep the engine waiting for an action that can never arrive
+// (twserver/AGENTS §3.1). Returns false when the player does not exist.
+func (e *Engine) RemovePlayer(playerID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p := e.players[playerID]
+	if p == nil {
+		return false
+	}
+	delete(e.players, playerID)
+	if p.Token != "" {
+		delete(e.tokenToPlayer, p.Token)
+	}
+	delete(e.pending, playerID)
+	for _, c := range e.cells {
+		if c.Owner == playerID {
+			c.Owner = ""
+			// Release the cell with its original terrain: a former base
+			// must not stay "base" on a resource cell forever.
+			c.Type = initialCellType(c.X, c.Y)
+		}
+	}
+	return true
+}
+
 // ClearPlayers removes all players and resets cells to initial state.
 // Used before restarting bots after a stop/reset.
 func (e *Engine) ClearPlayers() {
@@ -637,21 +792,21 @@ func (e *Engine) ClearPlayers() {
 	e.gameOver = false
 	e.roundStarted = time.Now()
 
-	e.turnChangedMu.Lock()
+	// Recreate turnChanged channel under e.mu (audit #40). The select
+	// guards against a double close if the channel was already closed.
 	select {
 	case <-e.turnChanged:
 	default:
 		close(e.turnChanged)
 	}
 	e.turnChanged = make(chan struct{})
-	e.turnChangedMu.Unlock()
 
 	for y := 0; y < e.cfg.Height; y++ {
 		for x := 0; x < e.cfg.Width; x++ {
-			p := Point{x, y}
-			cell := e.cells[p]
+			cell := e.cells[Point{x, y}]
 			cell.Owner = ""
 			cell.Health = 3
+			cell.Type = initialCellType(x, y)
 		}
 	}
 }

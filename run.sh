@@ -8,6 +8,7 @@
 #   ./run.sh --no-python  # skip Python clients
 #   ./run.sh --no-csharp  # skip C# clients
 #   ./run.sh --no-bots    # server without bots (clients play)
+#   ./run.sh --force-start # start the game after clients register
 #   ./run.sh --no-browser # do not open the viewer in the default browser
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -99,10 +100,19 @@ if [ "$RUN_GO" = true ]; then
 fi
 
 # Build the C# client if dotnet is available (run.sh launches the published DLL).
+# Output must NOT be suppressed: a failed build used to be indistinguishable
+# from success, and the launch below would then run a STALE DLL (publish
+# keeps old artifacts). On failure, skip C# clients entirely.
 if [ "$RUN_CSHARP" = true ] && [ -n "$DOTNET_BIN" ]; then
   echo "=== Building C# client ==="
   cd "$CLIENTS_DIR/csharp"
-  "$DOTNET_BIN" publish -c Release > /dev/null 2>&1 || echo "WARNING: C# build failed, C# clients will be skipped"
+  if ! "$DOTNET_BIN" publish -c Release; then
+    echo "ERROR: C# build failed — C# clients will be skipped (stale DLL is NOT launched)." >&2
+    RUN_CSHARP=false
+  fi
+elif [ "$RUN_CSHARP" = true ]; then
+  echo "=== Skipping C# clients (dotnet not found) ==="
+  RUN_CSHARP=false
 fi
 
 # Start server
@@ -115,8 +125,12 @@ if [ "$RUN_BOTS" = true ]; then
   echo "Server PID: ${SERVER_PIDS[$SERVER_IDX]} (bots enabled)"
   SERVER_IDX=$((SERVER_IDX + 1))
 else
-  # No bots: start server without bots so external clients can join first
-  cat > /tmp/server_nobots.json <<EOF
+  # No bots: start server without bots so external clients can join first.
+  # The generated config lives next to the server's own config.json: relative
+  # paths inside it (results_dir, default "results") resolve against the
+  # config file's directory, so match records land in twserver/results for
+  # both launcher paths instead of the temp directory (audit #103).
+  cat > "$SERVER_DIR/server_nobots.json" <<EOF
 {
   "port": 8080,
   "max_players": 30,
@@ -124,10 +138,10 @@ else
   "width": 40,
   "height": 40,
   "turn_delay": "1s",
-  "bots": { "enabled": false }
+  "bots_enabled": false
 }
 EOF
-  nohup "$SERVER_BIN" -config /tmp/server_nobots.json &
+  nohup "$SERVER_BIN" -config "$SERVER_DIR/server_nobots.json" &
   SERVER_PIDS[$SERVER_IDX]=$!
   disown $!
   echo "Server PID: ${SERVER_PIDS[$SERVER_IDX]} (no bots — clients play)"
@@ -193,7 +207,7 @@ fi
 # Start C# clients (5 copies) — delayed because dotnet takes time to load
 if [ "$RUN_CSHARP" = true ]; then
   if [ -f "$CLIENTS_DIR/csharp/bin/Release/net10.0/publish/TerritoryWars.Client.dll" ]; then
-    echo "=== Starting $NUM_CSHARP C# clients (delayed 5s) ==="
+    echo "=== Starting $NUM_CSHARP C# clients (delayed 15s for dotnet startup) ==="
     sleep 15
     cd "$CLIENTS_DIR/csharp"
     for i in $(seq 1 $NUM_CSHARP); do
@@ -247,7 +261,7 @@ while true; do
   echo "  2) stop   — stop the game"
   echo "  3) pause  — pause the game"
   echo "  4) resume — resume the game"
-  echo "  5) state  — show game state"
+  echo "  5) state  — show game state (viewer snapshot)"
   echo "  6) leaderboard — show leaderboard"
   echo "  q) quit   — stop all processes"
   echo ""
@@ -271,7 +285,9 @@ while true; do
       curl -s -m 10 -X POST "$SERVER_URL/api/v1/resume" && echo " OK" || echo " FAIL"
       ;;
     5)
-      curl -s -m 10 "$SERVER_URL/api/v1/state" 2>/dev/null | python3 -m json.tool 2>/dev/null || curl -s -m 10 "$SERVER_URL/api/v1/state"
+      # /api/v1/state needs a player Bearer token; the viewer snapshot is
+      # the auth-free read-only view of the same board.
+      curl -s -m 10 "$SERVER_URL/api/v1/viewer/state" 2>/dev/null | python3 -m json.tool 2>/dev/null || curl -s -m 10 "$SERVER_URL/api/v1/viewer/state"
       ;;
     6)
       curl -s -m 10 "$SERVER_URL/api/v1/leaderboard" 2>/dev/null | python3 -m json.tool 2>/dev/null || curl -s -m 10 "$SERVER_URL/api/v1/leaderboard"

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Optional
 
 from .api import GameApiClient
@@ -12,6 +11,29 @@ from .models import ActionMessage, Event, Observation
 from .strategy import IGameStrategy
 
 logger = logging.getLogger(__name__)
+
+
+class _Disconnected:
+    """Sentinel type: the WebSocket itself was lost.
+
+    Distinct from None, which means "no event arrived within the timeout
+    but the connection is alive". A bare string sentinel could collide
+    with data (audit #57)."""
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
+        return "<disconnected>"
+
+
+# Returned by _wait_for_observation when the connection is gone.
+DISCONNECTED = _Disconnected()
+
+# Pause between failed reconnect attempts in _recover. All three
+# reference clients use the same 2 s backoff (Go loop.go, C#
+# GameLoop.cs) so that with the default max_retries=10 every client
+# exits ~20 s after the server disappears — none of them can survive
+# into the next server run. The retries used to run back-to-back and
+# the Python client died ~1 s after a server shutdown (audit #102).
+RECONNECT_DELAY_SECONDS = 2.0
 
 
 class GameLoop:
@@ -36,14 +58,21 @@ class GameLoop:
         max_reconnects = self.max_retries
         reconnects = 0
 
-        # --- Connect ---
-        self._ws = await self.api_client.connect()
-        logger.info("WebSocket connected")
-
+        # Everything from the first connect on must run inside the
+        # try/finally: a failing initial connect() used to skip the
+        # finally and leak the HTTP client / sockets (audit #88).
         try:
+            # --- Connect ---
+            self._ws = await self.api_client.connect()
+            logger.info("WebSocket connected")
             # --- Receive initial events until we get an OBSERVATION ---
             observation = await self._wait_for_observation()
-            if observation is None:
+            if observation is DISCONNECTED:
+                logger.warning("Connection lost before the first observation")
+                observation = await self._recover(reconnects, max_reconnects)
+                if observation is None:
+                    return
+            elif observation is None:
                 logger.error("Failed to receive initial observation")
                 return
 
@@ -57,14 +86,10 @@ class GameLoop:
 
             # --- Main loop ---
             while not observation.game_over:
-                # Wait for game to start (turn > 0) before sending actions.
-                if observation.turn == 0:
-                    logger.info("Waiting for game to start (turn 0)...")
-                    await asyncio.sleep(1)
-                    observation = await self._wait_for_observation()
-                    if observation is None:
-                        return
-                    continue
+                # Turn 0 is the first playable turn: the engine accepts
+                # actions for it even before the game starts (they wait in
+                # the action queue until start). Do NOT wait for turn > 0 —
+                # that would hand bots a free first turn (AGENTS §6).
 
                 # Decide action
                 action = self.strategy.decide(observation)
@@ -74,19 +99,11 @@ class GameLoop:
                 success = await self.api_client.submit_action(msg)
                 if not success:
                     logger.error("Failed to submit action — reconnecting")
-                    reconnects += 1
-                    if reconnects >= max_reconnects:
-                        logger.info("Max reconnects reached (%d), stopping", max_reconnects)
+                    observation = await self._recover(reconnects, max_reconnects)
+                    if observation is None:
                         return
-                    try:
-                        self._ws = await self.api_client.connect()
-                        observation = await self._wait_for_observation()
-                        if observation is None:
-                            return
-                        reconnects = 0
-                        continue
-                    except Exception:
-                        return
+                    reconnects = 0
+                    continue
 
                 logger.info(
                     "Turn %d: submitted %s action (target=%s)",
@@ -96,22 +113,22 @@ class GameLoop:
                 )
 
                 # Wait for turn resolution and next observation
-                observation = await self._wait_for_observation()
-                if observation is None:
-                    logger.warning("Lost connection or timeout — attempting recovery")
-                    reconnects += 1
-                    if reconnects >= max_reconnects:
-                        logger.info("Max reconnects reached (%d), stopping", max_reconnects)
+                next_obs = await self._wait_for_observation()
+                if next_obs is DISCONNECTED:
+                    logger.warning("Connection lost — attempting recovery")
+                    observation = await self._recover(reconnects, max_reconnects)
+                    if observation is None:
                         return
-                    try:
-                        self._ws = await self.api_client.connect()
-                        observation = await self._wait_for_observation()
-                        if observation is None:
-                            return
-                        reconnects = 0
-                        continue
-                    except Exception:
-                        return
+                    reconnects = 0
+                    continue
+                if next_obs is None:
+                    # Event timeout, ws is alive — keep the previous
+                    # observation and keep waiting. Overwriting it with
+                    # None made the loop condition raise AttributeError on
+                    # the sentinel (audit #87).
+                    continue
+
+                observation = next_obs
 
                 logger.info(
                     "Turn %d complete: score=%d energy=%d game_over=%s",
@@ -128,17 +145,105 @@ class GameLoop:
         finally:
             await self.api_client.close()
 
-    async def _wait_for_observation(self) -> Optional[Observation]:
+    async def _recover(self, reconnects: int, max_reconnects: int) -> Optional[Observation]:
+        """Reconnect until a fresh Observation arrives (audit #87).
+
+        _reconnect returns the result of _wait_for_observation, which may
+        be the DISCONNECTED sentinel when the fresh WebSocket died again
+        while waiting. Callers used to check only for None and then read
+        .game_over/.turn on the sentinel — AttributeError instead of a
+        retry. Every attempt, including the ones that end DISCONNECTED,
+        counts against max_reconnects. Returns the Observation, or None
+        when the loop must stop.
+        """
+        while True:
+            reconnects += 1
+            if reconnects >= max_reconnects:
+                logger.info("Max reconnects reached (%d), stopping", max_reconnects)
+                return None
+            observation = await self._reconnect()
+            if observation is None:
+                return None
+            if observation is not DISCONNECTED:
+                return observation
+            logger.warning("Still disconnected after recovery — retrying")
+            await asyncio.sleep(RECONNECT_DELAY_SECONDS)
+
+    async def _reconnect(self) -> Optional[Observation]:
+        """Recover after a lost WebSocket connection.
+
+        Flow required by twclients/AGENTS.md §13: on WS loss check
+        game_over via HTTP first. During a match the server keeps a
+        disconnected player registered with its token alive
+        (twserver/AGENTS §15), so when the state check succeeds the
+        WebSocket is reconnected with the SAME token — an unconditional
+        re-join would hit "player name ... already registered" and kill
+        the client after a single recoverable disconnect (audit #47).
+        Only when the token was invalidated (StopGame) does the client
+        re-join for a fresh one.
+        Returns the next Observation, the DISCONNECTED sentinel when the
+        fresh connection was lost again (also on retryable join/connect
+        errors), or None to stop the loop.
+        """
+        token_valid = False
+        try:
+            obs = self.api_client.get_observation()
+            if obs.game_over:
+                logger.info("Game is over — stopping")
+                return obs
+            token_valid = True
+        except Exception as exc:
+            logger.info("State check failed (token invalidated?) %s", exc)
+
+        rejoined = False
+        if not token_valid:
+            try:
+                self.api_client.join(self.api_client.player_name)
+                rejoined = True
+            except Exception as exc:
+                message = str(exc).lower()
+                # Fatal re-join rejections (twclients/AGENTS §13.2): the
+                # server will not accept this client again in this match.
+                if ("game stopped" in message or "match is full" in message
+                        or "already registered" in message
+                        or "game already started" in message):
+                    logger.info("Cannot re-join: %s", exc)
+                    return None
+                # Anything else (network error, timeout, transient 5xx)
+                # is retryable per §13.2: raising out of _reconnect let it
+                # escape run() and bypassed max_reconnects (audit #88).
+                # Return the sentinel so _recover counts the attempt and
+                # retries.
+                logger.warning("Re-join failed: %s", exc)
+                return DISCONNECTED
+
+        try:
+            self._ws = await self.api_client.connect()
+        except Exception as exc:
+            # Same rule as above: a failed WS handshake is recoverable and
+            # must count against max_reconnects, not crash run() (#88).
+            logger.warning("WebSocket connect failed: %s", exc)
+            return DISCONNECTED
+        if rejoined:
+            logger.info("Re-joined and reconnected to WebSocket")
+        else:
+            logger.info("Reconnected to WebSocket with the existing token")
+        return await self._wait_for_observation()
+
+    async def _wait_for_observation(self) -> "Observation | None | _Disconnected":
         """Receive WebSocket events until an OBSERVATION is found.
 
-        Returns the Observation, or None on error.
+        Returns the Observation; None on event timeout (connection is
+        still alive); DISCONNECTED when the WebSocket itself was lost.
         """
         if self._ws is None:
-            return None
+            return DISCONNECTED
 
         while True:
             event = await self.api_client.receive_event(timeout=10.0)
             if event is None:
+                if self.api_client._ws is None:
+                    return DISCONNECTED
                 logger.warning("Timeout waiting for event")
                 return None
 
@@ -149,16 +254,25 @@ class GameLoop:
 
             if event.type == "GAME_OVER":
                 logger.info("Server announced game over: %s", event.message)
-                # Try to get final observation
+                # Try to get final observation. get_observation is a
+                # synchronous HTTP call — awaiting it raised TypeError,
+                # swallowed below, so the final state was lost (#53).
                 try:
-                    obs = await self.api_client.get_observation()
+                    obs = self.api_client.get_observation()
                     return obs
                 except Exception:
                     return None
 
             if event.type == "ERROR":
+                # A rejected action must NOT return None: the main loop
+                # treats None as "event timeout, keep waiting" and would
+                # immediately re-decide and re-submit the same turn — a
+                # hot submit→ERROR loop until the server's per-player
+                # pending-action cap is hit (audit #86). The turn resolves
+                # on the server clock regardless, so keep waiting for the
+                # next TURN_RESOLVED + OBSERVATION.
                 logger.error("Server error: %s", event.message)
-                return None
+                continue
 
             if event.type == "TURN_RESOLVED":
                 # Continue waiting for OBSERVATION

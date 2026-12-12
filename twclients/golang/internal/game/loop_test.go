@@ -1,0 +1,415 @@
+package game
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"twclient/internal/api"
+	"twclient/internal/models"
+)
+
+// TestReconnectDelayParity (audit #102): all three reference clients
+// must space failed reconnect attempts by the same 2 s — the C#
+// DefaultReconnectDelay and Python RECONNECT_DELAY_SECONDS tests pin
+// the same value. With max_retries=10 every client then exits ~20 s
+// after the server disappears; the old spread (Python ~0 s, Go 2 s,
+// C# 5 s) let the C# clients re-register into the NEXT server run
+// while the others were already dead.
+func TestReconnectDelayParity(t *testing.T) {
+	if reconnectDelay != 2*time.Second {
+		t.Errorf("reconnectDelay = %v, want 2s (parity with C#/Python, audit #102)", reconnectDelay)
+	}
+}
+
+// TestIsFatalJoinError: AGENTS §13.2 lists the server's join rejection
+// strings; a match must stop the client gracefully, transient errors may
+// be retried. "already registered" was missing from the Go client (audit
+// #49) — the client kept retrying until max_reconnects and exited with
+// code 1 instead of exiting gracefully.
+func TestIsFatalJoinError(t *testing.T) {
+	fatal := []string{
+		`join failed with status 409: {"error":"game stopped — restart to play again"}`,
+		`join failed with status 409: {"error":"match is full"}`,
+		`join failed with status 409: {"error":"player name \"Alice\" already registered as p01"}`,
+		// Reachable on re-join when the HTTP state check also failed
+		// (audit #94 — no client matched this string before).
+		`join failed with status 409: {"error":"game already started — new players can join only before the start"}`,
+		// Legacy string kept for older servers.
+		`join failed with status 409: {"error":"registration is closed"}`,
+	}
+	for _, msg := range fatal {
+		if !isFatalJoinError(msg) {
+			t.Errorf("expected fatal classification for: %s", msg)
+		}
+	}
+
+	notFatal := []string{
+		"join failed with status 500: internal error",
+		"dial tcp 127.0.0.1:8080: connect: connection refused",
+		"join failed with status 409: {\"error\":\"some future rejection\"}",
+	}
+	for _, msg := range notFatal {
+		if isFatalJoinError(msg) {
+			t.Errorf("expected non-fatal classification for: %s", msg)
+		}
+	}
+}
+
+// TestPrintFinalStateMalformedLeaderboard (audit #56): the shutdown path
+// must not panic on a malformed leaderboard entry and its output must
+// go through the logger so it reaches the log file. The old code did an
+// unchecked m["score"].(float64) — a missing score panicked — and wrote
+// the table with fmt.Println, bypassing the dual writer.
+func TestPrintFinalStateMalformedLeaderboard(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/leaderboard" {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[`+
+				`{"player_id":"p1"},`+ // missing score
+				`{"player_id":"p2","score":"oops"},`+ // wrong type
+				`{"player_id":"p3","score":30}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), nil, logger, 10)
+
+	l.printFinalState(context.Background(), &models.Observation{
+		Turn: 5, Score: 42, PlayerID: "p1",
+	})
+
+	if !strings.Contains(logBuf.String(), "Final Leaderboard") {
+		t.Error("leaderboard table never reached the logger/log file")
+	}
+	if !strings.Contains(logBuf.String(), `player_id=p3 points=30`) {
+		t.Error("valid leaderboard entry missing from the log")
+	}
+}
+
+// TestRejoinInheritsHTTPTimeout (audit #56): the re-join client must use
+// the configured http_timeout, not the built-in default. The mock join
+// endpoint answers slower than the configured timeout: with the fix the
+// re-join times out and the error reports it; the old default-10s
+// joinClient succeeded and the error came from the later dial instead.
+func TestRejoinInheritsHTTPTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":1,"game_over":false}`)
+		case "/api/v1/join":
+			time.Sleep(300 * time.Millisecond)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"player_id":"p1","token":"t2","websocket_url":"/ws"}`)
+		default:
+			http.NotFound(w, r) // /ws upgrade fails
+		}
+	}))
+	defer srv.Close()
+
+	client := api.New(srv.URL, "tok")
+	client.SetTimeout(50 * time.Millisecond)
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	l := NewWithLogger(client, nil, logger, 10)
+
+	_, err := l.connectOrReconnect(context.Background())
+	if err == nil {
+		t.Fatal("expected connectOrReconnect to fail (no WebSocket on the mock)")
+	}
+	if !strings.Contains(err.Error(), "re-join also failed") {
+		t.Errorf("re-join did not inherit the 50ms timeout: %v", err)
+	}
+}
+
+// passStrategy is a stub Strategy for game-loop tests.
+type passStrategy struct{}
+
+func (passStrategy) Decide(obs *models.Observation) *models.Action {
+	return &models.Action{Type: "pass"}
+}
+
+// TestRunLogsRejectedAction (audit #89): the WebSocket read loop used to
+// look only at GAME_OVER — a rejected action (ERROR event: stale turn,
+// duplicate, not enough energy) vanished without a trace while the main
+// loop still logged "action submitted". Lost turns were undiagnosable.
+func TestRunLogsRejectedAction(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// Wait for the submitted action, then reject it.
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			if err := conn.WriteMessage(websocket.TextMessage,
+				[]byte(`{"type":"ERROR","turn":0,"message":"not enough energy"}`)); err != nil {
+				return
+			}
+			// Keep the connection alive until the test is done.
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = l.Run(ctx) // ends via context timeout; the assertion is the log
+
+	if !strings.Contains(logBuf.String(), "server rejected action") ||
+		!strings.Contains(logBuf.String(), "not enough energy") {
+		t.Errorf("rejected action was not logged:\n%s", logBuf.String())
+	}
+}
+
+// TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping (audit #90): the
+// reconnect counter was reset to 0 after every successful dial, so a
+// server that accepts the upgrade and immediately drops the socket made
+// max_reconnects unreachable — the loop ran forever. The counter now
+// resets only on turn progress.
+func TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":1,"game_over":false,"player_id":"p1"}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			conn.Close() // accept, then drop immediately
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 2)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	err := l.Run(ctx)
+
+	if err == nil || err.Error() != "max reconnects reached" {
+		t.Fatalf("expected 'max reconnects reached', got %v", err)
+	}
+}
+
+// TestPollWindowExpiryDoesNotReconnect (audit #90): a paused game (or a
+// long pre-start wait) does not advance the turn. The old 30s poll
+// deadline treated that as fatal: it dropped a healthy WebSocket and
+// reconnected in a churn loop. With the fix the client keeps waiting on
+// the same connection; only ctx cancellation ends the run.
+func TestPollWindowExpiryDoesNotReconnect(t *testing.T) {
+	var upgrades int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+		case "/ws":
+			atomic.AddInt32(&upgrades, 1)
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// Healthy but silent connection — turn never advances.
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+	l.pollTimeout = 200 * time.Millisecond // the old code hardcoded 30s and treated expiry as fatal
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := l.Run(ctx)
+
+	if got := atomic.LoadInt32(&upgrades); got != 1 {
+		t.Errorf("WebSocket churn: %d connections for a paused game, want 1", got)
+	}
+	if err != context.DeadlineExceeded {
+		t.Errorf("expected the run to end via context timeout, got %v", err)
+	}
+}
+
+// TestRunExitsOnWebSocketGameOver (audit G9): the loop's primary exit
+// trajectory — a GAME_OVER event on the WebSocket must end Run with
+// nil and print the final state, not fall into the reconnect path.
+// C# has the equivalent RunAsync_GameOver test; the Go loop had none.
+func TestRunExitsOnWebSocketGameOver(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1","score":9}`)
+		case "/api/v1/leaderboard":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":9}]}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// Wait for the submitted action, then broadcast GAME_OVER
+			// (round_manager.broadcastGameOver) and drop the socket.
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			if err := conn.WriteMessage(websocket.TextMessage,
+				[]byte(`{"type":"GAME_OVER","message":"game has ended"}`)); err != nil {
+				return
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := l.Run(ctx); err != nil {
+		t.Fatalf("Run must exit cleanly on GAME_OVER, got %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "GAME_OVER received via WebSocket") {
+		t.Errorf("GAME_OVER exit path not taken:\n%s", logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "GAME OVER") {
+		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
+	}
+}
+
+// TestRunExitsOnHTTPGameOver (audit G9): the second exit trajectory —
+// the HTTP state reports game_over (e.g. the WS GAME_OVER event raced
+// the poll, or the socket was dropped by StopGame's cleanupAll). The
+// loop must exit with nil, either via the poll loop's game_over check
+// or the "connection lost" HTTP re-check, and never reconnect.
+func TestRunExitsOnHTTPGameOver(t *testing.T) {
+	var stateCalls int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			if atomic.AddInt32(&stateCalls, 1) <= 2 {
+				io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+			} else {
+				io.WriteString(w, `{"turn":1,"game_over":true,"player_id":"p1","score":15}`)
+			}
+		case "/api/v1/leaderboard":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":15}]}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// No GAME_OVER event on the wire: the game ends and the
+			// server drops the socket (cleanupAll).
+			conn.ReadMessage()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := l.Run(ctx); err != nil {
+		t.Fatalf("Run must exit cleanly on HTTP game_over, got %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "GAME OVER") {
+		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
+	}
+	if strings.Contains(logBuf.String(), "max reconnects") {
+		t.Errorf("game over was treated as a reconnect failure:\n%s", logBuf.String())
+	}
+}
+
+// TestRunExitsWhenGameAlreadyOver: joining a finished match — the very
+// first observation carries game_over, so the loop must print the final
+// state and return nil without ever touching the WebSocket.
+func TestRunExitsWhenGameAlreadyOver(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":12,"game_over":true,"player_id":"p1","score":30}`)
+		case "/api/v1/leaderboard":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":30}]}`)
+		default:
+			http.NotFound(w, r) // any WebSocket attempt must not happen
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := l.Run(ctx); err != nil {
+		t.Fatalf("Run must exit cleanly when the game is already over, got %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "GAME OVER") {
+		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
+	}
+}

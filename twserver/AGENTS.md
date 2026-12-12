@@ -78,8 +78,15 @@ RoundManager (`twserver/internal/server/round_manager.go`) является це
 **Правила RoundManager:**
 
 1. Один `run()` goroutine — единственный обработчик действий.
-2. Per-player action channels (`actionCh`) — WS-хендлер пишет в канал, `run()` читает.
-3. Generation counter — предотвращает обработку действий от старых соединений.
+2. Единая bounded inbound очередь действий (`actionCh`, capacity 256) —
+   WS-хендлер пишет в неё, `run()` читает. Очередь общая, но честность
+   обеспечивает per-player лимит необработанных действий
+   (`defaultMaxPendingActions`): превышение — действие отклоняется с ERROR,
+   нарушитель не может затормозить ходы остальных игроков.
+3. Generation counter — предотвращает обработку действий от старых соединений:
+   каждое действие снабжается поколением соединения при подаче, `run()`
+   отбрасывает действия с устаревшим поколением; на outbound-пути поколение
+   сверяет `Disconnect`.
 4. Bounded outbound queue (capacity 256) — переполнение → disconnect.
 5. `cleanupAll()` — закрывает все WS-соединения при `StopGame`.
 
@@ -128,7 +135,7 @@ HTTP-обработчики не должны содержать игровые 
 
 ```go
 type PlayerAgent interface {
-    Decide(ctx context.Context, observation *game.Observation) (game.Action, error)
+    Decide(ctx context.Context, observation *game.Observation) (*game.Action, error)
 }
 ```
 
@@ -164,7 +171,9 @@ type PlayerAgent interface {
 
 1. Боты НЕ запускаются автоматически при старте сервера.
 2. Боты запускаются через `StartBotsOnDemand()` при вызове `StartGame()`.
-3. `BuildBotList(enabled, maxPlayers)` — создаёт агентов с ротацией стратегий и уникальными seed (base=42).
+3. `BuildBotList(cfg)` — создаёт агентов по числу слотов (`max_players`) с последовательной
+   ротацией стратегий и уникальными seed (`bot_seed` из config, по умолчанию 42, бот i
+   получает `bot_seed + i`).
 4. Имена ботов: `Bot-aggressive-1`, `Bot-defensive-2`, `Bot-expansion-3`, `Bot-random-4`, `Bot-simple-5`.
 5. Боты реализуют `PlayerAgent`, а не `IGameStrategy`.
 6. Стратегии `BotStrategy` (`simple`, `aggressive`, `defensive`, `expansion`, `random`)
@@ -241,10 +250,19 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 - таймауты;
 - максимальное количество участников;
 - включение и отключение ботов;
-- количество ботов;
-- индивидуальные стратегии;
-- случайные seed;
-- параметры визуализации.
+- случайные seed (`bot_seed`);
+- параметры визуализации (`viewer_update_interval`).
+
+Количество ботов не настраивается: боты добивают свободные слоты до
+`max_players` при `StartGame`. Стратегии ботов назначаются
+последовательной ротацией и выбором из конфига не управляются.
+
+`results_dir` не имеет значения «выключено»: пустое или отсутствующее поле
+получает значение по умолчанию `results`, а относительный путь (включая
+дефолт) разрешается относительно каталога конфиг-файла — каталог запуска
+процесса не определяет, где лежит запись матча (audit #103). Единый источник
+дефолта — константа `DefaultResultsDir`, её используют `DefaultConfig`,
+`LoadConfig` и `NewRoundManager`.
 
 Не зашивать изменяемые параметры в исходный код.
 
@@ -286,6 +304,9 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 Не выводить секреты и чувствительные данные.
 
 **Правило:** Все логи сервера идут через `log.Printf` / `log.Fatalf`. Не используйте `fmt.Println` для логов.
+
+Исключение — интерактивный вывод оператору: реплики консоли (баннер, ответы на команды, приглашение `> `)
+и печатные таблицы результатов — это UI-вывод, а не логи; они остаются через `fmt`.
 
 ## 13. Тестирование
 
@@ -364,6 +385,22 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 3. `StopGame()` сбрасывает ВСЁ: токены, соединения, состояние, ботов.
 4. После `StopGame` клиенты должны заново пройти `Join` для получения нового токена.
 5. `gameOverHandler` — после окончания игры сервер ждёт Enter для остановки.
+6. Окно регистрации закрыто после `StartGame()`: `/api/v1/join` отвечает 409,
+   пока матч не завершён (штатно или через `StopGame`). Боты регистрируются
+   внутри `StartGame()` через `engine.Join` и это ограничение не касается.
+7. Разрыв WS-соединения: во время матча игрок сохраняется (территория, счёт,
+   токен и возможность реконнекта), ходы для него просто проходят; разрыв до
+   старта матча снимает регистрацию — слот, токен и базовая клетка освобождаются
+   (`RoundManager.DisconnectAndForget` + `Engine.RemovePlayer`).
+8. Результаты матча пишутся ровно один раз за матч: при естественном
+   завершении (`broadcastGameOver` → `PrintResults`) и при любой остановке
+   идущего матча — `StopGame` (консоль/`stop`/Enter) и `quit` (`Shutdown`).
+   `RoundManager.SaveResultsOnStop` вызывается после остановки event loop и до
+   `engine.Reset()`; он пропускает сохранение, если матч не вошёл в игровой
+   цикл (`ready` не закрыт) или если результаты уже сохранены
+   (match-scoped флаг `resultsSaved`, сбрасывается в `Restart`). В таблице
+   результатов указывается число реально разрешённых ходов (`engine.Status().Turn`),
+   а не конфигурационный максимум (audit #104).
 
 ## 16. Известные ограничения MVP
 
@@ -372,7 +409,7 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 3. Нет persistence, TLS, rate limiting, replay storage, admin authentication.
 4. Наблюдение раскрывает все клетки. Добавить fog-of-war при необходимости.
 5. Текущий ruleset намеренно мал. Нужен playtesting для баланса.
-6. Round coordinator использует bounded outbound queue. Клиент, который не потребляет события, disconnects.
+6. Round coordinator использует bounded outbound queue. Клиент, который не потребляет события, disconnects. Симметрично ограничен inbound: per-player лимит необработанных действий (§4, правило 2) — излишки отклоняются с ERROR, соединение не разрывается.
 
 ## 17. Завершение работы
 

@@ -11,18 +11,20 @@ public class GameApiClient : IDisposable
     private readonly HttpClient _httpClient;
     private string _token;
     private readonly string _baseUrl;
-    private readonly string _playerName;
+    private string _playerName;
     private ClientWebSocket? _webSocket;
     private readonly ConcurrentQueue<string> _messageQueue = new();
     private Task? _readLoopTask;
     private CancellationTokenSource? _readLoopCts;
     private bool _disposed;
 
-    public GameApiClient(string baseUrl, string token, int timeoutSeconds)
+    public GameApiClient(string baseUrl, string token, int timeoutSeconds, string playerName)
     {
         _baseUrl = baseUrl.TrimEnd('/');
         _token = token;
-        _playerName = "Player";
+        // Real player name is required: GameLoop uses it for re-joining
+        // with a fresh token after the server invalidated the old one.
+        _playerName = playerName;
 
         _httpClient = new HttpClient
         {
@@ -71,12 +73,12 @@ public class GameApiClient : IDisposable
         }
         catch (HttpRequestException ex)
         {
-            Console.WriteLine($"[ERROR] HTTP request failed: {ex.Message}");
+            Logger.WriteLine($"[ERROR] HTTP request failed: {ex.Message}");
             throw;
         }
         catch (TaskCanceledException)
         {
-            Console.WriteLine("[ERROR] Request timed out.");
+            Logger.WriteLine("[ERROR] Request timed out.");
             throw;
         }
     }
@@ -103,7 +105,7 @@ public class GameApiClient : IDisposable
         await _webSocket.SendAsync(segment, WebSocketMessageType.Text,
             true, ct);
 
-        Console.WriteLine($"[INFO] Submitted action: {json}");
+        Logger.WriteLine($"[INFO] Submitted action: {json}");
     }
 
     /// <summary>
@@ -132,12 +134,12 @@ public class GameApiClient : IDisposable
         }
         catch (HttpRequestException ex)
         {
-            Console.WriteLine($"[ERROR] Leaderboard request failed: {ex.Message}");
+            Logger.WriteLine($"[ERROR] Leaderboard request failed: {ex.Message}");
             throw;
         }
         catch (TaskCanceledException)
         {
-            Console.WriteLine("[ERROR] Leaderboard request timed out.");
+            Logger.WriteLine("[ERROR] Leaderboard request timed out.");
             throw;
         }
     }
@@ -160,18 +162,47 @@ public class GameApiClient : IDisposable
         var response = await _httpClient.PostAsync(
             $"{_baseUrl}/api/v1/join", content, ct);
 
-        response.EnsureSuccessStatusCode();
-
         var responseJson = await response.Content.ReadAsStringAsync(ct);
+        return ParseJoinResponse((int)response.StatusCode,
+            response.IsSuccessStatusCode, responseJson);
+    }
+
+    /// <summary>
+    /// Parses a join HTTP response. On failure the exception message
+    /// includes the status code AND the server error body (same format as
+    /// the Go/Python clients), so callers can classify the failure via
+    /// IsFatalJoinError (AGENTS §13.2). EnsureSuccessStatusCode alone
+    /// discards the body and breaks that classification.
+    /// </summary>
+    public static JoinResponse ParseJoinResponse(int statusCode,
+        bool isSuccess, string body)
+    {
+        if (!isSuccess)
+        {
+            throw new InvalidOperationException(
+                $"join failed with status {statusCode}: {body}");
+        }
+
         var joinOptions = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true
         };
-        return JsonSerializer.Deserialize<JoinResponse>(responseJson,
-            joinOptions)
+        return JsonSerializer.Deserialize<JoinResponse>(body, joinOptions)
                ?? throw new InvalidOperationException(
                    "Server returned null join response.");
     }
+
+    /// <summary>
+    /// True when a join error is fatal — the server will not accept this
+    /// client again in this match, so re-join must stop and the client
+    /// exits gracefully (AGENTS §13.2).
+    /// </summary>
+    public static bool IsFatalJoinError(string message) =>
+        message.Contains("registration is closed") ||
+        message.Contains("game stopped") ||
+        message.Contains("match is full") ||
+        message.Contains("already registered") ||
+        message.Contains("game already started");
 
     /// <summary>
     /// Connects a WebSocket to the server for action submission.
@@ -180,20 +211,41 @@ public class GameApiClient : IDisposable
     /// </summary>
     public async Task ConnectWebSocketAsync(CancellationToken ct)
     {
-        // Stop old read loop if running
+        // Stop the old read loop if running: cancel, wait for the task to
+        // actually finish, and only then dispose the CTS. Disposing the
+        // source while the loop still runs races the token the loop is
+        // using, and a live old loop could enqueue messages from the
+        // previous connection after the queue drain below (audit #57, C5).
         if (_readLoopCts != null)
         {
             _readLoopCts.Cancel();
+            if (_readLoopTask != null)
+            {
+                try
+                {
+                    _readLoopTask.Wait(TimeSpan.FromSeconds(2));
+                }
+                catch (AggregateException)
+                {
+                    // ReadLoopAsync swallows its own errors; a fault here
+                    // must not block reconnection.
+                }
+            }
             _readLoopCts.Dispose();
+            _readLoopCts = null;
         }
-        _readLoopTask?.Wait(1000);
 
         var wsBase = _baseUrl.Replace("http://", "ws://").Replace("https://", "wss://");
         wsBase = wsBase.TrimEnd('/');
         var wsUri = $"{wsBase}/ws?token={_token}";
         _webSocket = new ClientWebSocket();
         await _webSocket.ConnectAsync(new Uri(wsUri), ct);
-        Console.WriteLine("[INFO] WebSocket connected.");
+        Logger.WriteLine("[INFO] WebSocket connected.");
+
+        // Drop messages buffered by the previous connection — attributing
+        // a stale ACTION_ACCEPTED/ERROR to the new connection's turn would
+        // misreport action results (audit #51).
+        while (_messageQueue.TryDequeue(out _)) { }
 
         // Start background read loop to handle pings and buffer messages.
         // ClientWebSocket auto-responds to pings, but only if Receive is called.
@@ -221,7 +273,7 @@ public class GameApiClient : IDisposable
 
                 if (result.CloseStatus != null)
                 {
-                    Console.WriteLine("[WS] Connection closed by server.");
+                    Logger.WriteLine("[WS] Connection closed by server.");
                     break;
                 }
 
@@ -240,7 +292,7 @@ public class GameApiClient : IDisposable
                         new ArraySegment<byte>(buffer), ct);
                     if (result.CloseStatus != null)
                     {
-                        Console.WriteLine("[WS] Connection closed during fragment.");
+                        Logger.WriteLine("[WS] Connection closed during fragment.");
                         return;
                     }
                     sb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
@@ -258,7 +310,7 @@ public class GameApiClient : IDisposable
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[WS] Read loop error: {ex.Message}");
+                Logger.WriteLine($"[WS] Read loop error: {ex.Message}");
                 break;
             }
         }
@@ -303,8 +355,17 @@ public class GameApiClient : IDisposable
                 var msg = await DequeueWithTimeoutAsync(cts.Token);
                 if (msg == null)
                 {
-                    // Timeout
-                    return new ActionResponse { Accepted = true };
+                    // No response arrived before the deadline. This must NOT
+                    // be reported as accepted (audit #51): the loop re-fetches
+                    // state and re-decides; a dead socket surfaces there as an
+                    // error and goes through recovery.
+                    if (ct.IsCancellationRequested)
+                        throw new OperationCanceledException(ct);
+                    return new ActionResponse
+                    {
+                        Rejected = true,
+                        Reason = "Timeout waiting for response"
+                    };
                 }
 
                 var evt = JsonSerializer.Deserialize<ServerEvent>(msg, options);
@@ -313,15 +374,39 @@ public class GameApiClient : IDisposable
                 switch (evt.Type)
                 {
                     case "ERROR":
-                        Console.WriteLine($"[WS] ERROR (turn {evt.Turn}): {evt.Message}");
+                        // The server fills ERROR.Turn from the submitted
+                        // message/result, so a mismatch means the event
+                        // belongs to an earlier turn. Attributing it to the
+                        // action being awaited reported bogus rejections
+                        // (audit #93; same check the OBSERVATION branch
+                        // already did).
+                        if (evt.Turn != turn)
+                        {
+                            Logger.WriteLine(
+                                $"[WS] Stale ERROR (turn {evt.Turn}, expected {turn}): {evt.Message}");
+                            break;
+                        }
+                        Logger.WriteLine($"[WS] ERROR (turn {evt.Turn}): {evt.Message}");
                         return new ActionResponse
                         {
                             Rejected = true,
                             Reason = evt.Message
                         };
 
+                    case "GAME_OVER":
+                        // The server sends no final OBSERVATION after this
+                        // event. Falling into default: made the caller wait
+                        // out the full 10s response deadline before the
+                        // loop could notice game over via HTTP (audit #92).
+                        Logger.WriteLine("[WS] GAME_OVER received");
+                        return new ActionResponse
+                        {
+                            GameOver = true,
+                            Reason = "Game over"
+                        };
+
                     case "ACTION_ACCEPTED":
-                        Console.WriteLine($"[WS] Action accepted at turn {evt.Turn}");
+                        Logger.WriteLine($"[WS] Action accepted at turn {evt.Turn}");
                         return new ActionResponse { Accepted = true };
 
                     case "OBSERVATION":
@@ -355,15 +440,23 @@ public class GameApiClient : IDisposable
         if (_messageQueue.TryDequeue(out var msg))
             return msg;
 
-        // Poll the queue with a timeout
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+        // Poll the queue; the caller's token owns the deadline. The old
+        // duplicate internal 10s deadline raced the caller's timeout and
+        // produced a null that the caller misread as success (audit #51).
+        while (!ct.IsCancellationRequested)
         {
+            try
+            {
+                await Task.Delay(50, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
             if (_messageQueue.TryDequeue(out var m))
                 return m;
-            await Task.Delay(50, ct);
         }
-        return null; // Timeout
+        return null; // Caller's deadline elapsed with no message.
     }
 
     /// <summary>
@@ -373,8 +466,47 @@ public class GameApiClient : IDisposable
     {
         if (_disposed) return;
 
-        _webSocket?.CloseAsync(WebSocketCloseStatus.NormalClosure,
-            "Client shutting down", CancellationToken.None).Wait();
+        // Stop the background read loop before dropping the socket:
+        // wait for the task to finish before disposing its CTS (#57, C5).
+        if (_readLoopCts != null)
+        {
+            _readLoopCts.Cancel();
+            if (_readLoopTask != null)
+            {
+                try
+                {
+                    _readLoopTask.Wait(TimeSpan.FromSeconds(2));
+                }
+                catch (AggregateException)
+                {
+                    // ReadLoopAsync swallows its own errors.
+                }
+            }
+            _readLoopCts.Dispose();
+            _readLoopCts = null;
+        }
+
+        // CloseAsync throws on a socket that never completed the handshake
+        // (Created/Aborted states) — only run it on an open connection and
+        // treat the close handshake as best-effort.
+        if (_webSocket != null && _webSocket.State == System.Net.WebSockets.WebSocketState.Open)
+        {
+            try
+            {
+                // CloseAsync waits for the server to echo the close frame.
+                // Against a peer that holds the connection open but never
+                // answers, CancellationToken.None hangs forever — bound the
+                // close handshake (audit #57, C6).
+                using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure,
+                    "Client shutting down", closeCts.Token).Wait();
+            }
+            catch
+            {
+                // Server already gone or the close handshake timed out —
+                // disposing the socket below tears the connection down.
+            }
+        }
         _webSocket?.Dispose();
         _httpClient.Dispose();
 
@@ -390,4 +522,11 @@ public class ActionResponse
     public bool Accepted { get; set; }
     public bool Rejected { get; set; }
     public string Reason { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The match ended (GAME_OVER event arrived on the WebSocket while
+    /// waiting for the action verdict). The game loop must stop, not
+    /// retry (audit #92).
+    /// </summary>
+    public bool GameOver { get; set; }
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,13 +16,14 @@ import (
 func newTestViewerServer(t *testing.T) (*Viewer, *httptest.Server, func()) {
 	t.Helper()
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
 	v := NewViewer(engine, bm)
 
@@ -255,13 +257,14 @@ func TestServeViewerHandler_Routes(t *testing.T) {
 
 func TestBuildViewerState(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
 	v := NewViewer(engine, bm)
 
@@ -291,32 +294,60 @@ func TestBuildViewerState(t *testing.T) {
 	}
 }
 
-func TestBuildViewerState_GameOver(t *testing.T) {
+func TestBuildViewerState_NoPlayersUsesEngineDimensions(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  2,
-		MaxTurns:    2,
-		TurnDelay: 100 * time.Millisecond,
-		Width:       10,
-		Height:      10,
+		MaxPlayers: 2,
+		MaxTurns:   5,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      12,
+		Height:     11,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	bm := NewBotManager(engine, rm, nil)
+	v := NewViewer(engine, bm)
+
+	// No players registered (before first join / after stop): the snapshot
+	// must still report the real engine dimensions, not hardcoded defaults.
+	state := v.buildViewerState()
+	if state["width"] != 12 {
+		t.Errorf("expected width 12, got %v", state["width"])
+	}
+	if state["height"] != 11 {
+		t.Errorf("expected height 11, got %v", state["height"])
+	}
+	if cells, ok := state["cells"].([]map[string]interface{}); !ok || len(cells) != 0 {
+		t.Errorf("expected empty cells slice, got %v", state["cells"])
+	}
+}
+
+func TestBuildViewerState_GameOver(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   2,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
 	v := NewViewer(engine, bm)
 
 	p1, _ := engine.Join("P1")
 	p2, _ := engine.Join("P2")
 
-	// Connect both players and submit actions to trigger turn resolution.
-	out1 := rm.Connect(nil, p1.ID)
-	out2 := rm.Connect(nil, p2.ID)
+	// Connect both players; actions are submitted through SubmitAction.
+	rm.Connect(nil, p1.ID)
+	rm.Connect(nil, p2.ID)
 
 	// Submit pass actions to resolve turns.
-	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, out1)
-	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, out2)
+	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
+	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
 	time.Sleep(200 * time.Millisecond)
 
-	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}}, out1)
-	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}}, out2)
+	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}})
+	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}})
 	time.Sleep(200 * time.Millisecond)
 
 	state := v.buildViewerState()
@@ -329,16 +360,17 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 
 func TestViewerWithBots(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  6,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 6,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
 
 	// Pre-build bot agents.
-	agents, err := BuildBotList(true, 6)
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 6})
 	if err != nil {
 		t.Fatalf("BuildBotList: %v", err)
 	}
@@ -510,4 +542,84 @@ func TestViewer_ClientRemoval(t *testing.T) {
 	if resp2.StatusCode != http.StatusOK {
 		t.Errorf("expected 200 after client disconnect, got %d", resp2.StatusCode)
 	}
+}
+
+func TestMinimalState_Shape(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   7,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      14,
+		Height:     13,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	bm := NewBotManager(engine, rm, nil)
+	v := NewViewer(engine, bm)
+
+	// The fallback snapshot must carry real engine dimensions and empty
+	// players/cells — the shape the SSE frontend can always render.
+	state := v.minimalState(engine.Status())
+	if state["width"] != 14 || state["height"] != 13 {
+		t.Errorf("expected engine dimensions 14x13, got %vx%v", state["width"], state["height"])
+	}
+	if state["max_turns"] != 7 {
+		t.Errorf("expected max_turns 7, got %v", state["max_turns"])
+	}
+	if cells, ok := state["cells"].([]map[string]interface{}); !ok || len(cells) != 0 {
+		t.Errorf("expected empty cells slice, got %v", state["cells"])
+	}
+	if players, ok := state["players"].([]map[string]interface{}); !ok || len(players) != 0 {
+		t.Errorf("expected empty players slice, got %v", state["players"])
+	}
+}
+
+// TestBuildViewerState_ConcurrentWithClearPlayers: production can clear
+// players (StopGame) between Leaderboard() and Observation() inside
+// buildViewerState. A nil Observation must fall back to the minimal
+// snapshot instead of panicking in the monitoring goroutine.
+func TestBuildViewerState_ConcurrentWithClearPlayers(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   200,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+	bm := NewBotManager(engine, rm, nil)
+	v := NewViewer(engine, bm)
+
+	// Churn goroutine: continuously clear players while the main loop
+	// re-registers one and takes snapshots — maximizes the window where
+	// the leaderboard is non-empty but Observation fails.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			engine.ClearPlayers()
+		}
+	}()
+
+	for i := 0; i < 500; i++ {
+		// The churn goroutine may or may not have cleared P1 yet; a
+		// duplicate-name error just means the player still exists — both
+		// states are valid inputs for the snapshot.
+		engine.Join("P1") //nolint:errcheck // duplicate name is expected here
+		state := v.buildViewerState()
+		if state == nil {
+			t.Fatalf("buildViewerState returned nil at iteration %d", i)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

@@ -1,0 +1,470 @@
+"""Tests for game loop reconnection (re-join with a fresh token) and logging setup."""
+
+import asyncio
+import logging
+
+import pytest
+
+from client.game_loop import DISCONNECTED, GameLoop
+from client.models import Action, Event, JoinResponse, Observation
+from main import setup_logging
+
+
+def make_observation(game_over: bool = False) -> Observation:
+    return Observation(
+        match_id="m1",
+        player_id="p1",
+        turn=1,
+        game_over=game_over,
+        width=40,
+        height=40,
+        energy=5,
+        score=10,
+        cells=[],
+        players=[],
+        available_actions=["pass"],
+    )
+
+
+class FakeApi:
+    """Stub API client recording reconnection interactions."""
+
+    def __init__(self, *, state_raises=False, game_over=False,
+                 join_error=None, ws_error=None):
+        self.player_name = "StudentBot"
+        self.state_raises = state_raises
+        self.game_over = game_over
+        self.join_error = join_error
+        self.ws_error = ws_error
+        self.joined_names = []
+        self.connects = 0
+        self.closed = False
+
+    def get_observation(self):
+        if self.state_raises:
+            raise RuntimeError("observation failed with status 401: unauthorized")
+        return make_observation(self.game_over)
+
+    def join(self, name):
+        if self.join_error:
+            raise RuntimeError(self.join_error)
+        self.joined_names.append(name)
+        return JoinResponse(player_id="p1", token="fresh-token", websocket_url="/ws")
+
+    async def connect(self):
+        self.connects += 1
+        if self.ws_error:
+            raise self.ws_error
+        return object()  # dummy ws
+
+    async def close(self):
+        self.closed = True
+
+
+class DeadLoop(GameLoop):
+    """GameLoop whose observation wait stops right after reconnection."""
+
+    async def _wait_for_observation(self):
+        return make_observation()
+
+
+def test_reconnect_rejoins_with_fresh_token():
+    """AGENTS §13.2: WS loss -> HTTP check -> Join (new token) -> reconnect."""
+    api = FakeApi(state_raises=True)  # old token was invalidated
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert api.joined_names == ["StudentBot"]
+    assert api.connects == 1
+    assert result is not None
+
+
+def test_reconnect_stops_when_game_over():
+    api = FakeApi(game_over=True)
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert api.joined_names == []  # no re-join after game over
+    assert api.connects == 0
+    assert result is not None and result.game_over
+
+
+def test_reconnect_exits_when_join_reports_game_stopped():
+    api = FakeApi(state_raises=True,
+                  join_error="join failed with status 400: game stopped — restart to play again")
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert result is None
+    assert api.connects == 0
+
+
+def test_reconnect_retries_on_unexpected_join_error():
+    """AGENTS §13.2: only the listed join rejections are fatal; anything
+    else (5xx, network) is retryable. The old bare raise escaped run()
+    and bypassed max_reconnects (audit #88) — the previous version of
+    this test pinned that wrong behaviour."""
+    api = FakeApi(state_raises=True, join_error="join failed with status 500: boom")
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert result is DISCONNECTED
+    assert api.connects == 0
+
+
+def test_reconnect_returns_sentinel_on_connect_failure():
+    """A failed WebSocket handshake during recovery is recoverable: it
+    must become the DISCONNECTED sentinel (counted, retried), not an
+    exception out of run() (audit #88)."""
+    api = FakeApi(ws_error=OSError("connection refused"))
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert result is DISCONNECTED
+    assert api.connects == 1
+
+
+def test_recover_backoff_between_retries(monkeypatch):
+    """Audit #102: _recover retried back-to-back — with max_retries=10
+    the Python client died ~1 s after the server disappeared while the
+    C# client survived ~50 s (5 s delay) and could re-register into the
+    NEXT server run. All three clients now share the same 2 s backoff."""
+    import client.game_loop as gl
+
+    assert gl.RECONNECT_DELAY_SECONDS == 2.0  # parity pin: Go/C# use 2 s
+
+    sleeps = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(gl.asyncio, "sleep", fake_sleep)
+
+    api = FakeApi(state_raises=True,
+                  join_error="join request failed: connection refused")
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._recover(0, 3))
+
+    assert result is None  # stopped at max_reconnects
+    # Two failed attempts before the cap, each followed by one backoff.
+    assert sleeps == [gl.RECONNECT_DELAY_SECONDS] * 2
+
+
+def test_game_over_event_returns_final_observation():
+    """On WS GAME_OVER the loop fetches the final observation via HTTP.
+    get_observation is synchronous — the old code awaited it, the
+    TypeError was swallowed by except Exception and the final state was
+    lost (audit #53)."""
+    class GameOverApi:
+        player_name = "StudentBot"
+
+        def __init__(self):
+            self._ws = object()  # connection still alive
+
+        async def receive_event(self, timeout=10.0):
+            return Event(type="GAME_OVER", turn=5, message="game over")
+
+        def get_observation(self):
+            return make_observation(game_over=True)
+
+    loop = GameLoop(api_client=GameOverApi(), strategy=None)
+    loop._ws = object()
+
+    result = asyncio.run(loop._wait_for_observation())
+
+    assert result is not None
+    assert result.game_over
+
+
+def test_reconnect_exits_when_join_reports_already_registered():
+    """AGENTS §13.2: 'player name ... already registered' is fatal — the
+    client must stop gracefully, not crash (audit #49)."""
+    api = FakeApi(state_raises=True, join_error=(
+        'join failed with status 409: {"error":"player name \\"StudentBot\\" '
+        'already registered as p1"}'
+    ))
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert result is None
+    assert api.connects == 0
+
+
+def test_reconnect_keeps_live_token_without_rejoin():
+    """Mid-match the server keeps a disconnected player registered with a
+    live token (twserver/AGENTS §15): when the HTTP state check succeeds
+    the WS must reconnect with the SAME token — no re-join (audit #47)."""
+    api = FakeApi()  # state check succeeds: token is still valid
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert api.joined_names == []  # token alive → no re-join
+    assert api.connects == 1
+    assert result is not None
+
+
+def test_reconnect_survives_disconnect_with_live_token():
+    """Live-server behaviour: re-joining while still registered answers
+    409 "already registered". The old unconditional re-join raised out of
+    _reconnect and exited the client with code 1 after one recoverable
+    disconnect (audit #47)."""
+    api = FakeApi(join_error=(
+        'join failed with status 409: {"error":"player name \\"StudentBot\\" '
+        'already registered as p1"}'
+    ))
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert api.connects == 1
+    assert result is not None
+
+
+def test_wait_for_observation_reports_disconnected():
+    loop = GameLoop(api_client=FakeApi(), strategy=None)
+    loop._ws = None
+    result = asyncio.run(loop._wait_for_observation())
+    assert result is DISCONNECTED
+    # The sentinel must not be a bare string that could collide with
+    # payload data (audit #57).
+    assert not isinstance(result, str)
+
+
+def test_api_client_join_updates_token():
+    """Real join() must store the fresh token on the client for re-join."""
+    from client.api import GameApiClient
+
+    class FakeResp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"player_id": "p1", "token": "fresh", "websocket_url": "/ws"}
+
+    client = GameApiClient(base_url="http://localhost:8080", token="old",
+                           player_name="StudentBot")
+    client._http_client.post = lambda *a, **k: FakeResp()  # type: ignore[assignment]
+    try:
+        result = client.join("StudentBot")
+        assert result.token == "fresh"
+        assert client.token == "fresh"
+    finally:
+        client._http_client.close()
+
+
+def test_setup_logging_adds_stream_and_file_handler(tmp_path):
+    """basicConfig must run first, otherwise stdout logging stays unconfigured."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        root.handlers.clear()
+        log_file = tmp_path / "logs" / "bot.log"
+        setup_logging("INFO", str(log_file))
+        kinds = [type(h) for h in root.handlers]
+        assert logging.StreamHandler in kinds
+        assert logging.FileHandler in kinds
+        assert any(isinstance(h, logging.FileHandler)
+                   and log_file.name in h.baseFilename for h in root.handlers)
+    finally:
+        for h in root.handlers:
+            if isinstance(h, logging.FileHandler):
+                h.close()
+        root.handlers = saved_handlers
+        root.level = saved_level
+
+
+class PassStrategy:
+    """Stub strategy: always pass, so submit counts are deterministic."""
+
+    def decide(self, observation):
+        return Action(type="pass")
+
+
+class ScriptedApi:
+    """Fake API replaying a fixed WS event script and counting submits."""
+
+    player_name = "StudentBot"
+
+    def __init__(self, events):
+        self._events = list(events)
+        self._ws = object()
+        self.submits = 0
+        self.closed = False
+
+    async def connect(self):
+        return self._ws
+
+    async def submit_action(self, action_message):
+        self.submits += 1
+        return True
+
+    async def receive_event(self, timeout=None):
+        if self._events:
+            return self._events.pop(0)
+        return None
+
+    def get_observation(self):
+        return make_observation(game_over=True)
+
+    def get_leaderboard(self):
+        return {"status": {"turn": 5}, "leaderboard": []}
+
+    async def close(self):
+        self.closed = True
+
+
+def test_rejected_action_does_not_resubmit_turn():
+    """Audit #86: an ERROR event must not be conflated with an event
+    timeout. The old code returned None on ERROR, the main loop treated
+    that as 'keep waiting', fell through to decide+submit again and spun
+    a hot submit→ERROR loop on the same turn (4 submits for 3 ERRORs).
+    The fixed loop swallows ERROR inside _wait_for_observation and waits
+    for the next OBSERVATION — exactly one submit per turn."""
+    events = [
+        Event(type="OBSERVATION", turn=1, observation=make_observation()),
+        Event(type="ERROR", turn=1, message="invalid action"),
+        Event(type="ERROR", turn=1, message="invalid action"),
+        Event(type="ERROR", turn=1, message="invalid action"),
+        Event(type="GAME_OVER", turn=1, message="game over"),
+    ]
+    api = ScriptedApi(events)
+    loop = GameLoop(api_client=api, strategy=PassStrategy())
+
+    asyncio.run(loop.run())
+
+    assert api.submits == 1, f"re-submitted the same turn {api.submits} times"
+    assert api.closed
+
+
+class FlakyApi:
+    """Fake API whose WebSocket keeps dying; HTTP state stays valid."""
+
+    player_name = "StudentBot"
+
+    def __init__(self):
+        self._ws = object()
+        self.connects = 0
+        self._events_seen = 0
+
+    async def connect(self):
+        self.connects += 1
+        self._ws = object()
+        return self._ws
+
+    async def submit_action(self, action_message):
+        return True
+
+    async def receive_event(self, timeout=None):
+        self._events_seen += 1
+        if self._events_seen == 1:
+            return Event(type="OBSERVATION", turn=1, observation=make_observation())
+        if self._events_seen in (2, 3):
+            # Connection dies: receive_event returns None and clears _ws,
+            # which _wait_for_observation turns into the DISCONNECTED
+            # sentinel — once in the main loop, once inside recovery.
+            self._ws = None
+            return None
+        return Event(type="OBSERVATION", turn=2, observation=make_observation(game_over=True))
+
+    def get_observation(self):
+        return make_observation()  # token still valid, match not over
+
+    def get_leaderboard(self):
+        return {"status": {"turn": 2}, "leaderboard": []}
+
+    async def close(self):
+        pass
+
+
+def test_recovery_survives_second_disconnect(monkeypatch):
+    """Audit #87: _reconnect can return the DISCONNECTED sentinel (the
+    fresh WS died again while waiting for OBSERVATION). The call sites
+    checked only for None, so the sentinel reached the loop condition and
+    the client crashed with AttributeError instead of retrying."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
+    api = FlakyApi()
+    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=10)
+
+    asyncio.run(loop.run())  # must not raise
+
+    assert api.connects == 3  # initial + two recovery attempts
+
+
+def test_event_timeout_keeps_previous_observation():
+    """Audit #87: a None event timeout must not overwrite the current
+    observation — the old code assigned None and the loop condition
+    raised AttributeError on it."""
+    events = [
+        Event(type="OBSERVATION", turn=1, observation=make_observation()),
+        None,  # event timeout, connection alive
+        Event(type="OBSERVATION", turn=2, observation=make_observation(game_over=True)),
+    ]
+    api = ScriptedApi(events)
+    loop = GameLoop(api_client=api, strategy=PassStrategy())
+
+    asyncio.run(loop.run())  # must not raise
+
+    assert api.submits == 2  # one per turn, timeout only re-decides turn 1
+
+
+def test_run_closes_client_when_initial_connect_fails():
+    """Audit #88: the initial connect() ran before the try/finally, so a
+    failing connect skipped api_client.close() (leaked HTTP client)."""
+    api = FakeApi(ws_error=OSError("connection refused"))
+    loop = GameLoop(api_client=api, strategy=PassStrategy())
+
+    with pytest.raises(OSError):
+        asyncio.run(loop.run())
+
+    assert api.closed
+
+
+def test_run_game_closes_client_on_unknown_strategy(monkeypatch):
+    """Audit #88: main.run_game created the API client before building
+    the strategy and leaked it when the strategy name was invalid."""
+    import main as main_mod
+
+    created = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.closed = False
+            created["client"] = self
+
+        @staticmethod
+        def register(base_url, name, timeout):
+            return JoinResponse(player_id="p1", token="t", websocket_url="/ws")
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(main_mod, "GameApiClient", FakeClient)
+
+    code = asyncio.run(main_mod.run_game("http://x", "Bot", 5, "no-such-strategy"))
+
+    assert code == 1
+    assert created["client"].closed
+
+
+def test_reconnect_exits_when_join_reports_game_already_started():
+    """Audit #94: the server rejects joins after the match started
+    (server.go Join); no client matched this fatal string — the client
+    kept re-joining until max_reconnects instead of exiting gracefully."""
+    api = FakeApi(state_raises=True, join_error=(
+        'join failed with status 409: {"error":"game already started — '
+        'new players can join only before the start"}'
+    ))
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert result is None
+    assert api.connects == 0

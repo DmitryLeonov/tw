@@ -1,5 +1,6 @@
 using TerritoryWars.Models;
 using TerritoryWars.Strategy;
+using Xunit;
 
 namespace TerritoryWars.Tests;
 
@@ -63,13 +64,16 @@ public class StrategyTests
     }
 
     [Fact]
-    public void Decide_ReturnsPassWhenNoValidAction()
+    public void Decide_FortifiesWeakestWhenNoAttackOrExpand()
     {
-        // Arrange: Only one cell, no adjacent neutral or enemy cells
+        // Arrange: Only own healthy cells (weakest health > 3 → normal branch),
+        // no adjacent neutral or enemy cells. Server simpleBot parity:
+        // fortify the weakest cell, not pass (AGENTS §18.3).
         var observation = CreateObservation(
             cells: new[]
             {
-                new Cell { X = 0, Y = 0, Owner = "p01", Health = 5, Type = "base" }
+                new Cell { X = 0, Y = 0, Owner = "p01", Health = 5, Type = "base" },
+                new Cell { X = 2, Y = 0, Owner = "p01", Health = 4, Type = "normal" }
             },
             energy: 5);
 
@@ -77,7 +81,53 @@ public class StrategyTests
         var action = _strategy.Decide(observation);
 
         // Assert
+        Assert.Equal("fortify", action.Type);
+        Assert.Equal(2, action.Target.X);
+        Assert.Equal(0, action.Target.Y);
+    }
+
+    [Fact]
+    public void Decide_DoesNotAttackWithoutEnergy()
+    {
+        // Arrange: enemy adjacent, no neutral cells, energy 1 (attack costs 2).
+        // Without the energy check the client submits an attack the server
+        // rejects (ERROR) and the turn is wasted.
+        var observation = CreateObservation(
+            cells: new[]
+            {
+                new Cell { X = 0, Y = 0, Owner = "p01", Health = 5, Type = "base" },
+                new Cell { X = 1, Y = 0, Owner = "p02", Health = 5, Type = "normal" }
+            },
+            energy: 1);
+
+        // Act
+        var action = _strategy.Decide(observation);
+
+        // Assert: no expand target, fortify costs 2 → pass
         Assert.Equal("pass", action.Type);
+    }
+
+    [Fact]
+    public void Decide_ExpandsWithOneEnergy()
+    {
+        // Arrange: enemy AND neutral adjacent, energy 1 → expand is the only
+        // affordable action (attack costs 2).
+        var observation = CreateObservation(
+            cells: new[]
+            {
+                new Cell { X = 0, Y = 0, Owner = "p01", Health = 5, Type = "base" },
+                new Cell { X = 1, Y = 0, Owner = "p02", Health = 5, Type = "normal" },
+                new Cell { X = 0, Y = 1, Owner = "", Health = 3, Type = "normal" }
+            },
+            energy: 1);
+
+        // Act
+        var action = _strategy.Decide(observation);
+
+        // Assert
+        Assert.Equal("expand", action.Type);
+        Assert.Equal(0, action.Target.X);
+        Assert.Equal(1, action.Target.Y);
     }
 
     [Fact]

@@ -1,0 +1,437 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using TerritoryWars.Api;
+using TerritoryWars.Game;
+using TerritoryWars.Strategy;
+using Xunit;
+
+namespace TerritoryWarsClient.Tests;
+
+/// <summary>
+/// GameLoop error handling against a local mock HTTP server
+/// (twclients/AGENTS §14): repeated non-WebSocket errors must still be
+/// bounded by maxReconnects — the client must never retry forever.
+/// </summary>
+public class GameLoopTests
+{
+    /// <summary>
+    /// Mock server: /api/v1/join answers 500 (transient, not fatal),
+    /// everything else — including the /ws handshake and /api/v1/state —
+    /// answers 401, the shape the server takes after StopGame invalidated
+    /// all tokens. With liveState=true /api/v1/state answers a valid
+    /// running observation instead.
+    /// </summary>
+    private static (string baseUrl, HttpListener listener) StartMockServer(bool liveState = false)
+    {
+        int port;
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await listener.GetContextAsync();
+                }
+                catch
+                {
+                    return; // listener stopped
+                }
+
+                if (ctx.Request.Url!.AbsolutePath == "/api/v1/join")
+                {
+                    ctx.Response.StatusCode = 500;
+                    var body = Encoding.UTF8.GetBytes("""{"error":"internal mock failure"}""");
+                    await ctx.Response.OutputStream.WriteAsync(body);
+                }
+                else if (liveState && ctx.Request.Url.AbsolutePath == "/api/v1/state")
+                {
+                    // A valid live observation whose turn never changes —
+                    // only a submitted action can move the loop forward.
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json";
+                    var body = Encoding.UTF8.GetBytes("""
+                        {"match_id":"m1","player_id":"p01","turn":1,"game_over":false,
+                         "width":40,"height":40,"energy":5,"score":10,
+                         "cells":[],"players":[],"available_actions":["pass"]}
+                        """);
+                    await ctx.Response.OutputStream.WriteAsync(body);
+                }
+                else
+                {
+                    ctx.Response.StatusCode = 401;
+                }
+                ctx.Response.Close();
+            }
+        });
+
+        return ($"http://127.0.0.1:{port}", listener);
+    }
+
+    [Fact]
+    public async Task RunAsync_TerminatesAfterMaxReconnects_OnHttp401()
+    {
+        var (baseUrl, listener) = StartMockServer();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "stale-token", 5, "TestBot");
+            var loop = new GameLoop(api, new SimpleStrategy(), maxRetries: 3);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(45)));
+
+            // The old code only entered the reconnect branch for messages
+            // containing "connection"; a 401 from GetObservationAsync fell
+            // through to the retry delay and the loop never checked
+            // maxReconnects — the client retried forever (audit #48).
+            Assert.True(run.IsCompleted,
+                "game loop never terminated on repeated HTTP 401 errors (audit #48)");
+            Assert.False(run.IsFaulted); // graceful stop, no escaped exception
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// Audit #102 parity pin: the Go client (loop.go reconnectDelay) and
+    /// the Python client (game_loop.py RECONNECT_DELAY_SECONDS) use the
+    /// same 2 s backoff. With max_retries=10 every client then exits
+    /// ~20 s after the server disappears; the old 5 s C# delay kept the
+    /// clients alive ~50 s and they re-registered into the NEXT server
+    /// run while Go/Python were already dead.
+    /// </summary>
+    [Fact]
+    public void DefaultReconnectDelay_IsTwoSeconds_ParityWithGoAndPython()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(2), GameLoop.DefaultReconnectDelay);
+    }
+
+    /// <summary>
+    /// Audit #102 behavioural check: the delay must actually be applied
+    /// between failed reconnect attempts. Against the dead mock (join
+    /// 500 → non-fatal, state 401) maxRetries=3 produces exactly two
+    /// backoff sleeps: ~4 s with the 2 s parity value, ~10 s with the
+    /// old 5 s one.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_AppliesTwoSecondBackoff_BetweenFailedAttempts()
+    {
+        var (baseUrl, listener) = StartMockServer();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "stale-token", 5, "TestBot");
+            var loop = new GameLoop(api, new SimpleStrategy(), maxRetries: 3);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+            var sw = Stopwatch.StartNew();
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(30)));
+            sw.Stop();
+
+            Assert.True(run.IsCompleted, "game loop never terminated on the dead mock");
+            Assert.False(run.IsFaulted);
+            Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(3),
+                "reconnect retries ran without the backoff delay (audit #102)");
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8),
+                $"reconnect backoff took {sw.Elapsed.TotalSeconds:F1}s — longer than the 2s parity value (audit #102)");
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// Strategy stub that always passes — the action type the old loop
+    /// never submitted over the WebSocket (audit #50).
+    /// </summary>
+    private sealed class PassStrategy : IGameStrategy
+    {
+        public TerritoryWars.Models.Action Decide(TerritoryWars.Models.Observation observation)
+            => new() { Type = "pass" };
+    }
+
+    [Fact]
+    public async Task RunAsync_PassTurn_DoesNotPollForever()
+    {
+        // State endpoint serves a valid live observation whose turn never
+        // changes; the WebSocket handshake fails (401). The only way the
+        // loop can terminate is by submitting the pass, hitting the WS
+        // error, and running through the bounded recovery path.
+        var (baseUrl, listener) = StartMockServer(liveState: true);
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "some-token", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(45)));
+
+            // The old code skipped the send for pass ("if action.Type !=
+            // pass"), so the loop polled the unchanged turn forever and
+            // never reached any error path (audit #50).
+            Assert.True(run.IsCompleted,
+                "pass turn never resolved: the loop polled an unchanged turn forever (audit #50)");
+            Assert.False(run.IsFaulted); // graceful stop via max reconnects
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+
+    /// <summary>
+    /// Audit #91: on game over the loop printed only the player's own
+    /// score; GetLeaderboardAsync was dead code. The Go and Python
+    /// clients print the final leaderboard (parity, twclients/AGENTS §15).
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_GameOver_FetchesFinalLeaderboard()
+    {
+        int leaderboardHits = 0;
+        int port;
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); }
+                catch { return; }
+
+                string body;
+                if (ctx.Request.Url!.AbsolutePath == "/api/v1/state")
+                {
+                    body = """
+                        {"match_id":"m1","player_id":"p01","turn":5,"game_over":true,
+                         "width":40,"height":40,"energy":0,"score":42,
+                         "cells":[],"players":[],"available_actions":["pass"]}
+                        """;
+                }
+                else if (ctx.Request.Url.AbsolutePath == "/api/v1/leaderboard")
+                {
+                    Interlocked.Increment(ref leaderboardHits);
+                    body = """
+                        {"status":{"turn":5},
+                         "leaderboard":[{"player_id":"p01","score":42},{"player_id":"p02","score":30}],
+                         "results":[]}
+                        """;
+                }
+                else
+                {
+                    ctx.Response.StatusCode = 404;
+                    ctx.Response.Close();
+                    continue;
+                }
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "application/json";
+                var bytes = Encoding.UTF8.GetBytes(body);
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        try
+        {
+            using var api = new GameApiClient($"http://127.0.0.1:{port}", "tok", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+            await loop.RunAsync(cts.Token);
+
+            Assert.True(leaderboardHits >= 1,
+                "final leaderboard was never fetched on game over (audit #91)");
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// Combined mock: HTTP /api/v1/state (live observation, turn never
+    /// changes) and a WebSocket /ws that answers every submitted action
+    /// with an ERROR, counting the frames it received.
+    /// </summary>
+    private static (string baseUrl, TcpListener listener, Func<int> submittedFrames) StartActionRejectingMock()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        int frames = 0;
+
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                TcpClient tcp;
+                try { tcp = await listener.AcceptTcpClientAsync(); }
+                catch { return; }
+                _ = Task.Run(async () =>
+                {
+                    using (tcp)
+                    {
+                        var stream = tcp.GetStream();
+                        var buf = new byte[4096];
+                        int n = await stream.ReadAsync(buf, 0, buf.Length);
+                        if (n <= 0) return;
+                        var head = Encoding.ASCII.GetString(buf, 0, n);
+                        if (head.Contains("Upgrade: websocket", StringComparison.OrdinalIgnoreCase))
+                            await ServeRejectingWebSocket(stream, head, () => Interlocked.Increment(ref frames));
+                        else
+                            await ServeStateHttp(stream, head);
+                    }
+                });
+            }
+        });
+
+        return ($"http://127.0.0.1:{port}", listener, () => Volatile.Read(ref frames));
+    }
+
+    private static async Task ServeStateHttp(NetworkStream stream, string head)
+    {
+        var requestLine = head.Split("\r\n")[0];
+        var parts = requestLine.Split(' ');
+        string path = parts.Length > 1 ? parts[1] : "";
+
+        int status;
+        string body;
+        if (path.StartsWith("/api/v1/state"))
+        {
+            status = 200;
+            body = """
+                {"match_id":"m1","player_id":"p01","turn":1,"game_over":false,
+                 "width":40,"height":40,"energy":5,"score":10,
+                 "cells":[],"players":[],"available_actions":["pass"]}
+                """;
+        }
+        else
+        {
+            status = 401;
+            body = """{"error":"unauthorized"}""";
+        }
+        var payload = Encoding.UTF8.GetBytes(body);
+        var response = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 {status} {(status == 200 ? "OK" : "Unauthorized")}\r\n" +
+            "Content-Type: application/json\r\n" +
+            $"Content-Length: {payload.Length}\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(response);
+        await stream.WriteAsync(payload);
+    }
+
+    private static async Task ServeRejectingWebSocket(NetworkStream stream, string head, Action onFrame)
+    {
+        string? key = null;
+        foreach (var line in head.Split("\r\n"))
+        {
+            if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+            {
+                key = line.Split(':', 2)[1].Trim();
+                break;
+            }
+        }
+        if (key == null) return;
+
+        var accept = Convert.ToBase64String(SHA1.HashData(
+            Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(
+            "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
+            $"Sec-WebSocket-Accept: {accept}\r\n\r\n"));
+
+        while (true)
+        {
+            // Client frames are masked; payloads here are far below 126 bytes.
+            var header = new byte[6];
+            if (!await ReadExactAsync(stream, header, 6)) return;
+            int len = header[1] & 0x7F;
+            if (len >= 126) return;
+            var payload = new byte[len];
+            if (!await ReadExactAsync(stream, payload, len)) return;
+            for (int i = 0; i < len; i++) payload[i] ^= header[2 + i % 4];
+
+            onFrame();
+            var reject = Encoding.UTF8.GetBytes(
+                """{"type":"ERROR","turn":1,"message":"not enough energy"}""");
+            var frame = new List<byte> { 0x81, (byte)reject.Length };
+            frame.AddRange(reject);
+            await stream.WriteAsync(frame.ToArray());
+        }
+    }
+
+    private static async Task<bool> ReadExactAsync(NetworkStream stream, byte[] buf, int count)
+    {
+        int off = 0;
+        while (off < count)
+        {
+            int n = await stream.ReadAsync(buf, off, count - off);
+            if (n <= 0) return false;
+            off += n;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Audit #93: a rejected action used to trigger an immediate
+    /// re-decide + re-submit of the same turn — a hot submit→ERROR loop
+    /// bounded only by the server's per-player pending cap (and a ~10.5s
+    /// stall per cycle while paused). One submission per turn, parity
+    /// with the Go/Python clients: the verdict cannot change before the
+    /// turn resolves.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_RejectedAction_IsNotResubmittedSameTurn()
+    {
+        var (baseUrl, listener, submittedFrames) = StartActionRejectingMock();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+            using var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await api.ConnectWebSocketAsync(connectCts.Token);
+
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            await loop.RunAsync(cts.Token); // ends via cancellation while polling
+
+            int sent = submittedFrames();
+            Assert.True(sent <= 1,
+                $"re-submitted the same turn {sent} times while it was unresolved (audit #93)");
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+}

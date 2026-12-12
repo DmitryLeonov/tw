@@ -17,27 +17,54 @@ import (
 func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 	t.Helper()
 	engine := game.NewEngine(game.Config{
-		MaxPlayers:  4,
-		MaxTurns:    10,
-		TurnDelay: 500 * time.Millisecond,
-		Width:       20,
-		Height:      20,
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
 	})
 	srv := New(engine)
-	// Manually start the game so the round manager's run loop can proceed.
-	srv.StartGame()
+	// Game over writes a results file; keep test artifacts out of the repo.
+	srv.rounds.SetResultsDir(t.TempDir())
+	// The match is NOT started here: registration closes when StartGame
+	// runs (audit #79), so tests join first and call mustStart() when they
+	// need the round loop running.
+	ts := httptest.NewServer(testMux(srv))
+	cleanup := func() {
+		srv.Shutdown()
+		ts.Close()
+	}
+	return srv, ts, cleanup
+}
+
+// testMux wires the API routes of srv onto a fresh ServeMux.
+func testMux(srv *Server) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", srv.WebSocket)
 	mux.HandleFunc("/join", srv.Join)
 	mux.HandleFunc("/health", srv.Health)
 	mux.HandleFunc("/state", srv.State)
 	mux.HandleFunc("/leaderboard", srv.Leaderboard)
-	ts := httptest.NewServer(mux)
-	cleanup := func() {
-		srv.Shutdown()
-		ts.Close()
+	mux.HandleFunc("/results", srv.Results)
+	mux.HandleFunc("/start", srv.Start)
+	mux.HandleFunc("/stop", srv.Stop)
+	mux.HandleFunc("/pause", srv.PauseHTTP)
+	mux.HandleFunc("/resume", srv.ResumeHTTP)
+	return mux
+}
+
+// startGame starts the match through the local HTTP API. Registration is
+// closed once this succeeds (audit #79), so tests join before calling it.
+func startGame(t *testing.T, ts *httptest.Server) {
+	t.Helper()
+	resp, err := http.Post(ts.URL+"/start", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return srv, ts, cleanup
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start: expected 200, got %d", resp.StatusCode)
+	}
 }
 
 // dialWS connects to the WebSocket endpoint with the given token.
@@ -182,6 +209,9 @@ func TestIntegration_ActionFlow(t *testing.T) {
 	defer conn2.Close()
 	ch2 := readLoop(conn2)
 
+	// Start the match: actions are processed only while it runs.
+	startGame(t, ts)
+
 	// Drain initial events.
 	drainEvents(ch1, 100*time.Millisecond)
 	drainEvents(ch2, 100*time.Millisecond)
@@ -250,6 +280,9 @@ func TestIntegration_TimeoutResolution(t *testing.T) {
 	// Drain initial events.
 	drainEvents(ch, 100*time.Millisecond)
 
+	// Start the match (registration closed behind us, audit #79).
+	startGame(t, ts)
+
 	// Submit one action to start the turn.
 	action := `{"type":"ACTION","turn":0,"actions":[{"type":"pass"}]}`
 	conn.WriteMessage(websocket.TextMessage, []byte(action))
@@ -282,6 +315,10 @@ func TestIntegration_Reconnect(t *testing.T) {
 	}
 	json.NewDecoder(resp.Body).Decode(&p)
 	resp.Body.Close()
+
+	// Start the match first: a disconnect BEFORE the start removes the
+	// registration (audit #80), and this test needs the token to survive.
+	startGame(t, ts)
 
 	// First connection.
 	conn1 := dialWS(t, ts, p.Token)
@@ -365,6 +402,9 @@ func TestIntegration_EventOrdering(t *testing.T) {
 	drainEvents(ch1, 100*time.Millisecond)
 	drainEvents(ch2, 100*time.Millisecond)
 
+	// Start the match before submitting.
+	startGame(t, ts)
+
 	// Both submit actions.
 	action1 := `{"type":"ACTION","turn":0,"actions":[{"type":"pass"}]}`
 	action2 := `{"type":"ACTION","turn":0,"actions":[{"type":"pass"}]}`
@@ -384,4 +424,548 @@ func TestIntegration_EventOrdering(t *testing.T) {
 	if ev3.Type != "OBSERVATION" {
 		t.Errorf("expected OBSERVATION, got %s", ev3.Type)
 	}
+}
+
+// --- Integration: Results with zero players must not panic ---
+
+func TestIntegration_ResultsNoPlayers(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	resp, err := http.Get(ts.URL + "/results")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var body struct {
+		Turn        int             `json:"turn"`
+		Leaderboard json.RawMessage `json:"leaderboard"`
+		Results     json.RawMessage `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Turn != 0 {
+		t.Errorf("expected turn 0 with no players, got %d", body.Turn)
+	}
+}
+
+// TestIntegration_ResultsTurnNumber guards the old bug where GET /results
+// reported the leader's SCORE as "turn". A joined player that never acts
+// scores 0 while idle turns advance — "turn" must grow and must match the
+// engine status, proving it is the turn number, not the score.
+func TestIntegration_ResultsTurnNumber(t *testing.T) {
+	_, ts, cleanup := newTestServer(t) // TurnDelay 500ms, started below
+	defer cleanup()
+
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Silent"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	startGame(t, ts)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rresp, err := http.Get(ts.URL + "/results")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Turn        int `json:"turn"`
+			Leaderboard []struct {
+				Score int `json:"score"`
+			} `json:"leaderboard"`
+		}
+		if err := json.NewDecoder(rresp.Body).Decode(&body); err != nil {
+			rresp.Body.Close()
+			t.Fatalf("decode: %v", err)
+		}
+		rresp.Body.Close()
+
+		if body.Turn > 0 {
+			// The only player scored nothing — a nonzero turn can only
+			// come from the turn counter, not from the leaderboard.
+			if len(body.Leaderboard) != 1 || body.Leaderboard[0].Score != 0 {
+				t.Fatalf("expected one scoreless player, got %+v", body.Leaderboard)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("results turn stayed 0 while idle turns should advance (score-as-turn bug?)")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// --- Integration: start guard with zero players ---
+
+func TestIntegration_StartGuardNoPlayers(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	srv := New(engine) // not started, no config — bots will not be spawned
+	mux := http.NewServeMux()
+	mux.HandleFunc("/join", srv.Join)
+	mux.HandleFunc("/start", srv.Start)
+	ts := httptest.NewServer(mux)
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	// Nobody has registered — starting must be rejected with 409.
+	resp, err := http.Post(ts.URL+"/start", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusConflict {
+		resp.Body.Close()
+		t.Fatalf("expected 409 with no players, got %d", resp.StatusCode)
+	}
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	resp.Body.Close()
+	if !strings.Contains(body["error"], "no players registered") {
+		t.Errorf("expected 'no players registered' error, got %q", body["error"])
+	}
+
+	// A player registers — start must now succeed.
+	jresp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Alice"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jresp.Body.Close()
+
+	sresp, err := http.Post(ts.URL+"/start", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after a player joined, got %d", sresp.StatusCode)
+	}
+}
+
+// --- Integration: idle turns keep advancing without client actions ---
+
+func TestIntegration_IdleTurnsAdvance(t *testing.T) {
+	_, ts, cleanup := newTestServer(t) // TurnDelay 500ms, started below
+	defer cleanup()
+
+	// Join one player but never connect or act — turns must still advance.
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Idle"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	startGame(t, ts)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rresp, err := http.Get(ts.URL + "/leaderboard")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Status struct {
+				Turn int `json:"turn"`
+			} `json:"status"`
+		}
+		if err := json.NewDecoder(rresp.Body).Decode(&body); err != nil {
+			rresp.Body.Close()
+			t.Fatalf("decode: %v", err)
+		}
+		rresp.Body.Close()
+		if body.Status.Turn > 0 {
+			return // turns advance on their own — no deadlock
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("turn did not advance within 5s while game was idle")
+}
+
+// --- Integration: global POST body size limit (api-spec "Общие положения") ---
+
+func TestIntegration_PostBodySizeLimit(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	// Declared oversized bodies must be rejected with 413 before the
+	// handler touches them (console endpoints ignore bodies entirely,
+	// so without the check the limit would be unenforced there).
+	// Fresh reader per request: a shared one is exhausted after the first POST.
+	for _, path := range []string{"/start", "/stop", "/pause", "/resume"} {
+		oversized := strings.NewReader(strings.Repeat("x", maxRequestBodyBytes+1))
+		resp, err := http.Post(ts.URL+path, "application/json", oversized)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Errorf("POST %s with oversized body: expected 413, got %d", path, resp.StatusCode)
+		}
+	}
+
+	// JSON-parsing endpoint: oversized body fails the bounded decode → 400.
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"`+strings.Repeat("x", maxRequestBodyBytes)+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("POST /join with oversized body: expected 400, got %d", resp.StatusCode)
+	}
+
+	// Normal (empty-body) console commands keep working.
+	for _, path := range []string{"/pause", "/resume"} {
+		resp, err := http.Post(ts.URL+path, "application/json", http.NoBody)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("POST %s with empty body: expected 200, got %d", path, resp.StatusCode)
+		}
+	}
+}
+
+// --- Integration: registration window (audit #79) ---
+
+// TestIntegration_JoinClosedAfterStart: new participants are admitted only
+// before the match starts. While the match runs, /join must answer 409; the
+// window reopens after the match is stopped (a finished match must be
+// stopped first — audit #32), which recreates the registration state.
+func TestIntegration_JoinClosedAfterStart(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	// Before the start, joining works.
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Alice"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("join before start: expected 201, got %d", resp.StatusCode)
+	}
+
+	startGame(t, ts)
+
+	// While the match runs, a new client is refused.
+	resp, err = http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Late"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]string
+	json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("join during match: expected 409, got %d: %v", resp.StatusCode, body)
+	}
+	if !strings.Contains(body["error"], "already started") {
+		t.Errorf("join during match: expected 'already started' error, got %q", body["error"])
+	}
+
+	// Stopping the match reopens the registration window.
+	sresp, err := http.Post(ts.URL+"/stop", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("stop: expected 200, got %d", sresp.StatusCode)
+	}
+
+	resp, err = http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Late"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("join after stop: expected 201, got %d", resp.StatusCode)
+	}
+}
+
+// --- Integration: disconnect policy (audit #80) ---
+
+// joinPlayer registers a participant through the HTTP API and returns its
+// id and token.
+func joinPlayer(t *testing.T, ts *httptest.Server, name string) (string, string) {
+	t.Helper()
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"`+name+`"}`))
+	if err != nil {
+		t.Fatalf("join %s: %v", name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("join %s: expected 201, got %d", name, resp.StatusCode)
+	}
+	var jr struct {
+		PlayerID string `json:"player_id"`
+		Token    string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&jr); err != nil {
+		t.Fatalf("join %s decode: %v", name, err)
+	}
+	return jr.PlayerID, jr.Token
+}
+
+// leaderboardNames fetches /leaderboard and returns the participant names.
+func leaderboardNames(t *testing.T, ts *httptest.Server) []string {
+	t.Helper()
+	resp, err := http.Get(ts.URL + "/leaderboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Leaderboard []struct {
+			Name      string `json:"name"`
+			Territory int    `json:"territory"`
+		} `json:"leaderboard"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("leaderboard decode: %v", err)
+	}
+	names := make([]string, 0, len(body.Leaderboard))
+	for _, p := range body.Leaderboard {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+// TestWS_DisconnectBeforeStartRemovesPlayer: a client that connects during
+// the registration phase and leaves without ever playing must not squat a
+// slot — the registration (name, token, spawn cell) is undone.
+func TestWS_DisconnectBeforeStartRemovesPlayer(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	_, token := joinPlayer(t, ts, "Ghost")
+
+	conn := dialWS(t, ts, token)
+	conn.Close()
+
+	// The leaderboard must drop the player.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		names := leaderboardNames(t, ts)
+		if len(names) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("player still registered after pre-start disconnect: %v", names)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// The token is invalidated: /state must answer 401.
+	sreq, err := http.NewRequest(http.MethodGet, ts.URL+"/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sreq.Header.Set("Authorization", "Bearer "+token)
+	sresp, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp.Body.Close()
+	if sresp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("old token after pre-start disconnect: expected 401, got %d", sresp.StatusCode)
+	}
+
+	// The name and slot are free again.
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Ghost"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Errorf("rejoin with the same name: expected 201, got %d", resp.StatusCode)
+	}
+}
+
+// TestWS_DisconnectDuringMatchKeepsPlayer: a participant that drops while
+// the match runs stays in the statistics — leaderboard entry, territory and
+// a valid token for reconnecting.
+func TestWS_DisconnectDuringMatchKeepsPlayer(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	_, token := joinPlayer(t, ts, "Tank")
+	startGame(t, ts)
+
+	conn := dialWS(t, ts, token)
+	time.Sleep(100 * time.Millisecond) // let CONNECTED/OBSERVATION flow
+	conn.Close()
+	time.Sleep(300 * time.Millisecond) // let the server process the disconnect
+
+	names := leaderboardNames(t, ts)
+	if len(names) != 1 || names[0] != "Tank" {
+		t.Fatalf("mid-match disconnect must keep the player, leaderboard=%v", names)
+	}
+
+	// The token still works — the player may reconnect.
+	sreq, err := http.NewRequest(http.MethodGet, ts.URL+"/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sreq.Header.Set("Authorization", "Bearer "+token)
+	sresp, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		t.Errorf("token after mid-match disconnect: expected 200, got %d", sresp.StatusCode)
+	}
+
+	// Reconnect works and the territory (base cell) is intact.
+	conn2 := dialWS(t, ts, token)
+	defer conn2.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var body struct {
+			Leaderboard []struct {
+				Name      string `json:"name"`
+				Territory int    `json:"territory"`
+			} `json:"leaderboard"`
+		}
+		rresp, err := http.Get(ts.URL + "/leaderboard")
+		if err == nil {
+			json.NewDecoder(rresp.Body).Decode(&body)
+			rresp.Body.Close()
+			if len(body.Leaderboard) == 1 && body.Leaderboard[0].Territory >= 1 {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("territory not preserved after mid-match disconnect")
+}
+
+// TestIntegration_MixedMatchBotsAndClient: StartGame must top the match up
+// to max_players with built-in bots (twserver/AGENTS §15.2) while an
+// external WS client plays through the same engine, round loop and
+// validation as the bots (root AGENTS §3.3).
+func TestIntegration_MixedMatchBotsAndClient(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   50, // long enough that the match cannot end mid-test
+		TurnDelay:  200 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	cfg := &GameConfig{
+		MaxPlayers:  4,
+		MaxTurns:    50,
+		BotsEnabled: true,
+		ResultsDir:  t.TempDir(),
+	}
+	srv := NewWithConfig(engine, cfg)
+	ts := httptest.NewServer(testMux(srv))
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	_, token := joinPlayer(t, ts, "Human")
+	conn := dialWS(t, ts, token)
+	defer conn.Close()
+
+	startGame(t, ts)
+
+	bm := srv.GetBotManager()
+	waitForCond(t, 5*time.Second, func() bool { return len(bm.BotIDs()) == 3 }, "three bots to register")
+
+	// The leaderboard shows all four participants: one human, three bots
+	// from the rotation front (BuildBotList names).
+	names := leaderboardNames(t, ts)
+	if len(names) != 4 {
+		t.Fatalf("leaderboard has %d players (%v), want 4", len(names), names)
+	}
+	want := map[string]bool{"Human": true, "Bot-aggressive-1": true, "Bot-defensive-2": true, "Bot-expansion-3": true}
+	for _, n := range names {
+		if !want[n] {
+			t.Errorf("unexpected leaderboard name %q, want %v", n, want)
+		}
+	}
+
+	// Turns advance, and the bots' actions flow through the engine — the
+	// bot history records the engine verdicts, proving the bots played
+	// through the shared resolution path.
+	waitForCond(t, 5*time.Second, func() bool { return engine.Turn() >= 2 }, "turns to advance")
+	waitForCond(t, 5*time.Second, func() bool { return len(bm.LogEntries()) > 0 }, "bot actions to be recorded")
+}
+
+// TestIntegration_StopStartCycle: StopGame invalidates tokens and resets
+// the match; the same player name can rejoin with a fresh token and the
+// next StartGame runs a working round loop from turn 0 (audit #78;
+// guards the #27/#32 lifecycle fixes).
+func TestIntegration_StopStartCycle(t *testing.T) {
+	srv, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	_, token := joinPlayer(t, ts, "Alice")
+	conn := dialWS(t, ts, token)
+	startGame(t, ts)
+	waitForCond(t, 5*time.Second, func() bool { return srv.engine.Turn() >= 1 }, "first turn to resolve")
+	conn.Close()
+
+	// Stop through the console endpoint.
+	resp, err := http.Post(ts.URL+"/stop", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stop: expected 200, got %d", resp.StatusCode)
+	}
+
+	// The old token is dead: StopGame cleared all tokens.
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("state with stale token: expected 401, got %d", resp.StatusCode)
+	}
+
+	// Registration is open again and the freed name can be reused.
+	_, token2 := joinPlayer(t, ts, "Alice")
+	if token2 == token {
+		t.Error("rejoin must produce a fresh token")
+	}
+
+	// Start again: the round loop was restarted and turns advance from 0.
+	if turn := srv.engine.Turn(); turn != 0 {
+		t.Errorf("turn after stop = %d, want 0 (engine reset)", turn)
+	}
+	startGame(t, ts)
+	waitForCond(t, 5*time.Second, func() bool { return srv.engine.Turn() >= 1 }, "turns to advance after restart")
 }

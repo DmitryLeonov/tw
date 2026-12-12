@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"math/rand"
 	"sync"
 	"time"
@@ -29,11 +30,14 @@ type PlayerAgent interface {
 // It receives observations, calls Decide(), and submits the action back
 // through the RoundManager's event loop.
 type botPlayer struct {
-	agent      PlayerAgent
-	playerID   string
+	agent        PlayerAgent
+	playerID     string
 	roundManager *RoundManager
-	engine     *game.Engine
-	logger     *botLogger
+	engine       *game.Engine
+	logger       *botLogger
+	// decisionTimeout bounds a single strategy Decide call so a hung
+	// strategy cannot block the bot loop (twserver/AGENTS §6.1, §7).
+	decisionTimeout time.Duration
 }
 
 // botLogger records bot actions and results for the viewer history.
@@ -52,10 +56,29 @@ type BotLogEntry struct {
 	Reason     string `json:"reason,omitempty"`
 }
 
+// maxBotLogEntries bounds the bot action history kept for the viewer.
+// One entry per bot action per turn is unbounded across match restarts
+// (the viewer copies the full history into every SSE snapshot), so the
+// log keeps a sliding window of the most recent entries (audit #45).
+const maxBotLogEntries = 2000
+
 func (bl *botLogger) Log(entry BotLogEntry) {
 	bl.mu.Lock()
 	defer bl.mu.Unlock()
 	bl.entries = append(bl.entries, entry)
+	if len(bl.entries) > maxBotLogEntries {
+		// Drop the oldest half of the window: the trim cost amortises
+		// to O(1) per append instead of a copy on every entry.
+		keep := maxBotLogEntries / 2
+		bl.entries = append(bl.entries[:0], bl.entries[len(bl.entries)-keep:]...)
+	}
+}
+
+// Reset drops the history (new match starts with an empty one).
+func (bl *botLogger) Reset() {
+	bl.mu.Lock()
+	defer bl.mu.Unlock()
+	bl.entries = nil
 }
 
 func (bl *botLogger) Entries() []BotLogEntry {
@@ -66,13 +89,51 @@ func (bl *botLogger) Entries() []BotLogEntry {
 	return out
 }
 
-func newBotPlayer(agent PlayerAgent, playerID string, rm *RoundManager, engine *game.Engine, timeout time.Duration, logger *botLogger, turnDelay time.Duration, gameStarted <-chan struct{}) *botPlayer {
+func newBotPlayer(agent PlayerAgent, playerID string, rm *RoundManager, engine *game.Engine, timeout time.Duration, logger *botLogger) *botPlayer {
+	if timeout <= 0 {
+		timeout = defaultBotDecisionTimeout
+	}
 	return &botPlayer{
 		agent:           agent,
 		playerID:        playerID,
 		roundManager:    rm,
 		engine:          engine,
 		logger:          logger,
+		decisionTimeout: timeout,
+	}
+}
+
+// defaultBotDecisionTimeout bounds one strategy call when no timeout is configured.
+const defaultBotDecisionTimeout = 5 * time.Second
+
+// decide runs the strategy under a per-decision timeout derived from the
+// bot loop context. The strategy runs in its own goroutine, so a hung
+// Decide cannot block this bot's loop; the engine still validates any
+// action that arrives late — a timed-out turn simply gets a pass.
+func (bp *botPlayer) decide(ctx context.Context, obs *game.Observation) (*game.Action, error) {
+	dctx, cancel := context.WithTimeout(ctx, bp.decisionTimeout)
+	defer cancel()
+
+	type decision struct {
+		action *game.Action
+		err    error
+	}
+	done := make(chan decision, 1)
+	go func() {
+		action, err := bp.agent.Decide(dctx, obs)
+		done <- decision{action, err}
+	}()
+
+	select {
+	case d := <-done:
+		return d.action, d.err
+	case <-dctx.Done():
+		// Distinguish real strategy hang from bot loop shutdown: when the
+		// parent context is done, this is a normal cancel, not a timeout.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("bot decision timeout after %v", bp.decisionTimeout)
 	}
 }
 
@@ -109,10 +170,14 @@ func (bp *botPlayer) Run(ctx context.Context) {
 
 		// (no debug logging)
 
-		action, err := bp.agent.Decide(ctx, obs)
+		action, err := bp.decide(ctx, obs)
 		if err != nil {
+			if ctx.Err() != nil {
+				return // bot loop is being stopped — not a strategy failure
+			}
+			log.Printf("bot %s decision failed: %v", bp.agent.Name(), err)
 			bp.logger.Log(BotLogEntry{
-				Turn:  obs.Turn, PlayerID: bp.playerID, PlayerName: bp.agent.Name(),
+				Turn: obs.Turn, PlayerID: bp.playerID, PlayerName: bp.agent.Name(),
 				ActionType: "error", Accepted: false, Reason: err.Error(),
 			})
 			action = &game.Action{Type: "pass"}
@@ -123,12 +188,11 @@ func (bp *botPlayer) Run(ctx context.Context) {
 			Turn:    obs.Turn,
 			Actions: []game.Action{*action},
 		}
-		bp.roundManager.SubmitAction(bp.playerID, msg, nil)
-
-		bp.logger.Log(BotLogEntry{
-			Turn: obs.Turn, PlayerID: bp.playerID, PlayerName: bp.agent.Name(),
-			ActionType: action.Type, Accepted: true,
-		})
+		// The engine verdict (accepted / rejected + reason) is recorded by
+		// the RoundManager outcome handler when run() actually processes
+		// the action — logging "accepted" here would fabricate a result
+		// the engine has not produced yet (twserver/AGENTS §9).
+		bp.roundManager.SubmitAction(bp.playerID, msg)
 
 		// Block until the next turn starts.
 		bp.engine.WaitForTurn(obs.Turn, ctx)

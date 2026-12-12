@@ -98,6 +98,10 @@ Supported actions:
 | `POST` | `/api/v1/pause` | Pause the game (stop turn processing) |
 | `POST` | `/api/v1/resume` | Resume the game (restart turn processing) |
 
+The control endpoints (`start`/`stop`/`pause`/`resume`) are restricted to
+localhost: requests from any other host get `403 forbidden — console commands
+allowed from localhost only`.
+
 ## Viewer
 
 A real-time map viewer is available at:
@@ -136,7 +140,8 @@ strategies and unique seeds (base=42). Bots never start on server startup.
   "logs_dir": "logs",
   "mark_rate": 10,
   "mark_threshold": 5,
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_decision_timeout": "5s"
 }
 ```
 
@@ -162,9 +167,11 @@ WebSocket handler ──► SubmitAction(actionCh) ──► run() event loop
 ```
 
 **Event-loop architecture:** One `run()` goroutine serialises all action processing and
-round resolution. Each player has a per-player action channel; the WS handler writes
-actions to this channel instead of calling the engine directly. This prevents data races
-and eliminates double-resolution bugs.
+round resolution. All WS handlers write actions into one bounded inbound queue
+(capacity 256) instead of calling the engine directly; every action is stamped with
+the player's connection generation and stale-generation actions are dropped. A
+per-player cap on unprocessed actions keeps one flooding client from delaying
+everyone else. This prevents data races and eliminates double-resolution bugs.
 
 ### Event lifecycle
 

@@ -4,7 +4,7 @@ A C# client for the Territory Wars game server, implementing an AI bot that play
 
 ## Purpose
 
-This client connects to a Territory Wars game server, receives game state observations via WebSocket, and submits strategic actions. It demonstrates how to build an AI agent for the game using C# and .NET 10.
+This client connects to a Territory Wars game server, polls game state observations over HTTP, and submits strategic actions over WebSocket. It demonstrates how to build an AI agent for the game using C# and .NET 10.
 
 ## Architecture
 
@@ -14,7 +14,7 @@ This client connects to a Territory Wars game server, receives game state observ
 │  (Entry point, CLI args, registration, loop)    │
 ├─────────────────────────────────────────────────┤
 │                  GameLoop.cs                     │
-│  (WebSocket loop: receive → decide → submit)    │
+│  (Game loop: poll → decide → submit via WS)    │
 ├──────────────┬──────────────────────────────────┤
 │  Api/        │  Strategy/                        │
 │ GameApiClient│ IGameStrategy (interface)         │
@@ -24,7 +24,7 @@ This client connects to a Territory Wars game server, receives game state observ
 │  Observation, Cell, PublicPlayer, Action, etc.  │
 ├─────────────────────────────────────────────────┤
 │                  Tests/                          │
-│  StrategyTests (unit tests, excluded from build)│
+│  StrategyTests (xUnit project, dotnet test)     │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -37,7 +37,9 @@ This client connects to a Territory Wars game server, receives game state observ
 - **IGameStrategy.cs** — Strategy interface. Defines how a bot decides its action each turn.
 - **SimpleStrategy.cs** — Default strategy: defensive mode when the weakest owned cell has health ≤ 3 (fortify → expand → pass), otherwise attack → expand → fortify → pass.
 - **Models/** — Data classes matching the server's JSON API contract.
-- **Tests/** — Unit tests for strategy logic. They are excluded from the build (`<Compile Remove="Tests\**" />` in the csproj) and there is no test project, so `dotnet test` does not run them.
+- **Tests/** — Unit tests for strategy logic. Separate xUnit project
+  (`Tests/TerritoryWars.Client.Tests.csproj`, ProjectReference to the main project);
+  run with `dotnet test Tests/`. The main project excludes `Tests/**` from its own build.
 
 ## Installation
 
@@ -49,7 +51,7 @@ This client connects to a Territory Wars game server, receives game state observ
 ### Build
 
 ```bash
-cd /apps/tw/twclients/csharp
+cd twclients/csharp
 dotnet restore
 dotnet publish --configuration Release
 ```
@@ -75,22 +77,23 @@ dotnet run -- --strategy Simple
 ### Run All Clients (Go + Python + C#)
 
 ```bash
+# Paths are relative to the repository root. If uv/dotnet are not on
+# PATH, add them first (location is environment-specific).
+
 # Go clients
-cd /apps/tw/twclients/golang
+cd twclients/golang
 for i in 1 2 3 4 5; do
   nohup ./bin/client --name "GoClient$i" &
 done
 
 # Python clients
-cd /apps/tw/twclients/python
-export PATH="/root/.local/bin:$PATH"
+cd ../python
 for i in 1 2 3 4 5; do
   nohup uv run python main.py --name "PythonClient$i" &
 done
 
 # C# clients
-cd /apps/tw/twclients/csharp
-export PATH="/opt/dotnet:$PATH"
+cd ../csharp
 for i in 1 2 3 4 5; do
   nohup dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "CSharpClient$i" --strategy simple &
 done
@@ -316,6 +319,7 @@ twclients/csharp/
 ├── config.json
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file
+├── Config.cs                     # Settings resolution (CLI > config/env > defaults)
 ├── Api/
 │   └── GameApiClient.cs          # HTTP + WebSocket client
 ├── Game/
@@ -335,5 +339,10 @@ twclients/csharp/
 ├── build.sh / build.cmd          # Build scripts
 ├── run.sh / run.cmd              # Run scripts
 └── Tests/
-    └── StrategyTests.cs          # Unit tests (excluded from build, no test project)
+    ├── StrategyTests.cs          # Unit tests (xUnit)
+    ├── ConfigTests.cs            # ConfigLoader tests (xUnit)
+    ├── JoinTests.cs              # Join response/fatal-error tests (xUnit)
+    ├── GameLoopTests.cs          # Game loop tests on a mock API (xUnit)
+    ├── ActionResponseTests.cs    # Action response tests with a mock WS (xUnit)
+    └── TerritoryWars.Client.Tests.csproj  # Test project
 ```
