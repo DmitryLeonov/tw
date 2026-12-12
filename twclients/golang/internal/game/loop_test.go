@@ -224,8 +224,12 @@ func TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping(t *testing.T) {
 	defer cancel()
 	err := l.Run(ctx)
 
-	if err == nil || err.Error() != "max reconnects reached" {
-		t.Fatalf("expected 'max reconnects reached', got %v", err)
+	// Audit #138 (AGENTS §13.1.7): exhausting the reconnect budget is the
+	// designed ~20 s stop — Python returns from run() and C# breaks the
+	// loop, both exiting with code 0. The Go client must not exit 1 for
+	// the same scenario, so Run returns nil here.
+	if err != nil {
+		t.Fatalf("expected clean stop (nil error), got %v", err)
 	}
 }
 

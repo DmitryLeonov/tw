@@ -102,7 +102,13 @@ func (l *Loop) Run(ctx context.Context) error {
 			reconnects++
 			if reconnects >= maxReconnects {
 				l.logger.Info("max reconnects reached, stopping", "max_reconnects", maxReconnects)
-				return fmt.Errorf("max reconnects reached")
+				// Budget exhaustion is the designed stop (§13.1.5: every
+				// client ends ~20 s after the server disappears), so it is
+				// a clean exit — Python returns from run() and C# breaks
+				// the loop, both with code 0. Returning an error here made
+				// main() exit 1 for the same scenario (AGENTS §13.1.7,
+				// audit #138).
+				return nil
 			}
 			time.Sleep(reconnectDelay)
 			continue
@@ -135,7 +141,11 @@ func (l *Loop) Run(ctx context.Context) error {
 			reconnects++
 			if reconnects >= maxReconnects {
 				l.logger.Info("max reconnects reached, stopping", "max_reconnects", maxReconnects)
-				return fmt.Errorf("max reconnects reached")
+				// Same canonical exit as the connect-failure branch above
+				// (AGENTS §13.1.7, audit #138): budget exhaustion is the
+				// designed ~20 s stop, Python returns from run() and C#
+				// breaks the loop — both with code 0.
+				return nil
 			}
 			// Backoff parity with the connect-failure path (#90): the
 			// "connection lost" path used to hammer the server.
