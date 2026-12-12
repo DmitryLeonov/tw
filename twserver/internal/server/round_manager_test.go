@@ -169,7 +169,7 @@ func TestSubmitAction_SendsEvent(t *testing.T) {
 		Type:    "ACTION",
 		Turn:    0,
 		Actions: []game.Action{{Type: "pass"}},
-	}, outbound1)
+	})
 
 	// Wait for ACTION_ACCEPTED.
 	select {
@@ -209,8 +209,8 @@ func TestSubmitAction_GameOver(t *testing.T) {
 	}
 
 	// Both submit pass to resolve turn 0 → game over.
-	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound1)
-	rm.SubmitAction("p02", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound2)
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
+	rm.SubmitAction("p02", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
 
 	// Collect events from both players.
 	var events1, events2 []game.Event
@@ -378,8 +378,8 @@ func TestGameOverHandler_CanStopWithoutDeadlock(t *testing.T) {
 		<-outbound2
 	}
 
-	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound1)
-	rm.SubmitAction("p02", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound2)
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
+	rm.SubmitAction("p02", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
 
 	select {
 	case <-stopped:
@@ -407,8 +407,8 @@ func TestSubmitAction_EventOrdering(t *testing.T) {
 	}
 
 	// Submit both actions.
-	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound1)
-	rm.SubmitAction("p02", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound1)
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
+	rm.SubmitAction("p02", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
 
 	// Collect events until we see TURN_RESOLVED.
 	var events []game.Event
@@ -472,7 +472,7 @@ func TestEnqueue_FullQueue(t *testing.T) {
 	rm, _ := newTestRoundManager(t)
 	defer rm.Shutdown()
 
-	// Connect returns a 16-capacity channel. Fill it to simulate overflow.
+	// Connect returns a 256-capacity channel. Fill it to simulate overflow.
 	outbound, _ := rm.Connect(nil, "p01")
 
 	// Drain the CONNECTED and OBSERVATION events first.
@@ -514,7 +514,7 @@ func TestRoundManager_ConcurrentSubmit(t *testing.T) {
 				Type:    "ACTION",
 				Turn:    0,
 				Actions: []game.Action{{Type: "pass"}},
-			}, outbound1)
+			})
 		}(i)
 	}
 	wg.Wait()
@@ -570,7 +570,7 @@ func TestRun_DropsStaleGenerationAction(t *testing.T) {
 	}
 
 	// Current-generation action must go through the engine and produce ERROR.
-	rm.SubmitAction("p01", game.ActionMessage{Type: "BOGUS", Turn: 0}, current)
+	rm.SubmitAction("p01", game.ActionMessage{Type: "BOGUS", Turn: 0})
 
 	deadline := time.After(2 * time.Second)
 	for {
@@ -593,7 +593,7 @@ func TestSubmitAction_DropsClosedConnection(t *testing.T) {
 	rm.Disconnect("p01", gen)
 	rm.Shutdown() // stop the loop so the queue check below is race-free
 
-	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0}, nil)
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0})
 
 	select {
 	case pa := <-rm.actionCh:
@@ -629,7 +629,7 @@ func TestRoundManager_ConcurrentControlRace(t *testing.T) {
 				rm.ConnectBot("p01")
 				rm.SetResultsDir(raceResultsDir)
 				rm.SetGameOverHandler(func() {})
-				rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0}, nil)
+				rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0})
 				<-rm.Ready()
 			}
 		}(i)
@@ -668,7 +668,7 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 
 	const overflow = 5
 	for i := 0; i < defaultMaxPendingActions+overflow; i++ {
-		rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound)
+		rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
 	}
 
 	if n := len(rm.actionCh); n != defaultMaxPendingActions {
@@ -759,7 +759,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 	<-rm.Ready()
 
 	rm.Pause()
-	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound)
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
 	time.Sleep(1200 * time.Millisecond) // TurnDelay elapses while paused
 	if turn := engine.Turn(); turn != 0 {
 		t.Fatalf("turn advanced during pause (turn=%d)", turn)
@@ -860,7 +860,7 @@ func TestDisconnect_GenerationFence(t *testing.T) {
 
 	rm.SubmitAction("p01", game.ActionMessage{
 		Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "expand", Target: &game.Point{X: 5, Y: 5}}},
-	}, nil)
+	})
 
 	rm.Disconnect("p01", gen1)
 
@@ -886,7 +886,7 @@ func TestDisconnect_GenerationFence(t *testing.T) {
 	}
 
 	// The new connection must still work normally.
-	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, outbound2)
+	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		select {

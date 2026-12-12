@@ -92,7 +92,7 @@ func TestRun_TurnTimersAreStoppedOnRearm(t *testing.T) {
 	for turn := 0; turn < 10; turn++ {
 		rm.SubmitAction("p01", game.ActionMessage{
 			Type: "ACTION", Turn: turn, Actions: []game.Action{{Type: "pass"}},
-		}, outbound)
+		})
 		awaitTurn(t, engine, turn)
 	}
 	awaitGameOver(t, outbound)

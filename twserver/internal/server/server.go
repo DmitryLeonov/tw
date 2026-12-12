@@ -617,7 +617,7 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		if err := conn.ReadJSON(&msg); err != nil {
 			return
 		}
-		s.rounds.SubmitAction(p.ID, msg, outbound)
+		s.rounds.SubmitAction(p.ID, msg)
 	}
 }
 
@@ -670,12 +670,4 @@ func intEnvDefault(key string, fallback int) int {
 		return fallback
 	}
 	return v
-}
-
-func parseDuration(s string) time.Duration {
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return 0
-	}
-	return d
 }

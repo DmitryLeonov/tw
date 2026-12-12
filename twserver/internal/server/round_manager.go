@@ -111,9 +111,10 @@ type RoundManager struct {
 type playerAction struct {
 	playerID string
 	msg      game.ActionMessage
-	outbound chan game.Event // where to send ACTION_ACCEPTED / ERROR
 	// gen is the connection generation at submission time; run() drops the
 	// action if the player's current generation differs (stale connection).
+	// Event replies go through rm.enqueue (client lookup by playerID), so
+	// the action itself carries no channel.
 	gen int64
 }
 
@@ -795,7 +796,7 @@ func (rm *RoundManager) DisconnectAndForget(playerID string, gen int64) bool {
 // The WS handler calls this instead of engine.Submit() directly. The action
 // is stamped with the player's current connection generation; run() drops it
 // if a reconnect or disconnect supersedes that generation.
-func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage, outbound chan game.Event) {
+func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage) {
 	rm.mu.Lock()
 	cs := rm.clients[playerID]
 	if cs == nil || cs.closed {
@@ -837,7 +838,6 @@ func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage, ou
 	case rm.actionCh <- playerAction{
 		playerID: playerID,
 		msg:      msg,
-		outbound: outbound,
 		gen:      gen,
 	}:
 	case <-ctx.Done():

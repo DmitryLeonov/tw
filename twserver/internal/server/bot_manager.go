@@ -149,7 +149,7 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 
 		bm.roundManager.ConnectBot(player.ID)
 
-		bp := newBotPlayer(agent, player.ID, bm.roundManager, bm.engine, bm.decisionTimeout, bm.logger, 0, nil)
+		bp := newBotPlayer(agent, player.ID, bm.roundManager, bm.engine, bm.decisionTimeout, bm.logger)
 		bm.bots = append(bm.bots, bp)
 		bm.botIDs[player.ID] = true
 		bm.botNames[player.ID] = agent.Name()

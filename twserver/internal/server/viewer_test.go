@@ -337,17 +337,17 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 	p1, _ := engine.Join("P1")
 	p2, _ := engine.Join("P2")
 
-	// Connect both players and submit actions to trigger turn resolution.
-	out1, _ := rm.Connect(nil, p1.ID)
-	out2, _ := rm.Connect(nil, p2.ID)
+	// Connect both players; actions are submitted through SubmitAction.
+	rm.Connect(nil, p1.ID)
+	rm.Connect(nil, p2.ID)
 
 	// Submit pass actions to resolve turns.
-	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, out1)
-	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}}, out2)
+	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
+	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
 	time.Sleep(200 * time.Millisecond)
 
-	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}}, out1)
-	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}}, out2)
+	rm.SubmitAction(p1.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}})
+	rm.SubmitAction(p2.ID, game.ActionMessage{Type: "ACTION", Turn: 1, Actions: []game.Action{{Type: "pass"}}})
 	time.Sleep(200 * time.Millisecond)
 
 	state := v.buildViewerState()

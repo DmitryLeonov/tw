@@ -70,7 +70,7 @@ func (bl *botLogger) Entries() []BotLogEntry {
 	return out
 }
 
-func newBotPlayer(agent PlayerAgent, playerID string, rm *RoundManager, engine *game.Engine, timeout time.Duration, logger *botLogger, turnDelay time.Duration, gameStarted <-chan struct{}) *botPlayer {
+func newBotPlayer(agent PlayerAgent, playerID string, rm *RoundManager, engine *game.Engine, timeout time.Duration, logger *botLogger) *botPlayer {
 	if timeout <= 0 {
 		timeout = defaultBotDecisionTimeout
 	}
@@ -173,7 +173,7 @@ func (bp *botPlayer) Run(ctx context.Context) {
 		// the RoundManager outcome handler when run() actually processes
 		// the action — logging "accepted" here would fabricate a result
 		// the engine has not produced yet (twserver/AGENTS §9).
-		bp.roundManager.SubmitAction(bp.playerID, msg, nil)
+		bp.roundManager.SubmitAction(bp.playerID, msg)
 
 		// Block until the next turn starts.
 		bp.engine.WaitForTurn(obs.Turn, ctx)

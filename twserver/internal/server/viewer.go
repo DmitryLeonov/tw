@@ -36,8 +36,6 @@ type Viewer struct {
 	clients        map[*viewerClient]bool
 	engine         *game.Engine
 	botManager     *BotManager
-	history        []BotLogEntry
-	lastTurn       int
 	updateInterval time.Duration
 }
 
