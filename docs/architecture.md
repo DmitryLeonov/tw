@@ -43,7 +43,7 @@ Engine — единственный источник истины о состо�
 | `SetConnected(playerID string, connected bool)` | Обновление статуса подключения |
 | `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока |
 | `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия с валидацией (ресурсы, координаты, допустимость); результат — `SubmitResult` |
-| `BeginRound()` | Начало хода: снимает «свежие» действия в очередь разрешения |
+| `BeginRound()` | Отмечает начало раунда: обновляет метку `roundStarted` (первый ход получает полное окно `TurnDelay`); действия не трогает |
 | `ResolveExpiredTurn() bool` | Принудительное разрешение хода по истечении TurnDelay (незавершённые игроки просто не участвуют) |
 | `ResumeRoundClock(pausedFor time.Duration) time.Duration` | Возобновление часов хода после паузы, возвращает остаток окна |
 | `ExpandTargets/AttackTargets/FortifyTargets(playerID string) []Point` | Допустимые цели действий (публичный контракт Observation) |
