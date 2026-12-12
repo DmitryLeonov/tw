@@ -1,0 +1,128 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+)
+
+func TestNewHTTPServerTimeouts(t *testing.T) {
+	s := newHTTPServer("127.0.0.1:0", http.NewServeMux(), 5*time.Second)
+	if s.ReadHeaderTimeout <= 0 {
+		t.Errorf("ReadHeaderTimeout not set: %v", s.ReadHeaderTimeout)
+	}
+	if s.ReadTimeout <= 0 {
+		t.Errorf("ReadTimeout not set: %v", s.ReadTimeout)
+	}
+	if s.WriteTimeout <= 0 {
+		t.Errorf("WriteTimeout not set: %v", s.WriteTimeout)
+	}
+	if s.IdleTimeout <= 0 {
+		t.Errorf("IdleTimeout not set: %v", s.IdleTimeout)
+	}
+
+	// The write window must stay above the SSE broadcast gap: the default
+	// 5 s interval keeps the 60 s floor, a 90 s interval widens it.
+	if got := httpWriteTimeout(5 * time.Second); got != 60*time.Second {
+		t.Errorf("httpWriteTimeout(5s) = %v, want 60s", got)
+	}
+	if got := httpWriteTimeout(90 * time.Second); got != 120*time.Second {
+		t.Errorf("httpWriteTimeout(90s) = %v, want 120s", got)
+	}
+}
+
+// startTestServer runs newHTTPServer's server on an ephemeral port and
+// returns its address.
+func startTestServer(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newHTTPServer(ln.Addr().String(), handler, 5*time.Second)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { ln.Close() })
+	return ln.Addr().String()
+}
+
+// TestSlowHeadersDropped: a client that sends request headers byte by
+// byte and stalls must be dropped by ReadHeaderTimeout. Without it the
+// connection (and its goroutine) would live forever (Slowloris).
+func TestSlowHeadersDropped(t *testing.T) {
+	httpReadHeaderTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { httpReadHeaderTimeout = 10 * time.Second })
+
+	addr := startTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("handler must not run for a stalled-header request")
+	}))
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("GET /health HTTP/1.1\r\nHost: x\r\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 128)
+	if _, err := conn.Read(buf); err == nil || isTimeout(err) {
+		t.Fatal("stalled client was not dropped")
+	}
+}
+
+// TestSlowBodyDropped: a client that announces a large body and trickles
+// it must be dropped by ReadTimeout before the handler completes.
+func TestSlowBodyDropped(t *testing.T) {
+	httpReadTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { httpReadTimeout = 30 * time.Second })
+
+	full := make(chan struct{})
+	addr := startTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if len(body) == 4096 {
+			close(full)
+			_, _ = w.Write([]byte("ok"))
+		}
+	}))
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("POST /join HTTP/1.1\r\nHost: x\r\nContent-Length: 4096\r\n\r\nx")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The server must close the socket shortly after ReadTimeout; without
+	// it the handler would block on the body forever and only the
+	// client-side deadline would fire.
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 128)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			if isTimeout(err) {
+				t.Fatal("slow-body client was not dropped")
+			}
+			break
+		}
+	}
+
+	select {
+	case <-full:
+		t.Fatal("handler read the full body despite ReadTimeout")
+	default:
+	}
+}
+
+// isTimeout reports whether err is a network deadline error, i.e. only
+// the client-side deadline fired and the server never closed the socket.
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}

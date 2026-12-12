@@ -45,6 +45,9 @@ func main() {
 	players := intEnv("MAX_PLAYERS", 30)
 	maxTurns := intEnv("MAX_TURNS", 200)
 	turnTimeout := time.Duration(intEnv("TURN_TIMEOUT_SECONDS", 15)) * time.Second
+	// SSE broadcast gap; widened from the config below so the HTTP write
+	// timeout can stay above it (see newHTTPServer).
+	viewerInterval := 5 * time.Second
 
 	var engine *game.Engine
 	var srv *server.Server
@@ -98,6 +101,9 @@ func main() {
 			if d, err := time.ParseDuration(t); err == nil {
 				turnTimeout = d
 			}
+		}
+		if d, err := time.ParseDuration(cfg.ViewerUpdateInterval); err == nil && d > 0 {
+			viewerInterval = d
 		}
 
 		engine = game.NewEngine(game.Config{
@@ -160,10 +166,7 @@ func main() {
 		log.Printf("Viewer: http://localhost:%s/viewer", port)
 	}
 
-	httpServer := &http.Server{
-		Addr:    addr,
-		Handler: withCORS(mux),
-	}
+	httpServer := newHTTPServer(addr, withCORS(mux), viewerInterval)
 
 	// Ignore SIGINT/SIGTERM so the server survives harness process-group kills.
 	// The server can still be stopped via /api/v1/stop or console "quit" command.
@@ -173,6 +176,43 @@ func main() {
 	go srv.Console()
 
 	log.Fatal(httpServer.ListenAndServe())
+}
+
+// HTTP protection timeouts (root AGENTS §8: network operations must have
+// timeouts). Without them a slow or dead client pins a connection
+// goroutine forever (Slowloris-style header stalls, half-sent bodies,
+// idle keep-alive sockets). They are vars so tests can shrink the windows.
+//
+// Hijacked WebSocket connections are outside these timeouts: after the
+// upgrade the WS handler arms its own read/write deadlines (audit #36).
+//
+// WriteTimeout applies to ordinary responses; the viewer SSE stream
+// flushes every viewer_update_interval and net/http re-arms the write
+// deadline on each flush, so httpWriteTimeout keeps the window above
+// that broadcast gap.
+var (
+	httpReadHeaderTimeout = 10 * time.Second
+	httpReadTimeout       = 30 * time.Second
+	httpIdleTimeout       = 120 * time.Second
+	httpWriteTimeoutFloor = 60 * time.Second
+)
+
+func httpWriteTimeout(viewerInterval time.Duration) time.Duration {
+	if w := viewerInterval + 30*time.Second; w > httpWriteTimeoutFloor {
+		return w
+	}
+	return httpWriteTimeoutFloor
+}
+
+func newHTTPServer(addr string, handler http.Handler, viewerInterval time.Duration) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadTimeout:       httpReadTimeout,
+		WriteTimeout:      httpWriteTimeout(viewerInterval),
+		IdleTimeout:       httpIdleTimeout,
+	}
 }
 
 func env(key, fallback string) string {
