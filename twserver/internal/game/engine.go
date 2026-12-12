@@ -219,6 +219,12 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 	if _, ok := e.players[playerID]; !ok {
 		return &SubmitResult{Turn: e.turn, RejectError: errors.New("unknown player")}
 	}
+	if e.players[playerID].Eliminated {
+		// Eliminated players are skipped by the resolver, so accepting
+		// their actions would only fake an "accepted" response and, with
+		// the early-resolution count below, stall the turn (audit #41).
+		return &SubmitResult{Turn: e.turn, RejectError: errors.New("player is eliminated")}
+	}
 	if msg.Type != "ACTION" {
 		return &SubmitResult{Turn: e.turn, RejectError: errors.New("message type must be ACTION")}
 	}
@@ -235,8 +241,19 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 	action := msg.Actions[0]
 	e.pending[playerID] = action
 
-	// If all players have submitted, resolve immediately.
-	if len(e.pending) == len(e.players) {
+	// If all players that can still act have submitted, resolve
+	// immediately. Eliminated players never submit again (rejected above),
+	// so counting them in the total would disable early resolution for
+	// the rest of the match — every turn would wait the full TurnDelay
+	// (audit #41). active == 0 cannot submit, so it stays on the timeout
+	// path.
+	active := 0
+	for _, p := range e.players {
+		if !p.Eliminated {
+			active++
+		}
+	}
+	if active > 0 && len(e.pending) == active {
 		e.resolveTurnLocked()
 	}
 

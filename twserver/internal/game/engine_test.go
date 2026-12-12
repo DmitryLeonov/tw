@@ -663,6 +663,47 @@ func TestResolve_EliminatesPlayerWithoutCells(t *testing.T) {
 	}
 }
 
+func TestSubmit_EarlyResolutionIgnoresEliminated(t *testing.T) {
+	// With one of two players eliminated, the remaining player's
+	// submission must resolve the turn immediately — the old condition
+	// len(pending) == len(players) counted the eliminated player, so the
+	// turn sat until the full TurnDelay expired (audit #41).
+	e := newTestEngine(t)
+	e.Join("Alice") // p01
+	e.Join("Bob")   // p02
+	e.players["p02"].Eliminated = true
+
+	res := e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0,
+		Actions: []Action{{Type: "pass"}}})
+	if res.RejectError != nil {
+		t.Fatalf("submit: %v", res.RejectError)
+	}
+	if turn := e.Turn(); turn != 1 {
+		t.Fatalf("turn = %d after the only active player submitted, want 1 (early resolution must ignore eliminated players)", turn)
+	}
+}
+
+func TestSubmit_EliminatedPlayerRejected(t *testing.T) {
+	e := newTestEngine(t)
+	e.Join("Alice") // p01
+	e.Join("Bob")   // p02
+	e.players["p02"].Eliminated = true
+
+	res := e.Submit("p02", ActionMessage{Type: "ACTION", Turn: 0,
+		Actions: []Action{{Type: "pass"}}})
+	if res.RejectError == nil {
+		t.Fatal("eliminated player's submission must be rejected")
+	}
+
+	// The rejected action must not linger in pending: the active
+	// player's submission alone resolves the turn.
+	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0,
+		Actions: []Action{{Type: "pass"}}})
+	if turn := e.Turn(); turn != 1 {
+		t.Fatalf("turn = %d, want 1 — rejected action polluted the pending count", turn)
+	}
+}
+
 func TestReset_ClearsElimination(t *testing.T) {
 	e := newTestEngine(t)
 	e.Join("Alice")
