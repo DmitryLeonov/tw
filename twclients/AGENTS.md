@@ -512,6 +512,9 @@ cd twclients/python && uv run pytest tests/ -v
   ход вперёд = принятие, ERROR более позднего хода («stale turn») — реальный
   вердикт, а не таймаут (audit #125), закрытие сокета предыдущего соединения
   при реконнекте — mock-сервер считает расторгнутые TCP-соединения (audit #126).
+- `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
+  пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
+  `Logger.cs`, audit #130).
 
 ```bash
 cd twclients/csharp && dotnet build && dotnet test Tests/

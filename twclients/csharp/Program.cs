@@ -1,7 +1,6 @@
 using System.Net.WebSockets;
 using System.Text;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging;
 using TerritoryWars;
 using TerritoryWars.Api;
 using TerritoryWars.Game;

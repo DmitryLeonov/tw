@@ -500,6 +500,7 @@ cd twclients/csharp && dotnet test Tests/
 | `Tests/JoinTests.cs` | Разбор join-ответов (201 → player+token, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered») |
 | `Tests/GameLoopTests.cs` | Игровой цикл на mock-API: завершение после max reconnects при HTTP 401, pass-ход без бесконечного опроса |
 | `Tests/ActionResponseTests.cs` | WaitForActionResponseAsync: timeout не считается принятым, ERROR из очереди, очистка очереди при реконнекте, `Dispose()` без зависания при безмолвном сервере (mock WS), сопоставление событий с ожидаемым ходом — остатки прошлых ходов отбрасываются, ход вперёд = принятие (audit #125), реконнект закрывает сокет предыдущего соединения (audit #126) |
+| `Tests/ProjectHygieneTests.cs` | csproj клиента не содержит неиспользуемый пакет `Microsoft.Extensions.Logging.*` (логирование — собственный `Logger.cs`, audit #130) |
 
 ## 10. Расхождения между клиентами
 
