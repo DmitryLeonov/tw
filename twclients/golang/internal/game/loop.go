@@ -60,19 +60,55 @@ func NewWithLogger(apiClient *api.Client, strat strategy.Strategy, logger *slog.
 	return l
 }
 
-// Run executes the game loop until the game ends or the context is cancelled.
+// Run executes the game loop across games. A game over does NOT end the
+// client (AGENTS §13.4): the final state is printed, then the loop waits
+// for the server to reset the match, re-joins per §13.2 and plays the
+// next game. Run returns when the context is cancelled, on a fatal join
+// rejection, or when the reconnect budget is exhausted (the designed
+// ~20 s stop after the server disappears, §13.1.5).
 func (l *Loop) Run(ctx context.Context) error {
 	l.logger.Info("starting game loop")
 
+	for {
+		obs, gameOver, err := l.playGame(ctx)
+		if err != nil {
+			return err
+		}
+		if !gameOver {
+			// Reconnect budget exhausted — clean stop (§13.1.5/§13.1.7).
+			return nil
+		}
+
+		// Game over — print final state, then stay alive for the next game.
+		l.logger.Info("game over", "final_turn", obs.Turn, "final_score", obs.Score)
+		l.printFinalState(ctx, obs)
+
+		resume, err := l.waitForNextGame(ctx)
+		if err != nil {
+			return err
+		}
+		if !resume {
+			return nil
+		}
+		l.logger.Info("match reset, ready for the next game")
+	}
+}
+
+// playGame runs one game: initial observation, the reconnect-guarded game
+// loop, until the match ends. Returns the final observation and
+// gameOver=true, or gameOver=false when the reconnect budget is exhausted
+// (clean stop), or an error on context cancellation / fatal join rejection.
+func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) {
 	// Get initial observation.
 	obs, err := l.api.GetObservation(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to get initial observation: %w", err)
+		return nil, false, fmt.Errorf("failed to get initial observation: %w", err)
 	}
 
 	l.logger.Info("initial observation received", "turn", obs.Turn, "score", obs.Score)
 
-	// Main game loop with reconnect.
+	// Main game loop with reconnect. The budget is per game: a fresh game
+	// starts with a fresh connection (AGENTS §13.4).
 	maxReconnects := l.maxRetries
 	reconnects := 0
 	lastProgressTurn := obs.Turn
@@ -80,7 +116,7 @@ func (l *Loop) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			l.logger.Info("context cancelled, stopping game loop")
-			return ctx.Err()
+			return obs, false, ctx.Err()
 		default:
 		}
 
@@ -88,7 +124,7 @@ func (l *Loop) Run(ctx context.Context) error {
 		conn, err := l.connectOrReconnect(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return obs, false, ctx.Err()
 			}
 			// A fatal re-join rejection will not change between attempts:
 			// retrying it burns the whole reconnect budget (~20 s of backoff)
@@ -96,7 +132,7 @@ func (l *Loop) Run(ctx context.Context) error {
 			// (AGENTS §13.2, audit #127).
 			if errors.Is(err, errFatalJoin) {
 				l.logger.Error("re-join rejected by server, stopping", "error", err)
-				return err
+				return obs, false, err
 			}
 			l.logger.Error("failed to connect WebSocket", "error", err)
 			reconnects++
@@ -108,7 +144,7 @@ func (l *Loop) Run(ctx context.Context) error {
 				// the loop, both with code 0. Returning an error here made
 				// main() exit 1 for the same scenario (AGENTS §13.1.7,
 				// audit #138).
-				return nil
+				return obs, false, nil
 			}
 			time.Sleep(reconnectDelay)
 			continue
@@ -126,11 +162,12 @@ func (l *Loop) Run(ctx context.Context) error {
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return obs, false, ctx.Err()
 			}
 			l.logger.Warn("connection lost, will reconnect", "error", err)
 
-			// Before reconnecting, check HTTP state — if game_over, exit.
+			// Before reconnecting, check HTTP state — if game_over, end
+			// the game (the wait-for-next-game state is Run's job, §13.4).
 			newObs, checkErr := l.api.GetObservation(ctx)
 			if checkErr == nil && newObs.GameOver {
 				l.logger.Info("game over detected via HTTP state")
@@ -145,7 +182,7 @@ func (l *Loop) Run(ctx context.Context) error {
 				// (AGENTS §13.1.7, audit #138): budget exhaustion is the
 				// designed ~20 s stop, Python returns from run() and C#
 				// breaks the loop — both with code 0.
-				return nil
+				return obs, false, nil
 			}
 			// Backoff parity with the connect-failure path (#90): the
 			// "connection lost" path used to hammer the server.
@@ -157,11 +194,67 @@ func (l *Loop) Run(ctx context.Context) error {
 		break
 	}
 
-	// Game over — print final state.
-	l.logger.Info("game over", "final_turn", obs.Turn, "final_score", obs.Score)
-	l.printFinalState(ctx, obs)
+	return obs, true, nil
+}
 
-	return nil
+// waitForNextGame implements AGENTS §13.4: after a game over the client
+// stays alive and waits for the server to reset the match (StopGame
+// invalidates all tokens and reopens the join window, twserver/AGENTS §15).
+// The HTTP state is polled every reconnectDelay:
+//   - state still game_over → the server is up, the operator simply has
+//     not started the next game yet: keep waiting, the failure budget is
+//     untouched;
+//   - state check fails (token invalidated) → re-join for a fresh token
+//     per §13.2; success means the next game window is open;
+//   - a fatal join rejection or an exhausted failure budget stops the
+//     client — a server process that disappears is still fatal within
+//     max_retries×reconnectDelay ≈ 20 s (§13.1.5, audit #102).
+//
+// Returns true when the client may resume playing with the current token.
+func (l *Loop) waitForNextGame(ctx context.Context) (bool, error) {
+	l.logger.Info("waiting for the server to start the next game")
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			l.logger.Info("context cancelled while waiting for the next game")
+			return false, ctx.Err()
+		case <-time.After(reconnectDelay):
+		}
+
+		obs, err := l.api.GetObservation(ctx)
+		if err == nil {
+			if !obs.GameOver {
+				// Engine reset while our token stayed valid — resume.
+				l.logger.Info("match reset, resuming", "turn", obs.Turn)
+				return true, nil
+			}
+			failures = 0 // the server is alive: waiting here is by design
+			continue
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+
+		// Token no longer accepted (StopGame invalidated it) or the server
+		// is unreachable — try a fresh join (§13.2).
+		l.logger.Info("state check failed, re-joining for the next game", "error", err)
+		joinResp, joinErr := l.api.Join(ctx, l.api.PlayerName())
+		if joinErr == nil {
+			l.logger.Info("re-joined game", "player_id", joinResp.PlayerID)
+			return true, nil
+		}
+		if isFatalJoinError(joinErr.Error()) {
+			l.logger.Info("join rejected — game cannot continue, exiting")
+			return false, fmt.Errorf("%w: %w", errFatalJoin, joinErr)
+		}
+		failures++
+		if failures >= l.maxRetries {
+			l.logger.Info("max reconnects reached while waiting for the next game, stopping",
+				"max_reconnects", l.maxRetries)
+			return false, nil
+		}
+	}
 }
 
 // connectOrReconnect establishes or re-establishes a WebSocket connection.

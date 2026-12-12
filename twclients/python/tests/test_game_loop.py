@@ -334,6 +334,15 @@ class PassStrategy:
         return Action(type="pass")
 
 
+class SingleGameLoop(GameLoop):
+    """GameLoop pinned to one match: _wait_for_next_game (AGENTS §13.4)
+    immediately says "stop" instead of waiting for the next game. Used by
+    tests that end on game over and assert the single-match behaviour."""
+
+    async def _wait_for_next_game(self, max_reconnects: int) -> bool:
+        return False
+
+
 class ScriptedApi:
     """Fake API replaying a fixed WS event script and counting submits."""
 
@@ -382,7 +391,7 @@ def test_rejected_action_does_not_resubmit_turn():
         Event(type="GAME_OVER", turn=1, message="game over"),
     ]
     api = ScriptedApi(events)
-    loop = GameLoop(api_client=api, strategy=PassStrategy())
+    loop = SingleGameLoop(api_client=api, strategy=PassStrategy())
 
     asyncio.run(loop.run())
 
@@ -437,7 +446,7 @@ def test_recovery_survives_second_disconnect(monkeypatch):
     the client crashed with AttributeError instead of retrying."""
     monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
     api = FlakyApi()
-    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=10)
+    loop = SingleGameLoop(api_client=api, strategy=PassStrategy(), max_retries=10)
 
     asyncio.run(loop.run())  # must not raise
 
@@ -552,7 +561,7 @@ def test_turn_progress_refills_reconnect_budget(monkeypatch):
     exactly as in the Go and C# clients."""
     monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
     api = ScriptedFlapApi(["obs1", "die", "obs2", "die", "obs3", "die", "obs4", "over"])
-    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=2)
+    loop = SingleGameLoop(api_client=api, strategy=PassStrategy(), max_retries=2)
 
     asyncio.run(loop.run())
 
@@ -571,7 +580,7 @@ def test_event_timeout_keeps_previous_observation():
         Event(type="OBSERVATION", turn=2, observation=make_observation(game_over=True)),
     ]
     api = ScriptedApi(events)
-    loop = GameLoop(api_client=api, strategy=PassStrategy())
+    loop = SingleGameLoop(api_client=api, strategy=PassStrategy())
 
     asyncio.run(loop.run())  # must not raise
 
@@ -631,3 +640,131 @@ def test_reconnect_exits_when_join_reports_game_already_started():
 
     assert result is None
     assert api.connects == 0
+
+
+class SurvivalApi:
+    """Fake API for the AGENTS §13.4 wait-for-next-game contract.
+
+    Game 1 ends with a WS GAME_OVER while the server is still up (the
+    final observation is fetchable). Two polls later StopGame runs: the
+    token is invalidated (401) and the join window reopens — the client
+    must re-join and play game 2. Game 2 ends the same way, but the next
+    join is rejected fatally ("game already started"), which is the test's
+    deterministic stop."""
+
+    player_name = "StudentBot"
+
+    def __init__(self):
+        self._script = ["obs1", "over1"]
+        self._ws = object()
+        self.connects = 0
+        self.joins = 0
+        self.submits = 0
+        self.turn = 1
+        self.game_over = False
+        self.token_alive = True
+        self._over_polls = 0
+        self.closed = False
+
+    async def connect(self):
+        self.connects += 1
+        self._ws = object()
+        return self._ws
+
+    async def submit_action(self, action_message):
+        self.submits += 1
+        return True
+
+    async def receive_event(self, timeout=None):
+        item = self._script.pop(0) if self._script else None
+        if item is None:
+            return None
+        if item.startswith("over"):
+            self.game_over = True
+            return Event(type="GAME_OVER", turn=self.turn, message="game over")
+        self.turn = int(item[3:])
+        return Event(type="OBSERVATION", turn=self.turn,
+                     observation=make_observation(turn=self.turn))
+
+    def get_observation(self):
+        if not self.token_alive:
+            raise RuntimeError("observation failed with status 401: unauthorized")
+        if self.game_over:
+            self._over_polls += 1
+            if self._over_polls == 2:
+                # StopGame: tokens invalidated, join window reopens.
+                self.token_alive = False
+                raise RuntimeError("observation failed with status 401: unauthorized")
+        return make_observation(turn=self.turn, game_over=self.game_over)
+
+    def join(self, name):
+        self.joins += 1
+        if self.joins == 2:
+            raise RuntimeError('join failed with status 409: {"error":"game '
+                               'already started — new players can join only '
+                               'before the start"}')
+        self.token_alive = True
+        self._over_polls = 0
+        self.game_over = False
+        self._script = ["obs10", "over2"]
+        return JoinResponse(player_id="p2", token="fresh-token", websocket_url="/ws")
+
+    def get_leaderboard(self):
+        return {"status": {"turn": self.turn}, "leaderboard": []}
+
+    async def close(self):
+        self.closed = True
+
+
+def test_run_survives_game_over_and_plays_next_game(monkeypatch):
+    """AGENTS §13.4: a game over must NOT end the client. The old code
+    exited after printing the final state (the behaviour pinned in §14
+    before the audit #166 contract change): the client survived only via
+    the §13.2 recovery path, and only when StopGame invalidated the token
+    before the client saw game_over — Go/Python deterministically exited.
+    Now the loop must re-join after the token invalidation and play the
+    next match, stopping gracefully on the fatal join."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
+    api = SurvivalApi()
+    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=10)
+
+    asyncio.run(loop.run())  # must not hang and must not raise
+
+    assert api.joins == 2, f"expected one re-join + one fatal rejection, got {api.joins}"
+    assert api.submits == 2, (
+        f"client played {api.submits} turns across two games — it exited "
+        f"after the first game over")
+    assert api.connects == 2  # initial + reconnect after the re-join
+    assert api.closed
+
+
+class VanishedApi(SurvivalApi):
+    """Game 1 ends while the server is still reachable; during the wait
+    the server process disappears — every state check and join attempt
+    fails with a network error."""
+
+    def get_observation(self):
+        if self._over_polls >= 1:
+            raise RuntimeError("observation failed: connection refused")
+        self._over_polls += 1
+        return make_observation(turn=self.turn, game_over=self.game_over)
+
+    def join(self, name):
+        self.joins += 1
+        raise RuntimeError("join request failed: connection refused")
+
+
+def test_wait_for_next_game_stops_when_server_disappears(monkeypatch):
+    """AGENTS §13.1.5/§13.4: waiting for the next game is unbounded while
+    the server is up, but a server PROCESS that disappears must still
+    stop the client within max_retries failed attempts (≈20 s with the
+    2 s backoff) — no client may outlive the server run it joined."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
+    api = VanishedApi()
+    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=3)
+
+    asyncio.run(loop.run())  # must return, not spin
+
+    assert api.joins == 3, f"expected 3 failed re-join attempts, got {api.joins}"
+    assert api.submits == 1  # only game 1 was played
+    assert api.closed

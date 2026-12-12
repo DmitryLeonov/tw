@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -281,11 +282,15 @@ public class GameLoopTests
     /// Audit #91: on game over the loop printed only the player's own
     /// score; GetLeaderboardAsync was dead code. The Go and Python
     /// clients print the final leaderboard (parity, twclients/AGENTS §15).
+    /// Since audit #166 (§13.4) the loop must ALSO stay alive after the
+    /// game over: the state is polled on the reconnect delay waiting for
+    /// the next match, so RunAsync only finishes on cancellation here.
     /// </summary>
     [Fact]
     public async Task RunAsync_GameOver_FetchesFinalLeaderboard()
     {
         int leaderboardHits = 0;
+        int stateHits = 0;
         int port;
         var probe = new TcpListener(IPAddress.Loopback, 0);
         probe.Start();
@@ -306,6 +311,7 @@ public class GameLoopTests
                 string body;
                 if (ctx.Request.Url!.AbsolutePath == "/api/v1/state")
                 {
+                    Interlocked.Increment(ref stateHits);
                     body = """
                         {"match_id":"m1","player_id":"p01","turn":5,"game_over":true,
                          "width":40,"height":40,"energy":0,"score":42,
@@ -338,13 +344,246 @@ public class GameLoopTests
         try
         {
             using var api = new GameApiClient($"http://127.0.0.1:{port}", "tok", 5, "TestBot");
-            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3);
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3,
+                reconnectDelay: TimeSpan.FromMilliseconds(500));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
-            await loop.RunAsync(cts.Token);
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(3)));
+
+            Assert.False(run.IsCompleted,
+                "client exited on game over instead of waiting for the next game (§13.4)");
+
+            cts.Cancel();
+            await run;
 
             Assert.True(leaderboardHits >= 1,
                 "final leaderboard was never fetched on game over (audit #91)");
+            Assert.True(stateHits >= 3,
+                $"state polled only {stateHits} times — the wait-for-next-game polling never ran (§13.4)");
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// Mock for the §13.4 wait-for-next-game contract. Phase 1: the match
+    /// has just ended — /api/v1/state answers game_over=true with the
+    /// still-valid token. Phase 2 (the next poll): StopGame has run, the
+    /// token is invalidated → 401, and /api/v1/join reopens: 201 with a
+    /// fresh token (or joinError/joinStatus to model fatal/transient join
+    /// failures). resumeAfterJoin=true makes later state polls serve a
+    /// live turn-0 observation. /ws is served and answers every submitted
+    /// action with ACTION_ACCEPTED, counting the frames.
+    /// </summary>
+    private static (string baseUrl, HttpListener listener,
+        Func<int> stateCalls, Func<int> joinCalls, Func<int> submittedFrames)
+        StartPostGameOverMock(bool resumeAfterJoin = true,
+            string? joinError = null, int joinStatus = 201)
+    {
+        int port;
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+
+        int stateCount = 0, joins = 0, frames = 0;
+
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); }
+                catch { return; }
+
+                if (ctx.Request.IsWebSocketRequest)
+                {
+                    var wsCtx = await ctx.AcceptWebSocketAsync(null);
+                    _ = Task.Run(async () =>
+                    {
+                        var ws = wsCtx.WebSocket;
+                        var buf = new byte[4096];
+                        try
+                        {
+                            while (ws.State == WebSocketState.Open)
+                            {
+                                var res = await ws.ReceiveAsync(buf, CancellationToken.None);
+                                if (res.MessageType == WebSocketMessageType.Close) break;
+                                Interlocked.Increment(ref frames);
+                                var ack = Encoding.UTF8.GetBytes(
+                                    """{"type":"ACTION_ACCEPTED","turn":0}""");
+                                await ws.SendAsync(ack, WebSocketMessageType.Text, true,
+                                    CancellationToken.None);
+                            }
+                        }
+                        catch { /* connection torn down at test end */ }
+                    });
+                    continue; // upgraded: no plain response
+                }
+
+                int status = 200;
+                string body;
+                if (ctx.Request.Url!.AbsolutePath == "/api/v1/state")
+                {
+                    int n = Interlocked.Increment(ref stateCount);
+                    if (n == 1)
+                    {
+                        body = """
+                            {"match_id":"m1","player_id":"p01","turn":5,"game_over":true,
+                             "width":40,"height":40,"energy":0,"score":42,
+                             "cells":[],"players":[],"available_actions":["pass"]}
+                            """;
+                    }
+                    else if (n >= 3 && resumeAfterJoin)
+                    {
+                        // The next match: engine reset, turn 0, token fresh.
+                        body = """
+                            {"match_id":"m2","player_id":"p01","turn":0,"game_over":false,
+                             "width":40,"height":40,"energy":5,"score":0,
+                             "cells":[],"players":[],"available_actions":["pass"]}
+                            """;
+                    }
+                    else
+                    {
+                        status = 401;
+                        body = """{"error":"invalid or missing token"}""";
+                    }
+                }
+                else if (ctx.Request.Url.AbsolutePath == "/api/v1/join")
+                {
+                    Interlocked.Increment(ref joins);
+                    if (joinError != null)
+                    {
+                        status = joinStatus;
+                        body = $$"""{"error":"{{joinError}}"}""";
+                    }
+                    else
+                    {
+                        status = 201;
+                        body = """{"player_id":"p01","token":"fresh-token","websocket_url":"/ws"}""";
+                    }
+                }
+                else
+                {
+                    status = 404;
+                    body = """{"error":"not found"}""";
+                }
+
+                ctx.Response.StatusCode = status;
+                ctx.Response.ContentType = "application/json";
+                var bytes = Encoding.UTF8.GetBytes(body);
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        return ($"http://127.0.0.1:{port}", listener,
+            () => Volatile.Read(ref stateCount), () => Volatile.Read(ref joins),
+            () => Volatile.Read(ref frames));
+    }
+
+    /// <summary>
+    /// AGENTS §13.4 (audit #166): a game over must NOT end the client.
+    /// The old code broke the loop on the game_over observation — the
+    /// cross-game survival only ever happened through the §13.2 recovery
+    /// path, and only when StopGame invalidated the token before the
+    /// client saw game_over. Now the client must wait, re-join after the
+    /// token invalidation, and play the next match.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_SurvivesGameOver_RejoinsAndPlaysTheNextGame()
+    {
+        var (baseUrl, listener, stateCalls, joinCalls, submittedFrames) =
+            StartPostGameOverMock();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 5,
+                reconnectDelay: TimeSpan.FromMilliseconds(100));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+            await loop.RunAsync(cts.Token); // cancelled while playing game 2
+
+            Assert.True(joinCalls() >= 1,
+                "client never re-joined after the game over (§13.4)");
+            Assert.True(submittedFrames() >= 1,
+                "client never played the second game — it exited on game over (§13.4)");
+            Assert.True(stateCalls() >= 3,
+                $"only {stateCalls()} state polls — the wait-for-next-game phase never ran");
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// AGENTS §13.4/§13.2: while waiting for the next game, a fatal join
+    /// rejection ("game already started") must stop the client gracefully
+    /// instead of retrying.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_StopsOnFatalJoin_WhileWaitingForNextGame()
+    {
+        var (baseUrl, listener, _, joinCalls, _) = StartPostGameOverMock(
+            resumeAfterJoin: false, joinStatus: 409,
+            joinError: "game already started — new players can join only before the start");
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 5,
+                reconnectDelay: TimeSpan.FromMilliseconds(100));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            Assert.True(run.IsCompleted,
+                "client kept waiting despite the fatal join rejection (§13.2)");
+            Assert.False(run.IsFaulted);
+            Assert.Equal(1, joinCalls());
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// AGENTS §13.1.5/§13.4: waiting for the next game is unbounded while
+    /// the server is up, but a server PROCESS that disappears must still
+    /// stop the client within max_retries failed attempts (≈20 s with the
+    /// 2 s backoff) — no client may outlive the server run it joined.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_StopsAtMaxReconnects_WhileWaitingForNextGame()
+    {
+        var (baseUrl, listener, _, joinCalls, _) = StartPostGameOverMock(
+            resumeAfterJoin: false, joinStatus: 500, joinError: "internal mock failure");
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3,
+                reconnectDelay: TimeSpan.FromMilliseconds(100));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10)));
+
+            Assert.True(run.IsCompleted,
+                "client kept re-joining despite the exhausted reconnect budget (§13.1.5)");
+            Assert.False(run.IsFaulted);
+            Assert.Equal(3, joinCalls());
         }
         finally
         {

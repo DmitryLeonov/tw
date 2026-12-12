@@ -320,17 +320,42 @@ func TestPollWindowExpiryDoesNotReconnect(t *testing.T) {
 	}
 }
 
-// TestRunExitsOnWebSocketGameOver (audit G9): the loop's primary exit
-// trajectory — a GAME_OVER event on the WebSocket must end Run with
-// nil and print the final state, not fall into the reconnect path.
-// C# has the equivalent RunAsync_GameOver test; the Go loop had none.
-func TestRunExitsOnWebSocketGameOver(t *testing.T) {
+// TestRunSurvivesWebSocketGameOverAndRejoins (audit #166, AGENTS §13.4):
+// the primary game-over trajectory — a GAME_OVER event on the WebSocket
+// must print the final state but must NOT end the client. The client
+// waits for the server to reset the match (token invalidated → 401),
+// re-joins per §13.2 and plays the next game. The old code returned from
+// Run right after the final leaderboard, so the Go clients died at every
+// natural game over in the run.sh full run while the C# clients survived
+// (user report 12.12.2026).
+func TestRunSurvivesWebSocketGameOverAndRejoins(t *testing.T) {
 	upgrader := websocket.Upgrader{}
+	var over int32     // set once the mock broadcasts GAME_OVER
+	var rejoined int32 // set once the mock serves the re-join
+	var joins int32
+	var frames int32 // actions submitted over WebSocket, across games
+	var upgrades int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/state":
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1","score":9}`)
+			switch {
+			case atomic.LoadInt32(&over) == 0:
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1","score":9}`)
+			case atomic.LoadInt32(&rejoined) == 0:
+				// StopGame invalidated all tokens (twserver/AGENTS §15).
+				w.WriteHeader(http.StatusUnauthorized)
+				io.WriteString(w, `{"error":"invalid or missing token"}`)
+			default:
+				// Engine reset, next game waiting to start.
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p2","score":0}`)
+			}
+		case "/api/v1/join":
+			atomic.AddInt32(&joins, 1)
+			atomic.StoreInt32(&rejoined, 1)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"player_id":"p2","token":"t2","websocket_url":"/ws"}`)
 		case "/api/v1/leaderboard":
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":9}]}`)
@@ -340,14 +365,27 @@ func TestRunExitsOnWebSocketGameOver(t *testing.T) {
 				return
 			}
 			defer conn.Close()
-			// Wait for the submitted action, then broadcast GAME_OVER
-			// (round_manager.broadcastGameOver) and drop the socket.
-			if _, _, err := conn.ReadMessage(); err != nil {
+			if atomic.AddInt32(&upgrades, 1) == 1 {
+				// Game 1: wait for the submitted action, then broadcast
+				// GAME_OVER (round_manager.broadcastGameOver) and drop
+				// the socket.
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+				atomic.AddInt32(&frames, 1)
+				if err := conn.WriteMessage(websocket.TextMessage,
+					[]byte(`{"type":"GAME_OVER","message":"game has ended"}`)); err != nil {
+					return
+				}
+				atomic.StoreInt32(&over, 1)
 				return
 			}
-			if err := conn.WriteMessage(websocket.TextMessage,
-				[]byte(`{"type":"GAME_OVER","message":"game has ended"}`)); err != nil {
-				return
+			// Game 2: the connection survives until the test cancels.
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+				atomic.AddInt32(&frames, 1)
 			}
 		default:
 			http.NotFound(w, r)
@@ -359,36 +397,64 @@ func TestRunExitsOnWebSocketGameOver(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
 	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	if err := l.Run(ctx); err != nil {
-		t.Fatalf("Run must exit cleanly on GAME_OVER, got %v", err)
+	err := l.Run(ctx)
+
+	// The client must still be alive when the test cancels it: game over
+	// leads to the wait-for-next-game state, not to Run returning.
+	if err != context.DeadlineExceeded {
+		t.Fatalf("Run must stay alive after game over (waiting for the next game), got %v", err)
 	}
 	if !strings.Contains(logBuf.String(), "GAME_OVER received via WebSocket") {
-		t.Errorf("GAME_OVER exit path not taken:\n%s", logBuf.String())
+		t.Errorf("GAME_OVER detection path not taken:\n%s", logBuf.String())
 	}
 	if !strings.Contains(logBuf.String(), "GAME OVER") {
 		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
 	}
+	if n := atomic.LoadInt32(&joins); n != 1 {
+		t.Errorf("re-joins = %d, want 1 (the client must re-join after the server reset)", n)
+	}
+	if n := atomic.LoadInt32(&frames); n < 2 {
+		t.Errorf("actions submitted = %d, want ≥2 (one per game): the client never played the second game", n)
+	}
+	if strings.Contains(logBuf.String(), "max reconnects") {
+		t.Errorf("the game-over wait consumed the reconnect budget:\n%s", logBuf.String())
+	}
 }
 
-// TestRunExitsOnHTTPGameOver (audit G9): the second exit trajectory —
-// the HTTP state reports game_over (e.g. the WS GAME_OVER event raced
-// the poll, or the socket was dropped by StopGame's cleanupAll). The
-// loop must exit with nil, either via the poll loop's game_over check
-// or the "connection lost" HTTP re-check, and never reconnect.
-func TestRunExitsOnHTTPGameOver(t *testing.T) {
+// TestRunSurvivesHTTPGameOverAndRejoins (audit #166, AGENTS §13.4): the
+// second game-over trajectory — the HTTP state reports game_over (the WS
+// GAME_OVER event raced the poll, or StopGame's cleanupAll dropped the
+// socket). The client must print the final state, wait for the reset,
+// re-join and keep playing — the old code exited Run with nil.
+func TestRunSurvivesHTTPGameOverAndRejoins(t *testing.T) {
 	var stateCalls int32
+	var joins int32
 	upgrader := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/state":
-			w.Header().Set("Content-Type", "application/json")
-			if atomic.AddInt32(&stateCalls, 1) <= 2 {
+			switch atomic.AddInt32(&stateCalls, 1) {
+			case 1, 2:
+				w.Header().Set("Content-Type", "application/json")
 				io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
-			} else {
+			case 3:
+				w.Header().Set("Content-Type", "application/json")
 				io.WriteString(w, `{"turn":1,"game_over":true,"player_id":"p1","score":15}`)
+			case 4:
+				// The wait-for-next-game poll: token invalidated by StopGame.
+				w.WriteHeader(http.StatusUnauthorized)
+				io.WriteString(w, `{"error":"invalid or missing token"}`)
+			default:
+				// Re-joined, engine reset.
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p2"}`)
 			}
+		case "/api/v1/join":
+			atomic.AddInt32(&joins, 1)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"player_id":"p2","token":"t2","websocket_url":"/ws"}`)
 		case "/api/v1/leaderboard":
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":15}]}`)
@@ -411,23 +477,32 @@ func TestRunExitsOnHTTPGameOver(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
 	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	if err := l.Run(ctx); err != nil {
-		t.Fatalf("Run must exit cleanly on HTTP game_over, got %v", err)
+	err := l.Run(ctx)
+
+	if err != context.DeadlineExceeded {
+		t.Fatalf("Run must stay alive after game over (waiting for the next game), got %v", err)
 	}
 	if !strings.Contains(logBuf.String(), "GAME OVER") {
 		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
+	}
+	if n := atomic.LoadInt32(&joins); n != 1 {
+		t.Errorf("re-joins = %d, want 1", n)
 	}
 	if strings.Contains(logBuf.String(), "max reconnects") {
 		t.Errorf("game over was treated as a reconnect failure:\n%s", logBuf.String())
 	}
 }
 
-// TestRunExitsWhenGameAlreadyOver: joining a finished match — the very
-// first observation carries game_over, so the loop must print the final
-// state and return nil without ever touching the WebSocket.
-func TestRunExitsWhenGameAlreadyOver(t *testing.T) {
+// TestRunWaitsWhenGameAlreadyOver (audit #166, AGENTS §13.4): joining a
+// finished match — the very first observation carries game_over. The
+// client prints the final state and then waits for the server to reset
+// the match; it must NOT return from Run while the server is alive.
+// The old code exited immediately, so a client started between games
+// died before the next match.
+func TestRunWaitsWhenGameAlreadyOver(t *testing.T) {
+	var wsAttempts int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/state":
@@ -437,6 +512,7 @@ func TestRunExitsWhenGameAlreadyOver(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":30}]}`)
 		default:
+			atomic.AddInt32(&wsAttempts, 1)
 			http.NotFound(w, r) // any WebSocket attempt must not happen
 		}
 	}))
@@ -446,13 +522,90 @@ func TestRunExitsWhenGameAlreadyOver(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
 	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := l.Run(ctx); err != nil {
-		t.Fatalf("Run must exit cleanly when the game is already over, got %v", err)
+	err := l.Run(ctx)
+
+	if err != context.DeadlineExceeded {
+		t.Fatalf("Run must keep waiting for the next game while the server is alive, got %v", err)
 	}
 	if !strings.Contains(logBuf.String(), "GAME OVER") {
 		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "waiting for the server to start the next game") {
+		t.Errorf("the wait-for-next-game state was not entered:\n%s", logBuf.String())
+	}
+	if n := atomic.LoadInt32(&wsAttempts); n != 0 {
+		t.Errorf("WebSocket attempts = %d, want 0 for an already finished match", n)
+	}
+}
+
+// TestRunStopsAtMaxReconnectsWhileWaitingForNextGame (audit #166,
+// AGENTS §13.4/§13.1.5): the wait state must not turn the client immortal.
+// When the server process disappears (state 401 + join connection errors,
+// non-fatal), the failure budget applies: max_retries polls with the 2 s
+// backoff, then the client stops cleanly — exit code 0, nil error, parity
+// with the reconnect-budget stop (audit #102/#138).
+func TestRunStopsAtMaxReconnectsWhileWaitingForNextGame(t *testing.T) {
+	var stateCalls int32
+	var joins int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			switch atomic.AddInt32(&stateCalls, 1) {
+			case 1:
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+			case 2:
+				// The match ends; the client sees game_over via HTTP.
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"turn":1,"game_over":true,"player_id":"p1"}`)
+			default:
+				// The wait polls: the server process is gone (401 here
+				// stands in for the unreachable-server error chain).
+				w.WriteHeader(http.StatusUnauthorized)
+				io.WriteString(w, `{"error":"invalid or missing token"}`)
+			}
+		case "/api/v1/join":
+			atomic.AddInt32(&joins, 1)
+			w.WriteHeader(http.StatusInternalServerError)
+			io.WriteString(w, `{"error":"simulated unreachable server"}`)
+		case "/api/v1/leaderboard":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[]}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			conn.Close() // the match ends — cleanupAll drops the socket
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 2)
+
+	start := time.Now()
+	err := l.Run(context.Background())
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("budget exhaustion in the wait state must be a clean stop, got %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "max reconnects reached while waiting for the next game") {
+		t.Errorf("the wait state did not stop at max reconnects:\n%s", logBuf.String())
+	}
+	if n := atomic.LoadInt32(&joins); n < 2 {
+		t.Errorf("re-join attempts = %d, want ≥2 (the budget is spent on the wait polls)", n)
+	}
+	// Two polls with the 2 s backoff before the cap (maxRetries=2).
+	if elapsed < 3*time.Second {
+		t.Errorf("wait polls ran without the 2 s backoff: %v", elapsed)
 	}
 }
 
