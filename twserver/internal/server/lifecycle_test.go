@@ -294,6 +294,53 @@ func TestPause_DoesNotLeakIntoNextMatch(t *testing.T) {
 	}
 }
 
+// TestPause_InRegistrationWindowDoesNotFreezeMatch (audit #176): the other
+// half of the match scoping — on the way IN. A `pause` pressed while the
+// server waits for the start sets the flag with no match to freeze, and the
+// event loop then entered the next match already paused: StartGame answered
+// "started", the console said "Game started.", and turn 0 never resolved.
+// The match hung until a Resume the operator had no reason to send. Both
+// registration windows are covered: before the first start and after a
+// StopGame.
+func TestPause_InRegistrationWindowDoesNotFreezeMatch(t *testing.T) {
+	srv := newLifecycleTestServer(t)
+	engine := srv.engine
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatal(err)
+	}
+	srv.Pause()
+
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for engine.Turn() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if engine.Turn() == 0 {
+		t.Fatal("first match started paused: pause from the registration window froze turn 0")
+	}
+
+	srv.StopGame()
+	srv.Pause()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("rejoin: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("restart: started=%v err=%v", started, err)
+	}
+	before := engine.Turn()
+	deadline = time.Now().Add(3 * time.Second)
+	for engine.Turn() == before && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if engine.Turn() == before {
+		t.Fatal("match after stop started paused: pause pressed while waiting for start survived into it")
+	}
+}
+
 // TestNoDeadLifecycleAPIs (audit #84): the only lifecycle entry points are
 // StartGame/StopGame/Pause/Resume/Shutdown. ResetGameStarted existed on both
 // Server and RoundManager with zero callers — StopGame performs the channel

@@ -367,7 +367,10 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 
 1. Игра НЕ начинается автоматически.
 2. `StartGame()` запускает ботов для заполнения оставшихся слотов.
-3. `StopGame()` сбрасывает ВСЁ: токены, соединения, состояние, ботов.
+3. `StopGame()` сбрасывает ВСЁ: токены, соединения, состояние, ботов. Пауза тоже
+   действует в границах матча: `StopGame` снимает её (audit #82), а `StartGame`
+   снимает паузу, нажатую в окне регистрации, чтобы следующий матч не стартовал
+   замороженным (audit #176).
 4. После `StopGame` клиенты должны заново пройти `Join` для получения нового токена.
 5. `gameOverHandler` — после окончания игры сервер ждёт Enter для остановки.
 
@@ -464,7 +467,7 @@ cd twserver && go test -race -v ./...
 | `turn_timer_test.go` | Stop таймера хода при re-arm (без утечек таймеров), Pause останавливает таймер хода сразу |
 | `ws_deadline_test.go` | Молчаливый WS-клиент отключается по write deadline |
 | `integration_test.go` | Реальные WS-клиенты через `httptest.Server`, action flow, timeout resolution, reconnect, event ordering |
-| `lifecycle_test.go` | Одновременный StartGame (один стартер), start/stop-шторм, StopGame параллельно с game-over обработчиком, concurrent Shutdown/ResetContext BotManager, отказ стартовать завершённый матч, quit в окне регистрации закрывает WS-соединения (audit #152) |
+| `lifecycle_test.go` | Одновременный StartGame (один стартер), start/stop-шторм, StopGame параллельно с game-over обработчиком, concurrent Shutdown/ResetContext BotManager, отказ стартовать завершённый матч, quit в окне регистрации закрывает WS-соединения (audit #152), состав матча полон к моменту ready (#175), пауза из окна регистрации не замораживает следующий матч (#176) |
 | `routes_test.go` | `Server.Handler()`: неизвестный `/api/v1/*` → JSON 404, приоритет зарегистрированных маршрутов |
 | `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op, `results` — одна запись результата на матч (audit #151), `quit` выполняет shutdown-хук после остановки игры (audit #154) |
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |

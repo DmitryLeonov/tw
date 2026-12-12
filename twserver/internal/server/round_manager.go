@@ -1082,6 +1082,18 @@ func (rm *RoundManager) Shutdown() {
 	rm.wg.Wait()
 }
 
+// ClearPause drops a pause left over from the registration window so a new
+// match always starts running. Pause is match-scoped (audit #82): Restart
+// performs the same reset when the previous match is torn down, but a
+// `pause` pressed while the server waits for the first start had no reset —
+// the event loop entered the match already paused, froze before turn 0 and
+// waited for a Resume nobody knew to send (audit #176).
+func (rm *RoundManager) ClearPause() {
+	rm.mu.Lock()
+	rm.paused = false
+	rm.mu.Unlock()
+}
+
 // Pause stops the event loop from processing actions and advancing turns.
 // Clients can still connect, but no turns will resolve until Resume is called.
 func (rm *RoundManager) Pause() {

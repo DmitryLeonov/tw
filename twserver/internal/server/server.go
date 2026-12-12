@@ -397,7 +397,8 @@ func (s *Server) gameHasStartedLocked() bool {
 // Also spawns bots to fill remaining player slots, and does so before
 // gameStarted is closed: the round loop wakes on that channel, signals
 // ready and arms the first turn, so a participant registered later can miss
-// turn 0 (audit #175).
+// turn 0 (audit #175). A pause left over from the registration window is
+// cleared here — pause is match-scoped (audit #176).
 //
 // Runs under s.mu so the check-and-close of gameStarted is atomic (two
 // racing callers must not both close it — double close panics) and bots
@@ -416,6 +417,11 @@ func (s *Server) StartGame() (bool, error) {
 		return false, nil
 	default:
 		s.engine.ResetStopped()
+
+		// Pause is match-scoped: a pause pressed in the registration
+		// window must not be carried into the match that is starting
+		// (audit #176, see RoundManager.ClearPause).
+		s.rounds.ClearPause()
 
 		// Spawn bots to fill remaining player slots BEFORE the start
 		// signal is released: closing gameStarted wakes the round loop,
