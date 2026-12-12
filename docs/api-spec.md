@@ -589,13 +589,20 @@ ws://localhost:8080/ws?token=<token>
 | Поле | Тип | Описание |
 |------|-----|----------|
 | `type` | string | Тип события (всегда присутствует) |
-| `turn` | int | Номер хода (`OBSERVATION`, `ACTION_ACCEPTED`, `TURN_RESOLVED`, `ERROR`) |
+| `turn` | int | Номер хода (`OBSERVATION`, `ACTION_ACCEPTED`, `TURN_RESOLVED`, `ERROR`). Из-за `omitempty` отсутствует при номере 0; отсутствие поля означает именно ход 0, а не «хода нет» (audit #118) |
 | `message` | string | Сообщение: текст ошибки (`ERROR`), статусные строки `CONNECTED` («connected to Territory Wars»), `GAME_OVER` («game has ended»), `STILL_ALIVE` («server alive») |
 | `observation` | Observation | Снимок состояния (только `OBSERVATION`) |
 | `results` | Result[] | Результаты хода (только `TURN_RESOLVED`) |
 
 `CONNECTED` и `STILL_ALIVE` несут только `type` и `message`; `ACTION_ACCEPTED` —
 только `type` и `turn`.
+
+**Номер хода в событиях (audit #118):** поле `turn` сериализуется с `omitempty`,
+поэтому у событий хода 0 (первый ход, а также действия, отправленные до старта
+матча) его нет. Клиент обязан читать отсутствующее значение как `0`: ход 0 —
+полноценный игровой ход (см. выше), так что отсутствие поля означает номер 0, а
+не «событие без хода». События, которые ход не несут (`CONNECTED`, `GAME_OVER`,
+`STILL_ALIVE`), не получают `"turn": 0` — у них этого поля нет никогда.
 
 **Жизненный цикл события:**
 
