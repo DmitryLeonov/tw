@@ -106,10 +106,12 @@ RoundManager — единственный координатор раундов.
 | Метод | Описание |
 |-------|----------|
 | `NewRoundManager(engine, gameStarted)` | Создание RoundManager |
-| `Connect(conn, playerID) <-chan Event` | Подключение игрока, возвращает outbound channel |
+| `Connect(conn, playerID) (chan game.Event, int64)` | Подключение WS-игрока, возвращает outbound channel и generation |
+| `ConnectBot(playerID) int64` | Подключение встроенного бота (без WS), возвращает generation |
 | `Disconnect(playerID, generation)` | Отключение с проверкой generation |
-| `Generation(playerID) int64` | Текущий generation игрока |
-| `SubmitAction(playerID, msg, outbound)` | Отправка действия в event loop |
+| `Forget(playerID)` | Снятие регистрации клиента |
+| `SubmitAction(playerID, msg)` | Постановка действия в общую inbound очередь (с поколением соединения) |
+| `SetActionOutcome(h)` | Колбэк результата действия для BotManager |
 | `Pause()` / `Resume()` | Пауза / возобновление event loop |
 | `Shutdown()` / `Stop()` / `Restart()` | Управление жизненным циклом |
 | `Ready() <-chan struct{}` | Канал готовности event loop |
@@ -128,8 +130,14 @@ RoundManager — единственный координатор раундов.
 **Правила RoundManager:**
 
 1. Один `run()` goroutine — единственный обработчик действий.
-2. Per-player action channels (`actionCh`) — WS-хендлер пишет в канал, `run()` читает.
-3. Generation counter — предотвращает обработку действий от старых соединений.
+2. Единая bounded inbound очередь действий (`actionCh`, capacity 256) —
+   WS-хендлер пишет в неё, `run()` читает. Очередь общая, но честность
+   обеспечивает per-player лимит необработанных действий
+   (`defaultMaxPendingActions` = 8): превышение — действие отклоняется с ERROR,
+   нарушитель не может затормозить ходы остальных игроков.
+3. Generation counter — предотвращает обработку действий от старых соединений:
+   каждое действие снабжается поколением соединения при подаче, `run()`
+   отбрасывает действия с устаревшим поколением.
 4. Bounded outbound queue (capacity 256) — переполнение → disconnect.
 5. `cleanupAll()` — закрывает все WS-соединения при `StopGame`.
 
@@ -198,7 +206,7 @@ type PlayerAgent interface {
 | `StrategyAggressive` | `"aggressive"` | Приоритет атаки |
 | `StrategyDefensive` | `"defensive"` | Приоритет защиты |
 | `StrategyExpansion` | `"expansion"` | Приоритет расширения |
-| `StrategySimple` | `"simple"` | Простая эвристика (определён, но не используется в BuildBotList) |
+| `StrategySimple` | `"simple"` | Простая эвристика (совпадает с эталонной SimpleStrategy клиентов) |
 
 **BotManager:**
 
@@ -215,7 +223,7 @@ type PlayerAgent interface {
 
 1. Боты НЕ запускаются автоматически при старте сервера.
 2. Боты запускаются через `StartBotsOnDemand()` при вызове `StartGame()`.
-3. `BuildBotList(enabled, maxPlayers)` — создаёт агентов с ротацией стратегий и уникальными seed (base=42).
+3. `BuildBotList(cfg *GameConfig)` — при `bots_enabled` создаёт `max_players` агентов с ротацией стратегий (aggressive → defensive → expansion → random → simple) и уникальными seed (base=42, +i).
 4. Имена ботов: `Bot-aggressive-1`, `Bot-defensive-2`, `Bot-expansion-3`, `Bot-random-4`, `Bot-simple-5`.
 5. Боты реализуют `PlayerAgent`, а не `IGameStrategy`.
 
@@ -488,4 +496,4 @@ cd twclients/csharp && dotnet test
 3. Нет persistence, TLS, rate limiting, replay storage, admin authentication.
 4. Наблюдение раскрывает все клетки. Добавить fog-of-war при необходимости.
 5. Текущий ruleset намеренно мал. Нужен playtesting для баланса.
-6. Round coordinator использует bounded outbound queue. Клиент, который не потребляет события, disconnects.
+6. Round coordinator использует bounded outbound queue. Клиент, который не потребляет события, disconnects. Симметрично ограничен inbound: per-player лимит необработанных действий (§3.2, правило 2) — излишки отклоняются с ERROR, соединение не разрывается.
