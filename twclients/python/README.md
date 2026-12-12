@@ -123,6 +123,10 @@ The `config.json` file already contains an example configuration:
 | `max_retries` | `10` | Maximum WebSocket reconnects before the client exits |
 | `logs_dir` | `""` (no file) | Directory for `logs_dir/player_name.log` |
 
+A missing config file (for example a mistyped `--config` path) is not an
+error: the client keeps the defaults above and logs a warning naming the file
+(audit #187).
+
 Output goes to stdout and, when `logs_dir` is set, to `logs_dir/<player_name>.log`.
 
 Available strategies:
@@ -314,7 +318,9 @@ twclients/python/
     ├── test_models.py
     ├── test_strategy.py
     ├── test_game_loop.py
-    └── test_api.py
+    ├── test_config.py
+    ├── test_api.py
+    └── test_main_interrupt.py
 ```
 
 ## License

@@ -398,6 +398,7 @@ twclients/
 │   │   ├── test_strategy.py
 │   │   ├── test_game_loop.py
 │   │   ├── test_api.py
+│   │   ├── test_config.py
 │   │   └── test_main_interrupt.py
 │   └── run.sh / run.cmd
 ├── csharp/
@@ -436,6 +437,7 @@ twclients/
 │       ├── ActionResponseTests.cs
 │       ├── WebSocketConnectionTests.cs
 │       ├── ActionSerializationTests.cs
+│       ├── ModelSerializationTests.cs
 │       ├── SignalTests.cs
 │       └── ProjectHygieneTests.cs
 └── golang/

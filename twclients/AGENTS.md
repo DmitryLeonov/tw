@@ -73,6 +73,7 @@ twclients/python/
 ├── pyproject.toml
 └── tests/
     ├── test_api.py
+    ├── test_config.py
     ├── test_models.py
     ├── test_strategy.py
     ├── test_game_loop.py
@@ -102,6 +103,7 @@ twclients/csharp/
 │   ├── ActionResponseTests.cs   # Ожидание результата действия, mock WS (xUnit)
 │   ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, адрес из join-ответа (xUnit)
 │   ├── ActionSerializationTests.cs # Wire-формат ACTION (xUnit)
+│   ├── ModelSerializationTests.cs # Разбор ответов сервера моделями (xUnit)
 │   ├── SignalTests.cs           # Отмена по SIGTERM (xUnit)
 │   ├── ProjectHygieneTests.cs   # Чистота csproj (xUnit)
 │   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
@@ -468,8 +470,9 @@ Log file: `logs_dir/player_name.log`.
 8. **Дедлайн WS-handshake:** установка соединения ограничена тем же
    `http_timeout`, что и HTTP-запросы (Go — `websocket.Dialer.HandshakeTimeout`,
    C# — `CancelAfter(http_timeout)` на отдельном токене вокруг
-   `ClientWebSocket.ConnectAsync`, Python — `open_timeout` в `websockets`,
-   по умолчанию 10 с).
+   `ClientWebSocket.ConnectAsync`, Python — `open_timeout` в `websockets`;
+   раньше там оставался библиотечный дефолт 10 с, и клиент с `http_timeout: 30`
+   сдавался на handshake через 10 с, а с `http_timeout: 3` ждал 10 — audit #185).
    Сервер, принявший TCP и не завершивший upgrade, не должен вешать клиента
    навсегда: отказ — обычная ошибка dial, она проходит через ветку
    восстановления и бэк-офф (§13.1.5), а не завершает клиента (audit #141).
@@ -566,7 +569,17 @@ cd twclients/python && uv run pytest tests/ -v
 ```
 
 Тесты:
-- `test_api.py` — URL construction (http→ws, https→wss, trailing slash, port).
+- `test_api.py` — URL construction (http→ws, https→wss, trailing slash, port),
+  WS-адрес из поля `websocket_url` join-ответа и его обновление при re-join
+  (§15, audit #142), маскирование токена в логе handshake (§12, audit #46),
+  набор успешных кодов `join` — ровно 200/201, другие 2xx считаются ошибкой
+  (§4, audit #196), `open_timeout` WS-handshake следует за `http_timeout`
+  (§13.1.8, audit #185), сериализация Action/Observation и `pass` без ключа
+  `target` (§15).
+- `test_config.py` — разрешение настроек (§11.4): отсутствующий config-файл не
+  ошибка, а предупреждение и значения по умолчанию (паритет с Go
+  `DefaultConfig()` и C# `optional: true`, audit #187), приоритет флагов над
+  файлом, чтение существующего файла.
 - `test_models.py` — serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event).
 - `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback).
 - `test_main_interrupt.py` — коды выхода `main()` при Ctrl+C и SIGTERM
@@ -584,7 +597,8 @@ cd twclients/python && uv run pytest tests/ -v
   по `max_reconnects`, а продвижение хода пополняет бюджет реконнектов
   (§13.1, audit #128), настройка логирования (stdout + файл), общий набор
   значений `log_level` (`WARN` = `WARNING`) и откат на `INFO` с предупреждением
-  для неизвестного значения (§11, audit #147).
+  для неизвестного значения (§11, audit #147), финальный отчёт матча и
+  лидерборд попадают в записи логгера, а не в `print()` (§12, audit #197).
 
 ### 14.2 C#
 
@@ -593,10 +607,13 @@ cd twclients/python && uv run pytest tests/ -v
 сам основной проект исключает `Tests/**` из своей компиляции):
 - `Tests/StrategyTests.cs` — Decide возвращает допустимый тип действия, пустые клетки, attack/expand/fortify/pass, оборонительный режим, ограничения по энергии.
 - `Tests/ConfigTests.cs` — `ConfigLoader`: значения по умолчанию, чтение config.json,
+  отсутствующий JSON-файл → значения по умолчанию (источник регистрируется с
+  `optional: true`, тот же фолбэк, что у Go и Python, §11.4, audit #187),
   переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные и
   неположительные числа → defaults, путь лог-файла от имени игрока.
-- `Tests/JoinTests.cs` — разбор join-ответов (201 → player+token, 409 с телом
-  ошибки сервера, невалидный JSON), классификация фатальных ошибок join
+- `Tests/JoinTests.cs` — разбор join-ответов (200 и 201 → player+token, другие
+  2xx — 202/204/206 — отказ, 409 с телом ошибки сервера, невалидный JSON),
+  классификация фатальных ошибок join
   («game stopped», «already registered»).
 - `Tests/GameLoopTests.cs` — игровой цикл на mock-API: завершение после
   максимального числа реконнектов при HTTP 401, pass-ход без бесконечного опроса,
@@ -629,6 +646,14 @@ cd twclients/python && uv run pytest tests/ -v
 - `Tests/ActionSerializationTests.cs` — wire-формат `ACTION`: `pass` без ключа
   `target`, целевое действие с `"target":{"x":…,"y":…}` — паритет с
   `omitempty` в Go и опущенным ключом в Python (§15, audit #143).
+- `Tests/ModelSerializationTests.cs` — разбор ответов сервера моделями (§4):
+  `Observation` целиком в wire-форме `twserver/internal/game/types.go`
+  (snake_case-ключи, `cells[]` с `owner`/`health`/`type`, `players[]` с
+  `player_id`/`score`/`connected`/`eliminated`), `Cell` без ключа `owner`
+  (Go `omitempty`) → `""` вместо null, `game_over: true` — условие остановки
+  цикла, `ServerEvent` без ключа `turn` → ход 0 (api-spec §11, audit #118), событие
+  с `observation` и `results` — путь `WaitForActionResponseAsync`, `JoinResponse`
+  (§3), round-trip `ActionMessage` опциями отправки и чтения (§15, audit #186).
 - `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
   пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
   `Logger.cs`, audit #130).
@@ -649,7 +674,8 @@ cd twclients/csharp && dotnet run -- --config config.json
   1 при отказе join, неизвестной стратегии и битом config.json (mock-сервер);
   паритет уровней `setupLogger` — общий набор `DEBUG, INFO, WARN, WARNING,
   ERROR` и откат на `INFO` с предупреждением для неизвестного значения
-  (§11, audit #147).
+  (§11, audit #147); отсутствующий config.json — клиент работает на значениях
+  по умолчанию и сообщает о ненайденном файле (§11.4, audit #187).
 - `internal/config/config_test.go` — загрузка конфигурации (значения по
   умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
 - `internal/strategy/simple_test.go` — стратегия `SimpleStrategy`
@@ -661,8 +687,9 @@ cd twclients/csharp && dotnet run -- --config config.json
   (snake_case-ключи, round-trip Observation/Action/ActionMessage/
   JoinResponse/Event/Result, omitempty: `owner`, `target`, `reason`,
   опциональные поля Event; толерантность к `expand/attack/fortify_targets`).
-- `internal/api/client_test.go` — join-хендшейк (201 → player/token/ws_url,
-  adoption токена, 409 с телом ошибки сервера, невалидный JSON), `401`
+- `internal/api/client_test.go` — join-хендшейк (200 и 201 → player/token/ws_url,
+  adoption токена, другие 2xx — 202/204 — отказ с текстом «join failed with
+  status N» (§4, audit #196), 409 с телом ошибки сервера, невалидный JSON), `401`
   в `GetObservation`, WS-dial из `websocket_url` ответа + `?token=`,
   `BuildActionMessage` (pass-конвенция).
 - `internal/api/ws_write_test.go` — сериализация записей в WS под `-race`
@@ -753,6 +780,20 @@ join-ответа (api-spec §3), а не из захардкоженного `/
 прямые команды сборки/запуска из README. Лаунчеры не получают новых
 игровых механизмов; между `run.sh` и `run.cmd` поддерживается паритет
 команд, флагов и поведения запуска.
+
+**Правило (audit #193):** Набор флагов лаунчера объявляется в его Usage-шапке,
+и `run.sh`, и `run.cmd` объявляют и разбирают один и тот же набор; неизвестный
+флаг — ошибка с подсказкой Usage, а не тихий пропуск. Полный набор флагов
+самого клиента в лаунчер не добавляется: он описан в README и запускается
+напрямую.
+
+**Правило (audit #194):** Паритет поведения запуска закреплён тестами
+`launcher_flags_test.go` и `launcher_parity_test.go`: совпадают наборы флагов,
+бюджет ожидания готовности сервера, таймауты `curl` по каждому эндпоинту,
+pretty-print пунктов меню (`state`/`leaderboard`) и наличие проверки того, что
+сервер пережил запуск. В `run.cmd` такая проверка выполняется через
+`tasklist /FI "IMAGENAME eq twserver.exe"`: у cmd нет PID процесса, запущенного
+через `start`/`wt`.
 
 ### 17.2 Windows (run.cmd)
 

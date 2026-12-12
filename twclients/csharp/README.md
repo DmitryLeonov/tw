@@ -74,6 +74,10 @@ dotnet run -- --config config.json
 dotnet run -- --strategy Simple
 ```
 
+`run.sh` / `run.cmd` launch the published DLL (build it with `build.sh` /
+`build.cmd`) and accept the same option set: `--name`, `--config`, `--strategy`;
+an unknown option is an error with the Usage line (audit #193).
+
 ### Run All Clients (Go + Python + C#)
 
 ```bash
@@ -151,6 +155,10 @@ dotnet run -- --config config.json
 | `Strategy`           | string  | Strategy to use (`Simple`)           | `Simple`            |
 
 Note: the C# client has no log level setting — every message is written to the console and to the log file.
+
+The config file is optional: if the path given by `--config` does not exist, the
+client keeps the defaults above and writes a `[CONFIG] Warning` line to the log
+(audit #187).
 
 ### Environment Variables
 
@@ -347,6 +355,7 @@ twclients/csharp/
     ├── ActionResponseTests.cs    # Action response tests with a mock WS (xUnit)
     ├── WebSocketConnectionTests.cs # WS handshake deadline, endpoint (xUnit)
     ├── ActionSerializationTests.cs  # ACTION wire format (xUnit)
+    ├── ModelSerializationTests.cs   # Server payloads decode into models (xUnit)
     ├── SignalTests.cs            # SIGTERM graceful shutdown (xUnit)
     ├── ProjectHygieneTests.cs    # csproj carries no unused package references (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Test project

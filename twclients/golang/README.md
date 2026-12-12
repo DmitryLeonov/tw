@@ -139,6 +139,9 @@ Edit `config.json`:
 | `strategy` | string | `simple` | Strategy to use (currently: `simple`) |
 | `max_retries` | int | `10` | Maximum WebSocket reconnects before the client exits |
 
+A missing config file is not an error: the client starts with the defaults
+above and logs a warning naming the path (audit #187).
+
 ### CLI Flag Precedence
 
 Command-line flags override config file values:

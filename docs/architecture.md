@@ -492,9 +492,11 @@ cd twserver && go test -race -v ./...
 | `ws_stop_race_test.go` | Подключение к `/ws` после `StopGame` не оставляет висящей регистрации, реконнект сохраняет игрока подключённым, WS-хендлер после game over снимает флаг `connected` (#150) |
 | `launcher_csharp_test.go` | Сбой сборки C# в `run.cmd` отключает запуск C#-клиентов (устаревший DLL не стартует) (#169) |
 | `launcher_eof_test.go` | Консоль `run.sh` на EOF завершается, а не крутится на 100% CPU (#133) |
+| `launcher_flags_test.go` | `run.sh`/`run.cmd` C#-клиента объявляют и разбирают один и тот же набор флагов из Usage-шапки (#193) |
 | `launcher_focus_test.go` | В wt-режиме активной остаётся вкладка сервера; каждая строка `run.cmd` — корректный синтаксис cmd (#168) |
 | `launcher_names_test.go` | Бинарники называются `twserver`/`twclient` (не `server`/`client`) в обеих оболочках — иначе `taskkill`/`pgrep` не отличают их от чужих процессов (audit #173) |
 | `launcher_paths_test.go` | Пути к клиентам в `run.cmd` экранированы кавычками (audit #135) |
+| `launcher_parity_test.go` | Паритет `run.sh`/`run.cmd`: бюджет готовности, наборы `-m` по каждому эндпоинту, pretty-print пунктов меню, проверка живости сервера (#194) |
 
 ### 9.2 Клиенты (Python)
 
@@ -504,10 +506,11 @@ cd twclients/python && uv run pytest tests/ -v
 
 | Файл | Что тестирует |
 |------|--------------|
-| `test_api.py` | URL construction (http→ws, https→wss, trailing slash, port), WS-адрес из поля `websocket_url` join-ответа и его обновление при re-join (#142), маскирование токена в логе (`redact_ws_url`, §12), сериализация Action/Observation, `pass` без ключа `target` |
+| `test_api.py` | URL construction (http→ws, https→wss, trailing slash, port), WS-адрес из поля `websocket_url` join-ответа и его обновление при re-join (#142), маскирование токена в логе (`redact_ws_url`, §12), набор успешных кодов join — 200/201, другие 2xx отказ (#196), `open_timeout` handshake следует за `http_timeout` (#185), сериализация Action/Observation, `pass` без ключа `target` |
+| `test_config.py` | Разрешение настроек (§11.4): отсутствующий config-файл — не ошибка, а предупреждение и значения по умолчанию, приоритет флагов над файлом (#187) |
 | `test_models.py` | Serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event) |
 | `test_strategy.py` | SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback) |
-| `test_game_loop.py` | Игровой цикл на mock-API: reconnect с re-join под новым токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на неожиданной ошибке re-join, сентинель `DISCONNECTED` при ожидании OBSERVATION, обновление токена, логирование |
+| `test_game_loop.py` | Игровой цикл на mock-API: reconnect с re-join под новым токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на неожиданной ошибке re-join, сентинель `DISCONNECTED` при ожидании OBSERVATION, обновление токена, логирование, финальный отчёт и лидерборд идут через логгер, а не через `print()` (#197) |
 | `test_main_interrupt.py` | Коды выхода `main()` при Ctrl+C (в обеих формах: KeyboardInterrupt из `asyncio.run` и изнутри корутины) и при SIGTERM — 0, а не 1 (§13.1.7, audit #137/#139) |
 
 ### 9.3 Клиенты (C#)
@@ -524,13 +527,14 @@ cd twclients/csharp && dotnet test Tests/
 | Файл | Что тестирует |
 |------|--------------|
 | `Tests/StrategyTests.cs` | Decide returns valid action type, handles empty cells, attack/expand/fortify/pass, defensive fallback, energy constraints |
-| `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults, путь лог-файла от имени игрока |
-| `Tests/JoinTests.cs` | Разбор join-ответов (201 → player+token, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered») |
+| `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, отсутствующий JSON-файл → defaults (`optional: true`, #187), переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults, путь лог-файла от имени игрока |
+| `Tests/JoinTests.cs` | Разбор join-ответов (200/201 → player+token, другие 2xx — 202/204/206 — отказ, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered») (#196) |
 | `Tests/GameLoopTests.cs` | Игровой цикл на mock-API: завершение после max reconnects при HTTP 401, pass-ход без бесконечного опроса, пин 2-секундного бэк-оффа и его реальное выдерживание (#140), выживание после game over с re-join и второй игрой, ожидание следующей игры при `game_over=true` с финальным лидербордом, остановка при фатальном `join` и при исчерпании бюджета во время ожидания (#166), game over найден в ветке восстановления (409 на handshake) — ожидание без re-join (#182), отказ от повторной отправки действия в том же ходу |
 | `Tests/SignalTests.cs` | SIGTERM отменяет `CancellationTokenSource` — путь graceful shutdown с кодом выхода 0 (§13.1.7, audit #139) |
 | `Tests/ActionResponseTests.cs` | WaitForActionResponseAsync: timeout не считается принятым, ERROR из очереди, очистка очереди при реконнекте, `Dispose()` без зависания при безмолвном сервере (mock WS), сопоставление событий с ожидаемым ходом — остатки прошлых ходов отбрасываются, ход вперёд = принятие (audit #125), реконнект закрывает сокет предыдущего соединения (audit #126) |
 | `Tests/WebSocketConnectionTests.cs` | Установка WS-соединения: handshake ограничен `http_timeout` (mock принимает TCP и молчит на upgrade, audit #141); dial по пути из `websocket_url` join-ответа, пустое значение → `/ws` (audit #142) |
 | `Tests/ActionSerializationTests.cs` | Wire-формат `ACTION`: `pass` без ключа `target`, целевое действие с `target` — паритет с Go/Python (audit #143) |
+| `Tests/ModelSerializationTests.cs` | Разбор wire-формы ответов сервера моделью: `Observation` целиком, `Cell` без ключа `owner` (Go `omitempty`), `game_over: true`, `ServerEvent` без ключа `turn` → ход 0 (#118), событие с `observation`/`results`, `JoinResponse`, round-trip `ActionMessage` опциями отправки и чтения (#186) |
 | `Tests/ProjectHygieneTests.cs` | csproj клиента не содержит неиспользуемый пакет `Microsoft.Extensions.Logging.*` (логирование — собственный `Logger.cs`, audit #130) |
 
 ### 9.4 Клиенты (Go)
@@ -541,10 +545,10 @@ cd twclients/golang && go test ./...
 
 | Файл | Что тестирует |
 |------|--------------|
-| `cmd/client/main_test.go` | Коды выхода `run(ctx, args)`: 0 при отмене контекста, 1 при отказе join, неизвестной стратегии и битом config.json; паритет уровней `setupLogger` (#129/#147) |
+| `cmd/client/main_test.go` | Коды выхода `run(ctx, args)`: 0 при отмене контекста, 1 при отказе join, неизвестной стратегии и битом config.json; паритет уровней `setupLogger`; отсутствующий config.json — работа на значениях по умолчанию с предупреждением (#129/#147/#187) |
 | `internal/config/config_test.go` | Загрузка конфигурации: defaults, разбор `http_timeout`/`max_retries`, подмена ненулевых значений |
 | `internal/models/models_test.go` | JSON-контракт моделей против сервера: snake_case-ключи, round-trip, `omitempty` у `owner`/`target`/`reason`, опциональные поля Event |
-| `internal/api/client_test.go` | Join-хендшейк (201 → player/token/ws_url, 409 с телом ошибки, невалидный JSON), `401` в `GetObservation`, WS-dial из `websocket_url`, `BuildActionMessage` (pass-конвенция) |
+| `internal/api/client_test.go` | Join-хендшейк (200/201 → player/token/ws_url, другие 2xx — 202/204 — отказ (#196), 409 с телом ошибки, невалидный JSON), `401` в `GetObservation`, WS-dial из `websocket_url`, `BuildActionMessage` (pass-конвенция) |
 | `internal/api/ws_write_test.go` | Сериализация записей в WS под `-race` (ping/pong + 20k actions) |
 | `internal/game/loop_test.go` | Fatal-строки join и немедленный выход при фатальном re-join (#127), пин 2-секундного бэк-оффа, наследование `http_timeout` при re-join, game over из ветки восстановления — ожидание следующей игры (#183) |
 | `internal/strategy/simple_test.go` | `SimpleStrategy`: приоритеты attack/expand/fortify/pass, выбор первой найденной цели атаки (§18.3, #184), пороги энергии, оборонительная ветка, тороидальная смежность |

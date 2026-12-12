@@ -122,6 +122,10 @@ uv run python main.py --config config.json --log-level DEBUG
 | `max_retries` | `10` | Максимум переподключений WebSocket перед завершением |
 | `logs_dir` | `""` (без файла) | Каталог для `logs_dir/имя_игрока.log` |
 
+Отсутствующий файл конфигурации (например, из-за опечатки в `--config`) — не
+ошибка: клиент остаётся на значениях по умолчанию из таблицы и пишет в лог
+предупреждение с именем файла (audit #187).
+
 Вывод идёт в stdout и, если задан `logs_dir`, в `logs_dir/<имя_игрока>.log`.
 
 Доступные стратегии:
@@ -314,7 +318,9 @@ twclients/python/
     ├── test_models.py
     ├── test_strategy.py
     ├── test_game_loop.py
-    └── test_api.py
+    ├── test_config.py
+    ├── test_api.py
+    └── test_main_interrupt.py
 ```
 
 ## Лицензия

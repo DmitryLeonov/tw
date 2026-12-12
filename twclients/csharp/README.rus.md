@@ -74,6 +74,10 @@ dotnet run -- --config config.json
 dotnet run -- --strategy Simple
 ```
 
+`run.sh` / `run.cmd` запускают опубликованный DLL (собрать его — `build.sh` /
+`build.cmd`) и принимают один и тот же набор опций: `--name`, `--config`,
+`--strategy`; неизвестная опция — ошибка с подсказкой Usage (audit #193).
+
 ### Запуск всех клиентов (Go + Python + C#)
 
 ```bash
@@ -151,6 +155,10 @@ dotnet run -- --config config.json
 | `Strategy` | string | Используемая стратегия (`Simple`) | `Simple` |
 
 Примечание: уровня логирования в C#-клиенте нет — все сообщения пишутся в консоль и в файл журнала.
+
+Файл конфигурации необязателен: если путь из `--config` не существует, клиент
+остаётся на значениях по умолчанию из таблицы и пишет строку `[CONFIG] Warning`
+в журнал (audit #187).
 
 ### Переменные окружения
 
@@ -348,6 +356,7 @@ twclients/csharp/
     ├── ActionResponseTests.cs    # Результат действия, mock WS (xUnit)
     ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, endpoint из join (xUnit)
     ├── ActionSerializationTests.cs  # Wire-формат ACTION (xUnit)
+    ├── ModelSerializationTests.cs   # Разбор ответов сервера моделями (xUnit)
     ├── SignalTests.cs            # Корректное завершение по SIGTERM (xUnit)
     ├── ProjectHygieneTests.cs    # В csproj нет неиспользуемых пакетов (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Тестовый проект
