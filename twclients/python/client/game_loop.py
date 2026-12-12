@@ -212,8 +212,15 @@ class GameLoop:
                     return None
 
             if event.type == "ERROR":
+                # A rejected action must NOT return None: the main loop
+                # treats None as "event timeout, keep waiting" and would
+                # immediately re-decide and re-submit the same turn — a
+                # hot submit→ERROR loop until the server's per-player
+                # pending-action cap is hit (audit #86). The turn resolves
+                # on the server clock regardless, so keep waiting for the
+                # next TURN_RESOLVED + OBSERVATION.
                 logger.error("Server error: %s", event.message)
-                return None
+                continue
 
             if event.type == "TURN_RESOLVED":
                 # Continue waiting for OBSERVATION

@@ -6,7 +6,7 @@ import logging
 import pytest
 
 from client.game_loop import DISCONNECTED, GameLoop
-from client.models import Event, JoinResponse, Observation
+from client.models import Action, Event, JoinResponse, Observation
 from main import setup_logging
 
 
@@ -232,3 +232,66 @@ def test_setup_logging_adds_stream_and_file_handler(tmp_path):
                 h.close()
         root.handlers = saved_handlers
         root.level = saved_level
+
+
+class PassStrategy:
+    """Stub strategy: always pass, so submit counts are deterministic."""
+
+    def decide(self, observation):
+        return Action(type="pass")
+
+
+class ScriptedApi:
+    """Fake API replaying a fixed WS event script and counting submits."""
+
+    player_name = "StudentBot"
+
+    def __init__(self, events):
+        self._events = list(events)
+        self._ws = object()
+        self.submits = 0
+        self.closed = False
+
+    async def connect(self):
+        return self._ws
+
+    async def submit_action(self, action_message):
+        self.submits += 1
+        return True
+
+    async def receive_event(self, timeout=None):
+        if self._events:
+            return self._events.pop(0)
+        return None
+
+    def get_observation(self):
+        return make_observation(game_over=True)
+
+    def get_leaderboard(self):
+        return {"status": {"turn": 5}, "leaderboard": []}
+
+    async def close(self):
+        self.closed = True
+
+
+def test_rejected_action_does_not_resubmit_turn():
+    """Audit #86: an ERROR event must not be conflated with an event
+    timeout. The old code returned None on ERROR, the main loop treated
+    that as 'keep waiting', fell through to decide+submit again and spun
+    a hot submit→ERROR loop on the same turn (4 submits for 3 ERRORs).
+    The fixed loop swallows ERROR inside _wait_for_observation and waits
+    for the next OBSERVATION — exactly one submit per turn."""
+    events = [
+        Event(type="OBSERVATION", turn=1, observation=make_observation()),
+        Event(type="ERROR", turn=1, message="invalid action"),
+        Event(type="ERROR", turn=1, message="invalid action"),
+        Event(type="ERROR", turn=1, message="invalid action"),
+        Event(type="GAME_OVER", turn=1, message="game over"),
+    ]
+    api = ScriptedApi(events)
+    loop = GameLoop(api_client=api, strategy=PassStrategy())
+
+    asyncio.run(loop.run())
+
+    assert api.submits == 1, f"re-submitted the same turn {api.submits} times"
+    assert api.closed
