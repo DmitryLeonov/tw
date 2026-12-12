@@ -89,9 +89,12 @@ public class GameLoop
                 var target = action.Type == "pass" ? "none" : $"({action.Target.X}, {action.Target.Y})";
                 Logger.WriteLine($"[INFO] Submitted action: {action.Type} → {target}");
 
-                // Wait for server response via WebSocket (ERROR or ACTION_ACCEPTED).
-                // This is critical: without it, we never detect rejected actions
-                // and keep retrying stale targets.
+                // Wait for the server verdict on this submission (ERROR or
+                // ACTION_ACCEPTED, matched by turn). Without the wait the
+                // client never sees a message-level rejection — stale turn,
+                // duplicate submit, queue overflow — and repeats the same
+                // mistake every turn (audit #125 restored the wait after it
+                // had been neutralised by stale events).
                 var response = await _apiClient.WaitForActionResponseAsync(observation.Turn, ct);
 
                 if (response.GameOver)

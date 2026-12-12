@@ -336,6 +336,10 @@ public class GameApiClient : IDisposable
     /// Waits for the server to respond to the last submitted action.
     /// Reads from the background read loop's message queue.
     /// Times out after 10 seconds if no response is received.
+    /// Events are matched by turn: a verdict of an earlier turn is a leftover
+    /// of a previous iteration (the queue is not drained between turns) and is
+    /// dropped, and only a turn that moved past the awaited one counts as an
+    /// implicit acceptance (audit #125).
     /// </summary>
     public async Task<ActionResponse> WaitForActionResponseAsync(int turn, CancellationToken ct)
     {
@@ -374,13 +378,15 @@ public class GameApiClient : IDisposable
                 switch (evt.Type)
                 {
                     case "ERROR":
-                        // The server fills ERROR.Turn from the submitted
-                        // message/result, so a mismatch means the event
-                        // belongs to an earlier turn. Attributing it to the
-                        // action being awaited reported bogus rejections
-                        // (audit #93; same check the OBSERVATION branch
-                        // already did).
-                        if (evt.Turn != turn)
+                        // An ERROR of an EARLIER turn is a leftover of a
+                        // previous iteration — the queue is not drained
+                        // between turns (audit #125). Attributing it to the
+                        // awaited action reported bogus rejections (audit #93).
+                        // An ERROR of the awaited turn or of a later one IS
+                        // the verdict: the server stamps rejections with the
+                        // engine's current turn (round_manager.go:571-576), so
+                        // "stale turn: current turn is N" arrives with N > turn.
+                        if (evt.Turn < turn)
                         {
                             Logger.WriteLine(
                                 $"[WS] Stale ERROR (turn {evt.Turn}, expected {turn}): {evt.Message}");
@@ -406,14 +412,34 @@ public class GameApiClient : IDisposable
                         };
 
                     case "ACTION_ACCEPTED":
+                        // The acceptance is stamped with the turn the engine
+                        // queued the action for, so an older turn means a
+                        // leftover of a previous iteration — it must not
+                        // answer for the awaited one (audit #125).
+                        if (evt.Turn < turn)
+                        {
+                            Logger.WriteLine(
+                                $"[WS] Stale ACTION_ACCEPTED (turn {evt.Turn}, expected {turn})");
+                            break;
+                        }
                         Logger.WriteLine($"[WS] Action accepted at turn {evt.Turn}");
                         return new ActionResponse { Accepted = true };
 
                     case "OBSERVATION":
                     case "TURN_RESOLVED":
-                        // Turn-level events; keep waiting for action response.
-                        // If the turn changed, the action was implicitly accepted.
-                        if (evt.Turn != turn)
+                        // Turn-level events. Only a turn that moved PAST the
+                        // awaited one is a verdict: that turn resolved without
+                        // an ERROR for this player, so the action was accepted
+                        // implicitly. The same turn means "not resolved yet"
+                        // (TURN_RESOLVED carries the resolved turn number and
+                        // the OBSERVATION that follows it the next one), and an
+                        // EARLIER turn is a leftover of a previous iteration —
+                        // the loop polls turns over HTTP, so the queue keeps
+                        // the previous turn's TURN_RESOLVED + OBSERVATION pair.
+                        // Treating any different turn as "accepted" ended the
+                        // wait on that leftover from the second turn on and
+                        // lost the real verdict (audit #125).
+                        if (evt.Turn > turn)
                         {
                             return new ActionResponse { Accepted = true };
                         }

@@ -312,7 +312,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 - `Strategy/SimpleStrategy.cs` — простая стратегия
 - `Logger.cs` — dual writer (Console + file)
 
-**Особенность:** C#-клиент имеет background read loop, который буферизует все WS-сообщения в `ConcurrentQueue`. `WaitForActionResponseAsync` читает из очереди, ожидая ACTION_ACCEPTED или ERROR.
+**Особенность:** C#-клиент имеет background read loop, который буферизует все WS-сообщения в `ConcurrentQueue`. `WaitForActionResponseAsync` читает из очереди, ожидая ACTION_ACCEPTED или ERROR. События сопоставляются по ходу: событие более раннего хода — остаток предыдущей итерации, оно отбрасывается; ход, ушедший вперёд относительно ожидаемого, означает молчаливое принятие действия (audit #125).
 
 ## 5. Жизненный цикл игры
 
@@ -499,7 +499,7 @@ cd twclients/csharp && dotnet test Tests/
 | `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults, путь лог-файла от имени игрока |
 | `Tests/JoinTests.cs` | Разбор join-ответов (201 → player+token, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered») |
 | `Tests/GameLoopTests.cs` | Игровой цикл на mock-API: завершение после max reconnects при HTTP 401, pass-ход без бесконечного опроса |
-| `Tests/ActionResponseTests.cs` | WaitForActionResponseAsync: timeout не считается принятым, ERROR из очереди, очистка очереди при реконнекте, `Dispose()` без зависания при безмолвном сервере (mock WS) |
+| `Tests/ActionResponseTests.cs` | WaitForActionResponseAsync: timeout не считается принятым, ERROR из очереди, очистка очереди при реконнекте, `Dispose()` без зависания при безмолвном сервере (mock WS), сопоставление событий с ожидаемым ходом — остатки прошлых ходов отбрасываются, ход вперёд = принятие (audit #125) |
 
 ## 10. Расхождения между клиентами
 

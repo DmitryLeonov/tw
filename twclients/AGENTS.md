@@ -181,7 +181,7 @@ Python-клиент использует **WebSocket events** для получ�
 
 C#-клиент использует **HTTP-опрос** для состояния, **WebSocket** для отправки действий и **очередь сообщений** для ответа сервера.
 
-**Правило:** C#-клиент имеет background read loop, который буферизует все WS-сообщения в `ConcurrentQueue`. `WaitForActionResponseAsync` читает из очереди, ожидая ACTION_ACCEPTED или ERROR.
+**Правило:** C#-клиент имеет background read loop, который буферизует все WS-сообщения в `ConcurrentQueue`. `WaitForActionResponseAsync` читает из очереди, ожидая ACTION_ACCEPTED или ERROR. События сопоставляются с ожидаемым ходом: вердикт более раннего хода — остаток предыдущей итерации (очередь между ходами не опустошается), он отбрасывается; ход, ушедший вперёд относительно ожидаемого, означает молчаливое принятие действия (audit #125).
 
 1. `JoinAsync` → регистрация.
 2. `ConnectWebSocketAsync` → подключение к WS + запуск background read loop.
@@ -190,7 +190,8 @@ C#-клиент использует **HTTP-опрос** для состояни
    - `GetObservationAsync` (HTTP) → текущее состояние.
    - `strategy.Decide(observation)` → решение.
    - `SubmitActionAsync(message)` → отправка через WS.
-   - `WaitForActionResponseAsync(turn)` → ожидание ACTION_ACCEPTED/ERROR из очереди.
+   - `WaitForActionResponseAsync(turn)` → ожидание ACTION_ACCEPTED/ERROR из очереди
+     с сопоставлением по ходу (остатки прошлых ходов отбрасываются).
    - HTTP polling (500ms) до изменения `turn`.
 5. Reconnect: при потере WS → `ConnectWebSocketAsync` → `JoinAsync` (re-join) → `ConnectWebSocketAsync`.
 
@@ -486,7 +487,10 @@ cd twclients/python && uv run pytest tests/ -v
 - `Tests/ActionResponseTests.cs` — `WaitForActionResponseAsync`: timeout не
   трактуется как принятое действие, ERROR из очереди, очистка очереди при
   реконнекте, `Dispose()` без зависания, когда сервер не отвечает на close
-  handshake (mock WebSocket-сервер).
+  handshake (mock WebSocket-сервер), сопоставление событий с ожидаемым ходом:
+  остатки TURN_RESOLVED/OBSERVATION/ACTION_ACCEPTED прошлых ходов отбрасываются,
+  ход вперёд = принятие, ERROR более позднего хода («stale turn») — реальный
+  вердикт, а не таймаут (audit #125).
 
 ```bash
 cd twclients/csharp && dotnet build && dotnet test Tests/
@@ -628,7 +632,12 @@ Python, C# и Go клиенты должны иметь одинаковую ф�
 ## 19. Известные ограничения
 
 1. Go-клиент читает из WebSocket только ping/pong и `GAME_OVER`; игровые события (`OBSERVATION`, `TURN_RESOLVED`) для логики не используются — состояние берётся из HTTP.
-2. C#-клиент имеет background read loop, который может накапливать сообщения в очереди.
+2. C#-клиент имеет background read loop, который буферизует все WS-сообщения в
+   `ConcurrentQueue`. Между ходами очередь не опустошается полностью: в ней
+   остаётся хвост хода (TURN_RESOLVED + OBSERVATION, пришедшие после вердикта),
+   поэтому `WaitForActionResponseAsync` сопоставляет события с ожидаемым ходом и
+   отбрасывает остатки прошлых ходов (audit #125). Очередь очищается при каждом
+   реконнекте (audit #51).
 3. Python-клиент использует `websockets` библиотеку с `ping_interval=20`, что отличается от серверных 25 секунд.
 4. C#-клиент использует `CamelCase` для JSON-сериализации (через `JsonNamingPolicy.CamelCase`), но сервер ожидает `snake_case`. Это работает, потому что C#-клиент отправляет `ActionMessage` с `CamelCase`, а сервер парсит его без учёта регистра.
 5. Go-клиент использует `gorilla/websocket`, Python — `websockets`, C# — `System.Net.WebSockets.ClientWebSocket`. Разные библиотеки, разные API.

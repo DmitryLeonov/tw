@@ -203,4 +203,91 @@ public class ActionResponseTests
         Assert.True(resp.Accepted);
         Assert.False(resp.Rejected);
     }
+
+    /// <summary>
+    /// Audit #125: the game loop polls turns over HTTP, so the WS queue is
+    /// never drained between turns, and the server broadcasts TURN_RESOLVED +
+    /// OBSERVATION for every turn. From the second turn on, the awaited turn
+    /// is preceded in the queue by the previous turn's pair of events. The old
+    /// code answered any OBSERVATION/TURN_RESOLVED whose turn merely DIFFERED
+    /// from the awaited one with "Accepted", so the leftover TURN_RESOLVED of
+    /// turn 0 ended the wait for turn 1 before the real verdict arrived —
+    /// rejections were silently lost.
+    /// </summary>
+    [Fact]
+    public async Task WaitForActionResponseAsync_EventsOfEarlierTurnsAreDropped()
+    {
+        using var api = new GameApiClient("http://127.0.0.1:9", "", 5, "TestBot");
+        var queue = GetQueue(api);
+        // Leftovers of the previous turn.
+        queue.Enqueue("""{"type":"TURN_RESOLVED","turn":0,"results":[]}""");
+        queue.Enqueue("""{"type":"OBSERVATION","turn":0,"score":0}""");
+        // The verdict for the turn being awaited.
+        queue.Enqueue("""{"type":"ERROR","turn":1,"message":"not enough energy"}""");
+
+        var resp = await api.WaitForActionResponseAsync(1, CancellationToken.None);
+
+        Assert.True(resp.Rejected);
+        Assert.False(resp.Accepted);
+        Assert.Equal("not enough energy", resp.Reason);
+    }
+
+    /// <summary>
+    /// Audit #125: ACTION_ACCEPTED carries the turn the engine queued the
+    /// action for, so an acceptance of an earlier turn is a leftover of a
+    /// previous iteration and must not answer the current wait.
+    /// </summary>
+    [Fact]
+    public async Task WaitForActionResponseAsync_StaleActionAcceptedIsDropped()
+    {
+        using var api = new GameApiClient("http://127.0.0.1:9", "", 5, "TestBot");
+        var queue = GetQueue(api);
+        queue.Enqueue("""{"type":"ACTION_ACCEPTED","turn":0}""");
+        queue.Enqueue("""{"type":"ERROR","turn":1,"message":"stale turn: current turn is 1"}""");
+
+        var resp = await api.WaitForActionResponseAsync(1, CancellationToken.None);
+
+        Assert.True(resp.Rejected);
+        Assert.Equal("stale turn: current turn is 1", resp.Reason);
+    }
+
+    /// <summary>
+    /// Audit #125: the turn moving PAST the awaited one is the implicit
+    /// verdict — the turn resolved without an ERROR for this player. Only a
+    /// strictly greater turn says that; a smaller one is a leftover.
+    /// </summary>
+    [Fact]
+    public async Task WaitForActionResponseAsync_TurnAdvancedPastAwaitedMeansAccepted()
+    {
+        using var api = new GameApiClient("http://127.0.0.1:9", "", 5, "TestBot");
+        GetQueue(api).Enqueue("""{"type":"OBSERVATION","turn":2,"score":7}""");
+
+        var resp = await api.WaitForActionResponseAsync(1, CancellationToken.None);
+
+        Assert.True(resp.Accepted);
+        Assert.False(resp.Rejected);
+    }
+
+    /// <summary>
+    /// Audit #125: an ERROR whose turn is the awaited one is the verdict for
+    /// the submitted action even when the engine had already moved on — the
+    /// server stamps rejections with the engine's current turn
+    /// (round_manager.go:571-576). Dropping it (the old != check) cost the
+    /// full 10 s response deadline before the loop learned the turn was gone.
+    /// </summary>
+    [Fact]
+    public async Task WaitForActionResponseAsync_StaleTurnRejectionIsReported()
+    {
+        using var api = new GameApiClient("http://127.0.0.1:9", "", 5, "TestBot");
+        GetQueue(api).Enqueue("""{"type":"ERROR","turn":2,"message":"stale turn: current turn is 2"}""");
+
+        var sw = Stopwatch.StartNew();
+        var resp = await api.WaitForActionResponseAsync(1, CancellationToken.None);
+        sw.Stop();
+
+        Assert.True(resp.Rejected);
+        Assert.Equal("stale turn: current turn is 2", resp.Reason);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5),
+            $"ERROR waited {sw.Elapsed.TotalSeconds:F1}s for the response deadline");
+    }
 }
