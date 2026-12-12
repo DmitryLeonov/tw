@@ -141,13 +141,16 @@ func (v *Viewer) buildViewerState() map[string]interface{} {
 
 	// Build minimal state when no players exist.
 	if len(leaderboard) == 0 {
+		// Dimensions must come from the engine, not constants: the viewer
+		// reflects actual engine state (twserver/AGENTS §7, §10).
+		cfg := v.engine.Config()
 		return map[string]interface{}{
 			"match_id":  status.MatchID,
 			"turn":      status.Turn,
 			"max_turns": status.MaxTurns,
 			"game_over": status.GameOver,
-			"width":     40,
-			"height":    40,
+			"width":     cfg.Width,
+			"height":    cfg.Height,
 			"players":   []map[string]interface{}{},
 			"cells":     []map[string]interface{}{},
 		}

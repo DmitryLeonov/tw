@@ -293,6 +293,33 @@ func TestBuildViewerState(t *testing.T) {
 	}
 }
 
+func TestBuildViewerState_NoPlayersUsesEngineDimensions(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   5,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      12,
+		Height:     11,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	bm := NewBotManager(engine, rm, nil)
+	v := NewViewer(engine, bm)
+
+	// No players registered (before first join / after stop): the snapshot
+	// must still report the real engine dimensions, not hardcoded defaults.
+	state := v.buildViewerState()
+	if state["width"] != 12 {
+		t.Errorf("expected width 12, got %v", state["width"])
+	}
+	if state["height"] != 11 {
+		t.Errorf("expected height 11, got %v", state["height"])
+	}
+	if cells, ok := state["cells"].([]map[string]interface{}); !ok || len(cells) != 0 {
+		t.Errorf("expected empty cells slice, got %v", state["cells"])
+	}
+}
+
 func TestBuildViewerState_GameOver(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
