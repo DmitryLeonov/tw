@@ -222,7 +222,7 @@ public class GameLoop
                 Logger.WriteLine("[GAME] Connection problem — attempting recovery...");
                 try
                 {
-                    await _apiClient.ConnectWebSocketAsync(ct);
+                    await RecoverConnectionAsync(ct);
                     // Re-fetch observation to get current state
                     var observation = await _apiClient.GetObservationAsync(ct);
                     Logger.WriteLine($"[GAME] Reconnected at turn {observation.Turn}");
@@ -233,44 +233,165 @@ public class GameLoop
                     Logger.WriteLine("[GAME] Game loop cancelled.");
                     return GameOutcome.Stop;
                 }
-                catch (Exception reconnectEx)
+                catch (GameOverFoundException found)
                 {
-                    Logger.WriteLine($"[GAME] Reconnect failed ({reconnectEx.Message}), trying re-join...");
-                    // Re-join with a fresh token (happens after game reset).
-                    try
-                    {
-                        var joinResp = await _apiClient.JoinAsync(_apiClient.PlayerName, ct);
-                        _apiClient.UpdateToken(joinResp.Token);
-                        Logger.WriteLine($"[GAME] Re-joined game, player_id={joinResp.PlayerId}");
-                        await _apiClient.ConnectWebSocketAsync(ct);
-                        var observation = await _apiClient.GetObservationAsync(ct);
-                        Logger.WriteLine($"[GAME] Reconnected at turn {observation.Turn}");
-                        continue;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        Logger.WriteLine("[GAME] Game loop cancelled.");
-                        return GameOutcome.Stop;
-                    }
-                    catch (Exception joinEx)
-                    {
-                        if (GameApiClient.IsFatalJoinError(joinEx.Message))
-                        {
-                            Logger.WriteLine("[GAME] Registration closed — game cannot continue, exiting");
-                            return GameOutcome.Stop;
-                        }
-                        Logger.WriteLine($"[GAME] Re-join also failed: {joinEx.Message}");
-                        // The backoff for this attempt was already charged
-                        // above; the dial + re-join chain is one attempt
-                        // (parity with Go's connectOrReconnect and Python's
-                        // _recover, audit #140).
-                        continue;
-                    }
+                    // §13.4: the recovery path must land in the same state as
+                    // the explicit game-over branch — print the final state and
+                    // wait for the next match. Spending the reconnect budget on
+                    // a match that is already over ends the client instead
+                    // (audit #182).
+                    Logger.WriteLine($"[GAME] Game over! Final score: {found.Observation.Score}");
+                    await PrintFinalLeaderboardAsync(ct);
+                    return GameOutcome.Over;
+                }
+                catch (FatalJoinRejectedException fatalEx)
+                {
+                    // §13.2: the server will not lift this verdict during the
+                    // match, so the whole loop stops — retrying it with backoff
+                    // only repeats the same rejection (audit #127).
+                    Logger.WriteLine(
+                        $"[GAME] Registration closed — game cannot continue, exiting: {fatalEx.Message}");
+                    return GameOutcome.Stop;
+                }
+                catch (Exception recEx)
+                {
+                    Logger.WriteLine($"[GAME] Recovery failed: {recEx.Message}");
+                    // The backoff for this attempt was already charged above;
+                    // dial → state check → re-join is one attempt (parity with
+                    // Go's connectOrReconnect and Python's _recover, #140).
+                    continue;
                 }
             }
         }
 
         return GameOutcome.Stop;
+    }
+
+    /// <summary>
+    /// AGENTS §13.2: conditional re-join — the same flow as Go's
+    /// connectOrReconnect and Python's _reconnect. A failed WS dial is decided
+    /// by an HTTP state check with the CURRENT token, because during a match
+    /// the server keeps a disconnected player registered with its token alive
+    /// (twserver/AGENTS §15):
+    ///   - the dial succeeds → recovered;
+    ///   - the state check succeeds and reports game_over → the match ended
+    ///     while the socket was down: its event loop is gone and the /ws
+    ///     handshake is refused (api-spec §11), so report it and let
+    ///     PlayGameAsync move into the wait-for-next-game state (§13.4);
+    ///   - the state check succeeds and the match is running → the token is
+    ///     alive, retry the dial with the SAME token. Re-joining here answers
+    ///     "player name ... already registered" — fatal by §13.2 — and kills
+    ///     the client after one recoverable disconnect (audit #47, #145);
+    ///   - the state check fails (StopGame invalidated the token, or the
+    ///     server is unreachable) → re-join for a fresh token and dial with it.
+    /// Throws GameOverFoundException / FatalJoinRejectedException so the loop
+    /// enters the matching state; any other error means "this attempt failed"
+    /// and the caller charges the backoff and retries (§13.1.5).
+    /// </summary>
+    private async Task RecoverConnectionAsync(CancellationToken ct)
+    {
+        try
+        {
+            await _apiClient.ConnectWebSocketAsync(ct);
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception dialEx)
+        {
+            Logger.WriteLine($"[GAME] Reconnect failed ({dialEx.Message}), checking state over HTTP...");
+        }
+
+        Observation state;
+        try
+        {
+            state = await _apiClient.GetObservationAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception stateEx)
+        {
+            // The state check itself failed: the token was invalidated
+            // (StopGame) or the server is unreachable — only now is a
+            // re-join the right move.
+            await RejoinAndDialAsync(ct, stateEx);
+            return;
+        }
+
+        if (state.GameOver)
+            throw new GameOverFoundException(state);
+
+        // Token alive, match still running: the dial failure was transient —
+        // retry the dial with the SAME token. A failure here propagates as a
+        // failed attempt; re-joining instead would answer "already
+        // registered" (audit #47, #145).
+        Logger.WriteLine("[GAME] Token still valid, reconnecting with the existing token");
+        await _apiClient.ConnectWebSocketAsync(ct);
+    }
+
+    /// <summary>
+    /// Second half of §13.2: the state check with the current token failed, so
+    /// the token is gone (StopGame invalidated it) or the server was restarted
+    /// — take a fresh token with Join and dial with it. A fatal join verdict
+    /// becomes FatalJoinRejectedException; anything else propagates as a
+    /// failed attempt for the caller to retry after the backoff.
+    /// </summary>
+    private async Task RejoinAndDialAsync(CancellationToken ct, Exception stateError)
+    {
+        Logger.WriteLine($"[GAME] State check failed, re-joining for a fresh token: {stateError.Message}");
+        try
+        {
+            var joinResp = await _apiClient.JoinAsync(_apiClient.PlayerName, ct);
+            _apiClient.UpdateToken(joinResp.Token);
+            Logger.WriteLine($"[GAME] Re-joined game, player_id={joinResp.PlayerId}");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception joinEx)
+        {
+            if (GameApiClient.IsFatalJoinError(joinEx.Message))
+                throw new FatalJoinRejectedException(joinEx.Message, joinEx);
+            // Transient join failure (network, timeout, 5xx): one failed
+            // attempt, the caller backs off and retries — Python returns its
+            // DISCONNECTED sentinel for the same case (audit #88).
+            throw;
+        }
+
+        // Dial with the fresh token; a failure propagates as a failed attempt.
+        await _apiClient.ConnectWebSocketAsync(ct);
+    }
+
+    /// <summary>
+    /// The §13.2 state check found the match already finished. The
+    /// observation travels with it so the caller can print the final state.
+    /// </summary>
+    private sealed class GameOverFoundException : Exception
+    {
+        public Observation Observation { get; }
+
+        public GameOverFoundException(Observation observation)
+            : base("game over detected via HTTP state")
+        {
+            Observation = observation;
+        }
+    }
+
+    /// <summary>
+    /// A join rejection the server will not lift for this match (§13.2). It
+    /// must stop the whole game loop, not just this recovery attempt
+    /// (audit #127).
+    /// </summary>
+    private sealed class FatalJoinRejectedException : Exception
+    {
+        public FatalJoinRejectedException(string message, Exception cause) : base(message, cause)
+        {
+        }
     }
 
     /// <summary>

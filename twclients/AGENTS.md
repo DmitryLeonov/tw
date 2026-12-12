@@ -202,7 +202,14 @@ C#-клиент использует **HTTP-опрос** для состояни
    - `WaitForActionResponseAsync(turn)` → ожидание ACTION_ACCEPTED/ERROR из очереди
      с сопоставлением по ходу (остатки прошлых ходов отбрасываются).
    - HTTP polling (500ms) до изменения `turn`.
-5. Reconnect: при потере WS → `ConnectWebSocketAsync` → `JoinAsync` (re-join) → `ConnectWebSocketAsync`.
+5. Reconnect: при потере WS → `ConnectWebSocketAsync`; отказ → HTTP-проверка
+   состояния прежним токеном → `game_over=true`: финальный вывод и ожидание
+   следующей игры (§13.4); матч идёт: `ConnectWebSocketAsync` прежним токеном;
+   проверка не прошла: `JoinAsync` (re-join) → `ConnectWebSocketAsync` (см. §13.2).
+   Порядок важен: после естественного game over сервер держит токен живым, но
+   отказывает в WS-хендшейке (api-spec §11) и в join до остановки матча, поэтому
+   немедленный re-join даёт фатальный вердикт и убивает клиента вместо перехода
+   в ожидание (audit #182).
 6. Game over: финальный вывод, затем `WaitForNextGameAsync` — ожидание
    следующей игры (§13.4); `RunAsync` зациклен на `PlayGameAsync` →
    `WaitForNextGameAsync`.
@@ -597,7 +604,10 @@ cd twclients/python && uv run pytest tests/ -v
   §13.4 (audit #166): выживание после game over — re-join после 401 и вторая
   игра (mock считает join-ы и WS-кадры второй игры), ожидание следующей игры
   при `game_over=true` с опросом состояния и финальным лидербордом, остановка
-  при фатальном `join` и при исчерпании бюджета реконнектов во время ожидания.
+  при фатальном `join` и при исчерпании бюджета реконнектов во время ожидания;
+  game over, найденный в ветке восстановления (WS-хендшей отказан 409 после
+  естественного конца матча) — то же состояние ожидания без re-join, `join`
+  не вызывается вовсе (§13.2/§13.4, audit #182).
 - `Tests/ActionResponseTests.cs` — `WaitForActionResponseAsync`: timeout не
   трактуется как принятое действие, ERROR из очереди, очистка очереди при
   реконнекте, `Dispose()` без зависания, когда сервер не отвечает на close

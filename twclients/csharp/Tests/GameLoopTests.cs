@@ -593,6 +593,137 @@ public class GameLoopTests
     }
 
     /// <summary>
+    /// AGENTS §13.2/§13.4 (audit #182): the recovery path must run the HTTP
+    /// state check BEFORE re-joining. After a natural game over the server
+    /// keeps the token valid, refuses the /ws handshake (api-spec §11) and
+    /// answers join with the fatal "game already started" until the operator
+    /// stops the match (twserver/AGENTS §15.6). The old recovery went straight
+    /// from a failed dial to JoinAsync, hit that fatal verdict and exited —
+    /// a client whose socket died at the end of a match died with it instead
+    /// of entering the wait-for-next-game state the explicit game-over branch
+    /// reaches. §13.4: both paths must land in the same state.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_GameOverFoundDuringRecovery_WaitsForNextGameWithoutRejoin()
+    {
+        int port;
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+
+        int stateCount = 0, joins = 0, leaderboardHits = 0;
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); }
+                catch { return; }
+
+                if (ctx.Request.IsWebSocketRequest)
+                {
+                    // api-spec §11: after a natural game over the /ws
+                    // handshake is refused — the match's event loop is gone.
+                    ctx.Response.StatusCode = 409;
+                    ctx.Response.Close();
+                    continue;
+                }
+
+                int status = 200;
+                string body;
+                if (ctx.Request.Url!.AbsolutePath == "/api/v1/state")
+                {
+                    int n = Interlocked.Increment(ref stateCount);
+                    if (n == 1)
+                    {
+                        // The match was still running when the loop started;
+                        // the socket dies and the match ends right after this
+                        // poll — the loop only notices inside the recovery.
+                        body = """
+                            {"match_id":"m1","player_id":"p01","turn":1,"game_over":false,
+                             "width":40,"height":40,"energy":5,"score":10,
+                             "cells":[],"players":[],"available_actions":["pass"]}
+                            """;
+                    }
+                    else
+                    {
+                        // Natural game over: the token is still valid, the
+                        // operator has not stopped the match yet.
+                        body = """
+                            {"match_id":"m1","player_id":"p01","turn":5,"game_over":true,
+                             "width":40,"height":40,"energy":0,"score":42,
+                             "cells":[],"players":[],"available_actions":["pass"]}
+                            """;
+                    }
+                }
+                else if (ctx.Request.Url.AbsolutePath == "/api/v1/join")
+                {
+                    // Registration stays closed until the match is stopped
+                    // (twserver/AGENTS §15.6) — fatal per §13.2.
+                    Interlocked.Increment(ref joins);
+                    status = 409;
+                    body = """{"error":"game already started — new players can join only before the start"}""";
+                }
+                else if (ctx.Request.Url.AbsolutePath == "/api/v1/leaderboard")
+                {
+                    Interlocked.Increment(ref leaderboardHits);
+                    body = """
+                        {"status":{"turn":5},
+                         "leaderboard":[{"player_id":"p01","score":42}],
+                         "results":[]}
+                        """;
+                }
+                else
+                {
+                    status = 404;
+                    body = """{"error":"not found"}""";
+                }
+
+                ctx.Response.StatusCode = status;
+                ctx.Response.ContentType = "application/json";
+                var bytes = Encoding.UTF8.GetBytes(body);
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        try
+        {
+            using var api = new GameApiClient($"http://127.0.0.1:{port}", "tok", 5, "TestBot");
+            // No WebSocket is ever connected here, so SubmitActionAsync throws
+            // and the loop enters the recovery branch — the shape the client
+            // takes when the socket drops at the end of the match.
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3,
+                reconnectDelay: TimeSpan.FromMilliseconds(100));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var run = loop.RunAsync(cts.Token);
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(3)));
+
+            Assert.False(run.IsCompleted,
+                "client exited after the rejected re-join instead of waiting for the next game (§13.4)");
+            Assert.Equal(0, Volatile.Read(ref joins));
+            Assert.True(Volatile.Read(ref stateCount) >= 3,
+                $"only {Volatile.Read(ref stateCount)} state polls — the wait-for-next-game phase never ran");
+            Assert.True(Volatile.Read(ref leaderboardHits) >= 1,
+                "the final leaderboard was not printed on this game-over path (#91 parity)");
+
+            cts.Cancel();
+            await run;
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    /// <summary>
     /// Combined mock: HTTP /api/v1/state (live observation, turn never
     /// changes) and a WebSocket /ws that answers every submitted action
     /// with an ERROR, counting the frames it received.
