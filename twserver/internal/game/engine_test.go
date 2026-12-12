@@ -770,3 +770,154 @@ func TestRemovePlayer_ReleasesTokenCellsAndSlot(t *testing.T) {
 		t.Errorf("expected the freed slot to be reusable: %v", err)
 	}
 }
+
+// --- Reset / ClearPlayers / RemovePlayer terrain restore ---
+
+// cellTypesSnapshot copies the current terrain types of every cell.
+func cellTypesSnapshot(e *Engine) map[Point]string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make(map[Point]string, len(e.cells))
+	for p, c := range e.cells {
+		out[p] = c.Type
+	}
+	return out
+}
+
+// TestReset_RestoresTerrainEnergyAndBases: Reset must return the map to its
+// initial terrain (a former base must not stay "base" forever — resource
+// income counts Type == "resource"), reset player energy/score and re-establish
+// the base cells of the kept players so the next resolution does not eliminate
+// the whole match (audit #33).
+func TestReset_RestoresTerrainEnergyAndBases(t *testing.T) {
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	e := NewEngine(cfg)
+	want := cellTypesSnapshot(NewEngine(cfg))
+
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	// Play one turn so energy income changes the starting values.
+	e.BeginRound()
+	for _, id := range []string{alice.ID, bob.ID} {
+		if res := e.Submit(id, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}}); res.RejectError != nil {
+			t.Fatalf("submit for %s: %v", id, res.RejectError)
+		}
+	}
+	if lb := e.Leaderboard(); lb[0].Energy <= initialEnergy {
+		t.Fatalf("expected energy income before Reset, got %d", lb[0].Energy)
+	}
+
+	e.Reset()
+
+	// Terrain: identical to a pristine engine, except the kept players'
+	// spawn cells are bases again.
+	got := cellTypesSnapshot(e)
+	bases := map[Point]string{
+		Point{alice.X, alice.Y}: "base",
+		Point{bob.X, bob.Y}:     "base",
+	}
+	for p, typ := range got {
+		if wantBase, ok := bases[p]; ok {
+			if typ != wantBase {
+				t.Errorf("cell %v: expected %q after Reset, got %q", p, wantBase, typ)
+			}
+			continue
+		}
+		if typ != want[p] {
+			t.Errorf("cell %v: terrain type after Reset is %q, pristine is %q", p, typ, want[p])
+		}
+	}
+
+	// Players: fresh energy and score, bases owned again with base health.
+	for _, p := range e.Leaderboard() {
+		if p.Energy != initialEnergy {
+			t.Errorf("player %s: energy after Reset is %d, want %d", p.ID, p.Energy, initialEnergy)
+		}
+		if p.Score != 0 {
+			t.Errorf("player %s: score after Reset is %d, want 0", p.ID, p.Score)
+		}
+		if p.Eliminated {
+			t.Errorf("player %s must not be eliminated by Reset", p.ID)
+		}
+		e.mu.RLock()
+		cell := e.cells[Point{p.X, p.Y}]
+		if cell.Owner != p.ID || cell.Health != baseCellHealth || cell.Type != "base" {
+			t.Errorf("player %s: base cell not re-established (owner=%q health=%d type=%q)",
+				p.ID, cell.Owner, cell.Health, cell.Type)
+		}
+		e.mu.RUnlock()
+	}
+
+	// Playability: the next resolution must not eliminate anyone.
+	e.BeginRound()
+	for _, id := range []string{alice.ID, bob.ID} {
+		if res := e.Submit(id, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}}); res.RejectError != nil {
+			t.Fatalf("submit after Reset for %s: %v", id, res.RejectError)
+		}
+	}
+	for _, p := range e.Leaderboard() {
+		if p.Eliminated {
+			t.Errorf("player %s eliminated on the first turn after Reset", p.ID)
+		}
+	}
+}
+
+// TestClearPlayers_RestoresTerrainTypes: after the last participant is gone,
+// no "base" residue may remain on the map.
+func TestClearPlayers_RestoresTerrainTypes(t *testing.T) {
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	e := NewEngine(cfg)
+	want := cellTypesSnapshot(NewEngine(cfg))
+
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if _, err := e.Join("Bob"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	e.ClearPlayers()
+
+	for p, typ := range cellTypesSnapshot(e) {
+		if typ != want[p] {
+			t.Errorf("cell %v: terrain type after ClearPlayers is %q, pristine is %q", p, typ, want[p])
+		}
+	}
+}
+
+// TestRemovePlayer_RestoresTerrainType: releasing a removed player's cells
+// must restore the original terrain, including the former base cell.
+func TestRemovePlayer_RestoresTerrainType(t *testing.T) {
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	e := NewEngine(cfg)
+	want := cellTypesSnapshot(NewEngine(cfg))
+
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	if !e.RemovePlayer(bob.ID) {
+		t.Fatal("expected RemovePlayer to report the removal")
+	}
+
+	for p, typ := range cellTypesSnapshot(e) {
+		if p == (Point{alice.X, alice.Y}) {
+			continue // Alice's base stays a base
+		}
+		if typ != want[p] {
+			t.Errorf("cell %v: terrain type after RemovePlayer is %q, pristine is %q", p, typ, want[p])
+		}
+	}
+}

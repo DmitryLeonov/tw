@@ -69,13 +69,21 @@ func NewEngine(cfg Config) *Engine {
 func (e *Engine) initMap() {
 	for y := 0; y < e.cfg.Height; y++ {
 		for x := 0; x < e.cfg.Width; x++ {
-			kind := "normal"
-			if (x*17+y*31)%37 == 0 {
-				kind = "resource"
-			}
-			e.cells[Point{x, y}] = &Cell{X: x, Y: y, Health: 3, Type: kind}
+			e.cells[Point{x, y}] = &Cell{X: x, Y: y, Health: 3, Type: initialCellType(x, y)}
 		}
 	}
+}
+
+// initialCellType is the single source of truth for the map layout: a cell's
+// type before any player touched it. Reset, ClearPlayers and RemovePlayer
+// restore cells through this function so a base or a conquered cell can never
+// permanently overwrite the underlying terrain (resource income depends on
+// Type == "resource", twserver/AGENTS §3.1).
+func initialCellType(x, y int) string {
+	if (x*17+y*31)%37 == 0 {
+		return "resource"
+	}
+	return "normal"
 }
 
 func (e *Engine) Join(name string) (*Player, error) {
@@ -104,13 +112,21 @@ func (e *Engine) Join(name string) (*Player, error) {
 	}
 	positions := spawnPositions(e.cfg.Width, e.cfg.Height, e.cfg.MaxPlayers)
 	pos := positions[n]
-	p := &Player{ID: id, Name: name, Token: token, X: pos.X, Y: pos.Y, Energy: 5, Connected: false}
+	p := &Player{ID: id, Name: name, Token: token, X: pos.X, Y: pos.Y, Energy: initialEnergy, Connected: false}
 	e.players[id] = p
 	e.tokenToPlayer[token] = id
 	cell := e.cells[pos]
-	cell.Owner, cell.Health, cell.Type = id, 5, "base"
+	cell.Owner, cell.Health, cell.Type = id, baseCellHealth, "base"
 	return clonePlayer(p), nil
 }
+
+const (
+	// initialEnergy is the energy every participant starts a match with
+	// (Join and Reset keep these values in lockstep).
+	initialEnergy = 5
+	// baseCellHealth is the health of a player's base cell.
+	baseCellHealth = 5
+)
 
 func spawnPositions(w, h, count int) []Point {
 	out := make([]Point, 0, count)
@@ -652,13 +668,16 @@ func (e *Engine) Reset() {
 	e.turnChanged = make(chan struct{})
 	e.turnChangedMu.Unlock()
 
-	// Reset all cells to initial state.
+	// Reset all cells to their true initial state: ownership and health are
+	// cleared AND the underlying terrain type is restored. Without the type
+	// restore a cell that once hosted a base stays "base" forever, silently
+	// deleting a resource from the map (income counts Type == "resource").
 	for y := 0; y < e.cfg.Height; y++ {
 		for x := 0; x < e.cfg.Width; x++ {
-			p := Point{x, y}
-			cell := e.cells[p]
+			cell := e.cells[Point{x, y}]
 			cell.Owner = ""
 			cell.Health = 3
+			cell.Type = initialCellType(x, y)
 		}
 	}
 
@@ -667,6 +686,15 @@ func (e *Engine) Reset() {
 	for _, p := range e.players {
 		p.Score = 0
 		p.Eliminated = false
+		p.Energy = initialEnergy
+		// Re-establish the base cell the player received at Join: without
+		// it every kept player owns zero cells and the first resolution
+		// eliminates the whole match.
+		if cell := e.cells[Point{p.X, p.Y}]; cell != nil {
+			cell.Owner = p.ID
+			cell.Health = baseCellHealth
+			cell.Type = "base"
+		}
 	}
 }
 
@@ -712,6 +740,9 @@ func (e *Engine) RemovePlayer(playerID string) bool {
 	for _, c := range e.cells {
 		if c.Owner == playerID {
 			c.Owner = ""
+			// Release the cell with its original terrain: a former base
+			// must not stay "base" on a resource cell forever.
+			c.Type = initialCellType(c.X, c.Y)
 		}
 	}
 	return true
@@ -741,10 +772,10 @@ func (e *Engine) ClearPlayers() {
 
 	for y := 0; y < e.cfg.Height; y++ {
 		for x := 0; x < e.cfg.Width; x++ {
-			p := Point{x, y}
-			cell := e.cells[p]
+			cell := e.cells[Point{x, y}]
 			cell.Owner = ""
 			cell.Health = 3
+			cell.Type = initialCellType(x, y)
 		}
 	}
 }
