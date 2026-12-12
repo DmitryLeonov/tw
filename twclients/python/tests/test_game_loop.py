@@ -6,7 +6,7 @@ import logging
 import pytest
 
 from client.game_loop import GameLoop
-from client.models import JoinResponse, Observation
+from client.models import Event, JoinResponse, Observation
 from main import setup_logging
 
 
@@ -107,6 +107,32 @@ def test_reconnect_raises_on_unexpected_join_error():
 
     with pytest.raises(RuntimeError):
         asyncio.run(loop._reconnect())
+
+
+def test_game_over_event_returns_final_observation():
+    """On WS GAME_OVER the loop fetches the final observation via HTTP.
+    get_observation is synchronous — the old code awaited it, the
+    TypeError was swallowed by except Exception and the final state was
+    lost (audit #53)."""
+    class GameOverApi:
+        player_name = "StudentBot"
+
+        def __init__(self):
+            self._ws = object()  # connection still alive
+
+        async def receive_event(self, timeout=10.0):
+            return Event(type="GAME_OVER", turn=5, message="game over")
+
+        def get_observation(self):
+            return make_observation(game_over=True)
+
+    loop = GameLoop(api_client=GameOverApi(), strategy=None)
+    loop._ws = object()
+
+    result = asyncio.run(loop._wait_for_observation())
+
+    assert result is not None
+    assert result.game_over
 
 
 def test_reconnect_exits_when_join_reports_already_registered():

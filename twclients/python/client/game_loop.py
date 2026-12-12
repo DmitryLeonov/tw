@@ -189,9 +189,11 @@ class GameLoop:
 
             if event.type == "GAME_OVER":
                 logger.info("Server announced game over: %s", event.message)
-                # Try to get final observation
+                # Try to get final observation. get_observation is a
+                # synchronous HTTP call — awaiting it raised TypeError,
+                # swallowed below, so the final state was lost (#53).
                 try:
-                    obs = await self.api_client.get_observation()
+                    obs = self.api_client.get_observation()
                     return obs
                 except Exception:
                     return None
