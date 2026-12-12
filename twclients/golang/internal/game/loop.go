@@ -199,13 +199,15 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) 
 	}
 
 	// Token no longer accepted (e.g. StopGame invalidated it) — re-join
-	// with a fresh token (happens after game reset).
+	// with a fresh token (happens after game reset). The re-join goes
+	// through the SHARED API client: Join sends no Authorization header
+	// and adopts the new token/wsURL on success (a failed join leaves
+	// them untouched), so no throwaway http.Client is needed. The old
+	// code built a fresh api.Client (and http.Client) for every attempt —
+	// a new client for every reconnect (AGENTS §9, §10.3, audit #144;
+	// the Python client re-joins through its shared client too).
 	l.logger.Info("state check failed, re-joining game with fresh token", "error", checkErr)
-	joinClient := api.New(l.api.BaseURL(), "")
-	// Inherit the configured HTTP timeout — the default would ignore
-	// the user's http_timeout setting (#56).
-	joinClient.SetTimeout(l.api.Timeout())
-	joinResp, joinErr := joinClient.Join(ctx, l.api.PlayerName())
+	joinResp, joinErr := l.api.Join(ctx, l.api.PlayerName())
 	if joinErr != nil {
 		// Fatal re-join rejections mean the server will not accept
 		// this client again in this match — exit gracefully
@@ -216,8 +218,8 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) 
 		}
 		return nil, fmt.Errorf("WebSocket dial failed: %w (re-join also failed: %v)", err, joinErr)
 	}
-	l.api.UpdateToken(joinResp.Token)
-	l.api.UpdateWSURL(joinResp.WebsocketURL)
+	// Join already stored the new token and WebSocket endpoint on this
+	// client (client.go Join), no UpdateToken/UpdateWSURL round-trip.
 	l.logger.Info("re-joined game", "player_id", joinResp.PlayerID)
 
 	conn, err = l.api.ConnectWebSocket(ctx)

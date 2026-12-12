@@ -596,7 +596,9 @@ cd twclients/csharp && dotnet run -- --config config.json
 - `internal/game/loop_test.go` — fatal-строки join (§13.2) и немедленный выход
   `Run` при фатальном отказе re-join (без ретраев и бэк-оффа, audit #127), пин
   2-секундного бэк-оффа реконнекта (§13.1), наследование
-  `http_timeout` при re-join, логирование ERROR-событий, остановка по
+  `http_timeout` при re-join, re-join через общий `api.Client` — source-hygiene
+  проверка, что `connectOrReconnect` не создаёт новый клиент на попытку
+  (§9/§10.3, audit #144), логирование ERROR-событий, остановка по
   `max_reconnects` (чистый выход с кодом 0 — паритет с Python/C#,
   §13.1.5/§13.1.7, audit #138), reconnect с живым токеном без re-join
   (§13.2, audit #145), отсутствие churn при паузе, выходы цикла

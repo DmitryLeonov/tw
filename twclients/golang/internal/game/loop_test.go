@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -134,6 +135,41 @@ func TestRejoinInheritsHTTPTimeout(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "re-join also failed") {
 		t.Errorf("re-join did not inherit the 50ms timeout: %v", err)
+	}
+}
+
+// TestRejoinUsesSharedHTTPClient (audit #144): AGENTS §9 «Не создавать новый
+// HTTP-клиент для каждого запроса» / §10.3 «Переиспользовать http.Client».
+// The old connectOrReconnect called api.New(...) per re-join attempt — a new
+// http.Client per attempt, up to max_retries per reconnect (the Python and
+// C# clients re-join through their shared client). The waste is invisible
+// on the wire — every api.New client rides the package-level
+// http.DefaultTransport, so connection pools and counts are identical —
+// therefore the rule is pinned at the source level, like the C#
+// ProjectHygieneTests pin the csproj: the re-join path must call Join on
+// the shared client and must not construct another api.Client.
+func TestRejoinUsesSharedHTTPClient(t *testing.T) {
+	src, err := os.ReadFile("loop.go")
+	if err != nil {
+		t.Fatalf("reading loop.go: %v", err)
+	}
+	const fn = "func (l *Loop) connectOrReconnect"
+	text := string(src)
+	start := strings.Index(text, fn)
+	if start < 0 {
+		t.Fatal("connectOrReconnect not found in loop.go")
+	}
+	end := strings.Index(text[start+len(fn):], "\nfunc ")
+	if end < 0 {
+		t.Fatal("unterminated connectOrReconnect body in loop.go")
+	}
+	body := text[start : start+len(fn)+end]
+
+	if strings.Contains(body, "api.New(") {
+		t.Error("connectOrReconnect constructs a new api.Client per re-join attempt — re-join must reuse the shared client (audit #144)")
+	}
+	if !strings.Contains(body, "l.api.Join(") {
+		t.Error("connectOrReconnect does not re-join through the shared client (l.api.Join) (audit #144)")
 	}
 }
 
