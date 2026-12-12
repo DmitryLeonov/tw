@@ -102,10 +102,24 @@ Body: {"name": "PlayerName"}
 }
 ```
 
+или — `name` пуст (после trim):
+
+```json
+{
+  "error": "player name is required"
+}
+```
+
 **Ответ (400 Bad Request):**
 
 ```
 invalid JSON
+```
+
+**Ответ (405 Method Not Allowed)** — запрос не `POST`, plain text:
+
+```
+method not allowed
 ```
 
 ## 4. Наблюдение (State)
@@ -181,7 +195,7 @@ Authorization: Bearer <token>
 |------|-----|----------|
 | `x` | int | Координата X |
 | `y` | int | Координата Y |
-| `owner` | string | ID владельца (пустая строка = нейтральная) |
+| `owner` | string | ID владельца (опционально, отсутствует у нейтральных клеток — `omitempty`; пустой строки в JSON не бывает) |
 | `health` | int | Здоровье клетки (normal=3, base=5, макс=7) |
 | `type` | string | Тип: `base`, `normal`, `resource` |
 
@@ -543,15 +557,18 @@ wss://localhost:8080/ws?token=<token>
 | `ERROR` | Ошибка |
 | `STILL_ALIVE` | Heartbeat сервера: рассылается каждые 3 секунды всем зарегистрированным игрокам (в ожидании старта, на паузе и во время матча), чтобы клиент отличал «сервер жив, ход ещё не разрешён» от зависшего соединения; несёт только `type` и `message` («server alive») |
 
-**Поля Event:**
+**Поля Event** (кроме `type`, все поля имеют `omitempty` и отсутствуют, когда не используются):
 
 | Поле | Тип | Описание |
 |------|-----|----------|
-| `type` | string | Тип события |
-| `turn` | int | Номер хода |
-| `message` | string | Сообщение (для ERROR) |
-| `observation` | Observation | Снимок состояния (для OBSERVATION) |
-| `results` | Result[] | Результаты хода (для TURN_RESOLVED) |
+| `type` | string | Тип события (всегда присутствует) |
+| `turn` | int | Номер хода (`OBSERVATION`, `ACTION_ACCEPTED`, `TURN_RESOLVED`, `ERROR`) |
+| `message` | string | Сообщение: текст ошибки (`ERROR`), статусные строки `CONNECTED` («connected to Territory Wars»), `GAME_OVER` («game has ended»), `STILL_ALIVE` («server alive») |
+| `observation` | Observation | Снимок состояния (только `OBSERVATION`) |
+| `results` | Result[] | Результаты хода (только `TURN_RESOLVED`) |
+
+`CONNECTED` и `STILL_ALIVE` несут только `type` и `message`; `ACTION_ACCEPTED` —
+только `type` и `turn`.
 
 **Жизненный цикл события:**
 
@@ -655,6 +672,14 @@ GET /api/v1/viewer/state
 
 **Аутентификация:** не требуется.
 
+**Урезанный снимок:** когда ни одного игрока нет (до первого `join`, после
+`stop`, или при гонке удаления игроков), возвращается сокращённый снимок:
+`players` и `cells` — пустые массивы, `width`/`height` берутся из
+конфигурации движка, поля `bot_players` и `history` **отсутствуют**.
+
+В отличие от Observation (§4), клетки снимка вьюера всегда содержат поле
+`owner` — у нейтральных клеток это пустая строка.
+
 ### 12.3 SSE-стриминг (Events)
 
 ```
@@ -678,7 +703,7 @@ data: [{"turn":1,"player_id":"p01","player_name":"Bot-aggressive-1","action_type
 
 | Событие | Описание |
 |---------|----------|
-| `state` | Полный снимок состояния игры |
+| `state` | Снимок состояния игры (структура как у `/api/v1/viewer/state`, включая урезанный вариант при отсутствии игроков) |
 | `history` | История действий ботов |
 
 **Headers:**
@@ -717,6 +742,13 @@ GET /api/v1/viewer/history
 - Записывает действия встроенных ботов (`BotLogEntry`); `reason`
   отсутствует, если пуст. Координат цели в записи нет — только тип
   действия и результат принятия.
+- `accepted` — фактический вердикт движка, а не факт приёма сообщения:
+  для действий, прошедших валидацию подачи, запись создаётся при
+  разрешении хода и совпадает с per-action `Result` из `TURN_RESOLVED`
+  (действие могло быть отклонено на разрешении); для отказов уровня
+  сообщения (устаревший ход, повторная подача, превышение per-player
+  лимита необработанных действий) запись создаётся сразу с
+  `accepted: false` и причиной отказа.
 
 **Аутентификация:** не требуется.
 
