@@ -95,6 +95,14 @@ type RoundManager struct {
 	// and Shutdown use it to add the same record for a match stopped before
 	// its natural end without writing a second file (audit #104). Restart
 	// clears it together with the other match-scoped state.
+	//
+	// saveMu guards the whole "check the flag -> write the record -> keep the
+	// flag" sequence, not just the flag (audit #111): the write is file IO,
+	// so it must not run under mu, and without a dedicated lock two callers
+	// (REST stop racing with a console quit, or a natural game over racing
+	// with a stop) both see the flag clear and record the same match twice.
+	// Order is saveMu -> mu; mu is never held while acquiring saveMu.
+	saveMu       sync.Mutex
 	resultsSaved bool
 
 	// actionOutcome receives the FACTUAL verdict for every action: the
@@ -693,11 +701,11 @@ func (rm *RoundManager) broadcastResolvedTurn(resolvedTurn int) {
 
 func (rm *RoundManager) broadcastGameOver() {
 	// Print results to stdout and record that this match is saved, so a
-	// later StopGame does not write the same match twice (audit #104).
-	rm.PrintResults()
-	rm.mu.Lock()
-	rm.resultsSaved = true
-	rm.mu.Unlock()
+	// later StopGame does not write the same match twice (audit #104). The
+	// save goes through recordResults so it is serialized with the StopGame
+	// and Shutdown paths — a game over racing with a stop used to record the
+	// match twice (audit #111).
+	rm.recordResults()
 
 	players := rm.engine.Leaderboard()
 	for _, player := range players {
@@ -722,10 +730,14 @@ func (rm *RoundManager) broadcastGameOver() {
 // Single implementation of the printed results table (audit #83): the
 // game-over broadcast and the console "results" command share it, so the
 // operator always sees the same columns (Territory, Score, Mark).
-func (rm *RoundManager) PrintResults() {
+//
+// The error reports whether the TEXT record made it to disk — that is the
+// record the results directory is consumed through. A snapshot failure does
+// not invalidate it and returns nil (audit #112).
+func (rm *RoundManager) PrintResults() error {
 	lb := rm.engine.Leaderboard()
 	if len(lb) == 0 {
-		return
+		return nil
 	}
 
 	rm.mu.Lock()
@@ -783,13 +795,13 @@ func (rm *RoundManager) PrintResults() {
 	stamp := resultsTimestamp()
 	if err := os.MkdirAll(resultsDir, 0755); err != nil {
 		log.Printf("Warning: failed to create results dir %s: %v", resultsDir, err)
-		return
+		return fmt.Errorf("create results dir: %w", err)
 	}
 
 	textPath := uniqueResultsPath(resultsDir, stamp, "txt")
 	if err := os.WriteFile(textPath, []byte(text), 0644); err != nil {
 		log.Printf("Warning: failed to save results to %s: %v", textPath, err)
-		return
+		return fmt.Errorf("write %s: %w", textPath, err)
 	}
 	log.Printf("Results saved to %s", textPath)
 
@@ -800,14 +812,49 @@ func (rm *RoundManager) PrintResults() {
 	page, err := renderSnapshotHTML(state, entries)
 	if err != nil {
 		log.Printf("Warning: failed to render results snapshot: %v", err)
-		return
+		return nil
 	}
 	htmlPath := uniqueResultsPath(resultsDir, stamp, "html")
 	if err := os.WriteFile(htmlPath, page, 0644); err != nil {
 		log.Printf("Warning: failed to save results snapshot to %s: %v", htmlPath, err)
-		return
+		return nil
 	}
 	log.Printf("Results snapshot saved to %s", htmlPath)
+	return nil
+}
+
+// recordResults writes the results record of the current match at most once
+// (audit #111). saveMu makes the flag check, the file write and the flag
+// update one critical section: StopGame, Shutdown and the natural game-over
+// path can otherwise all observe "not saved yet" while the first of them is
+// still doing the IO, and one match ends up with two or three records.
+//
+// The flag is claimed before the write, so a second caller cannot slip in
+// behind the first one's IO; if the write fails the claim is released again
+// and the match can still be recorded by a later stop.
+//
+// Returns true when this call was the one that recorded the match.
+func (rm *RoundManager) recordResults() bool {
+	rm.saveMu.Lock()
+	defer rm.saveMu.Unlock()
+
+	rm.mu.Lock()
+	claimed := !rm.resultsSaved
+	if claimed {
+		rm.resultsSaved = true
+	}
+	rm.mu.Unlock()
+
+	if !claimed {
+		return false
+	}
+	if err := rm.PrintResults(); err != nil {
+		rm.mu.Lock()
+		rm.resultsSaved = false
+		rm.mu.Unlock()
+		return false
+	}
+	return true
 }
 
 func (rm *RoundManager) cleanupAll() {
@@ -928,18 +975,14 @@ func (rm *RoundManager) SaveResultsOnStop() bool {
 		running = true
 	default:
 	}
-	alreadySaved := rm.resultsSaved
 	rm.mu.Unlock()
 
-	if !running || alreadySaved {
+	if !running {
 		return false
 	}
-	rm.PrintResults()
-
-	rm.mu.Lock()
-	rm.resultsSaved = true
-	rm.mu.Unlock()
-	return true
+	// One critical section for check + write + flag (audit #111): StopGame
+	// and Shutdown may run concurrently, and the write is file IO.
+	return rm.recordResults()
 }
 
 // Restart creates a fresh context and restarts the event loop.

@@ -399,12 +399,18 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
    старта матча снимает регистрацию — слот, токен и базовая клетка освобождаются
    (`RoundManager.DisconnectAndForget` + `Engine.RemovePlayer`).
 8. Результаты матча пишутся ровно один раз за матч: при естественном
-   завершении (`broadcastGameOver` → `PrintResults`) и при любой остановке
-   идущего матча — `StopGame` (консоль/`stop`/Enter) и `quit` (`Shutdown`).
+   завершении (`broadcastGameOver` → `recordResults` → `PrintResults`) и при
+   любой остановке идущего матча — `StopGame` (консоль/`stop`/Enter) и `quit`
+   (`Shutdown`).
    `RoundManager.SaveResultsOnStop` вызывается после остановки event loop и до
    `engine.Reset()`; он пропускает сохранение, если матч не вошёл в игровой
    цикл (`ready` не закрыт) или если результаты уже сохранены
-   (match-scoped флаг `resultsSaved`, сбрасывается в `Restart`). В таблице
+   (match-scoped флаг `resultsSaved`, сбрасывается в `Restart`). Проверка
+   флага, запись файла и его установка образуют одну критическую секцию под
+   `saveMu` (`RoundManager.recordResults`, общий для естественного завершения
+   и остановки путь), поэтому одновременно вызванные `stop` и `quit` пишут
+   один комплект файлов; при ошибке записи флаг освобождается и матч можно
+   записать повторно (audit #111). В таблице
    результатов указывается число реально разрешённых ходов (`engine.Status().Turn`),
    а не конфигурационный максимум (audit #104). Запись — пара файлов с одним
    временем в имени до секунд (`results.YYMMDD.HHMMSS.txt` + парный
