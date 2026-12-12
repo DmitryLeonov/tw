@@ -295,3 +295,73 @@ def test_rejected_action_does_not_resubmit_turn():
 
     assert api.submits == 1, f"re-submitted the same turn {api.submits} times"
     assert api.closed
+
+
+class FlakyApi:
+    """Fake API whose WebSocket keeps dying; HTTP state stays valid."""
+
+    player_name = "StudentBot"
+
+    def __init__(self):
+        self._ws = object()
+        self.connects = 0
+        self._events_seen = 0
+
+    async def connect(self):
+        self.connects += 1
+        self._ws = object()
+        return self._ws
+
+    async def submit_action(self, action_message):
+        return True
+
+    async def receive_event(self, timeout=None):
+        self._events_seen += 1
+        if self._events_seen == 1:
+            return Event(type="OBSERVATION", turn=1, observation=make_observation())
+        if self._events_seen in (2, 3):
+            # Connection dies: receive_event returns None and clears _ws,
+            # which _wait_for_observation turns into the DISCONNECTED
+            # sentinel — once in the main loop, once inside recovery.
+            self._ws = None
+            return None
+        return Event(type="OBSERVATION", turn=2, observation=make_observation(game_over=True))
+
+    def get_observation(self):
+        return make_observation()  # token still valid, match not over
+
+    def get_leaderboard(self):
+        return {"status": {"turn": 2}, "leaderboard": []}
+
+    async def close(self):
+        pass
+
+
+def test_recovery_survives_second_disconnect():
+    """Audit #87: _reconnect can return the DISCONNECTED sentinel (the
+    fresh WS died again while waiting for OBSERVATION). The call sites
+    checked only for None, so the sentinel reached the loop condition and
+    the client crashed with AttributeError instead of retrying."""
+    api = FlakyApi()
+    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=10)
+
+    asyncio.run(loop.run())  # must not raise
+
+    assert api.connects == 3  # initial + two recovery attempts
+
+
+def test_event_timeout_keeps_previous_observation():
+    """Audit #87: a None event timeout must not overwrite the current
+    observation — the old code assigned None and the loop condition
+    raised AttributeError on it."""
+    events = [
+        Event(type="OBSERVATION", turn=1, observation=make_observation()),
+        None,  # event timeout, connection alive
+        Event(type="OBSERVATION", turn=2, observation=make_observation(game_over=True)),
+    ]
+    api = ScriptedApi(events)
+    loop = GameLoop(api_client=api, strategy=PassStrategy())
+
+    asyncio.run(loop.run())  # must not raise
+
+    assert api.submits == 2  # one per turn, timeout only re-decides turn 1
