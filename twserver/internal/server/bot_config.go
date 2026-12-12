@@ -41,13 +41,19 @@ type GameConfig struct {
 	BotDecisionTimeout string `json:"bot_decision_timeout"`
 }
 
+// DefaultMaxPlayers is the single source of truth for the player-cap
+// default. Both startup paths must agree on it: the config-file loader
+// (missing/invalid max_players) and the env-only path in main.go used to
+// disagree (20 vs 30) — audit #65.
+const DefaultMaxPlayers = 30
+
 // DefaultConfig returns the built-in defaults. LoadConfig starts from
 // these values; main.go uses it for the no-config startup path so that
 // production always runs through NewWithConfig.
 func DefaultConfig() *GameConfig {
 	return &GameConfig{
 		Port:                 8080,
-		MaxPlayers:           20,
+		MaxPlayers:           DefaultMaxPlayers,
 		MaxTurns:             200,
 		Width:                40,
 		Height:               40,
@@ -73,7 +79,7 @@ func LoadConfig(path string) (*GameConfig, error) {
 		cfg.Port = 8080
 	}
 	if cfg.MaxPlayers <= 0 {
-		cfg.MaxPlayers = 20
+		cfg.MaxPlayers = DefaultMaxPlayers
 	}
 	if cfg.MaxTurns <= 0 {
 		cfg.MaxTurns = 200

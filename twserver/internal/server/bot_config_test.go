@@ -21,11 +21,34 @@ func TestLoadConfig_DefaultValues(t *testing.T) {
 	if cfg.Port != 8080 {
 		t.Errorf("expected port 8080, got %d", cfg.Port)
 	}
-	if cfg.MaxPlayers != 20 {
-		t.Errorf("expected max_players 20, got %d", cfg.MaxPlayers)
+	if cfg.MaxPlayers != DefaultMaxPlayers {
+		t.Errorf("expected max_players %d, got %d", DefaultMaxPlayers, cfg.MaxPlayers)
 	}
 	if cfg.MaxTurns != 200 {
 		t.Errorf("expected max_turns 200, got %d", cfg.MaxTurns)
+	}
+}
+
+// TestLoadConfig_MaxPlayersClampToDefault (audit #65): a missing or
+// non-positive max_players resolves to the single default constant —
+// the same value the env-only startup path in main.go uses.
+func TestLoadConfig_MaxPlayersClampToDefault(t *testing.T) {
+	for _, body := range []string{`{}`, `{"max_players": 0}`, `{"max_players": -5}`} {
+		tmp := t.TempDir()
+		path := filepath.Join(tmp, "config.json")
+		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig(%s): %v", body, err)
+		}
+		if cfg.MaxPlayers != DefaultMaxPlayers {
+			t.Errorf("config %s: max_players = %d, want %d", body, cfg.MaxPlayers, DefaultMaxPlayers)
+		}
+	}
+	if DefaultConfig().MaxPlayers != DefaultMaxPlayers {
+		t.Errorf("DefaultConfig max_players = %d, want %d", DefaultConfig().MaxPlayers, DefaultMaxPlayers)
 	}
 }
 

@@ -42,7 +42,9 @@ func main() {
 	flag.CommandLine.Usage = func() {} // Suppress default usage
 
 	port := env("PORT", "8080")
-	players := intEnv("MAX_PLAYERS", 30)
+	// The player-cap default comes from the server package constant so the
+	// env-only and config-file paths cannot diverge (audit #65).
+	players := intEnv("MAX_PLAYERS", server.DefaultMaxPlayers)
 	maxTurns := intEnv("MAX_TURNS", 200)
 	turnTimeout := time.Duration(intEnv("TURN_TIMEOUT_SECONDS", 15)) * time.Second
 	// SSE broadcast gap; widened from the config below so the HTTP write
