@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"twclient/internal/api"
 	"twclient/internal/models"
 )
@@ -113,5 +115,63 @@ func TestRejoinInheritsHTTPTimeout(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "re-join also failed") {
 		t.Errorf("re-join did not inherit the 50ms timeout: %v", err)
+	}
+}
+
+// passStrategy is a stub Strategy for game-loop tests.
+type passStrategy struct{}
+
+func (passStrategy) Decide(obs *models.Observation) *models.Action {
+	return &models.Action{Type: "pass"}
+}
+
+// TestRunLogsRejectedAction (audit #89): the WebSocket read loop used to
+// look only at GAME_OVER — a rejected action (ERROR event: stale turn,
+// duplicate, not enough energy) vanished without a trace while the main
+// loop still logged "action submitted". Lost turns were undiagnosable.
+func TestRunLogsRejectedAction(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// Wait for the submitted action, then reject it.
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			if err := conn.WriteMessage(websocket.TextMessage,
+				[]byte(`{"type":"ERROR","turn":0,"message":"not enough energy"}`)); err != nil {
+				return
+			}
+			// Keep the connection alive until the test is done.
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = l.Run(ctx) // ends via context timeout; the assertion is the log
+
+	if !strings.Contains(logBuf.String(), "server rejected action") ||
+		!strings.Contains(logBuf.String(), "not enough energy") {
+		t.Errorf("rejected action was not logged:\n%s", logBuf.String())
 	}
 }

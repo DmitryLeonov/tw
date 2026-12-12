@@ -188,11 +188,23 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *websocket.Conn, obs *m
 			// hands pings to the ping handler installed in
 			// ConnectWebSocket, which sends the pong serialized against
 			// action writes (audit #52).
-			// Check for GAME_OVER event.
 			var evt models.Event
-			if err := json.Unmarshal(data, &evt); err == nil && evt.Type == "GAME_OVER" {
-				gameOverReceived = true
-				return
+			if err := json.Unmarshal(data, &evt); err == nil {
+				switch evt.Type {
+				case "GAME_OVER":
+					gameOverReceived = true
+					return
+				case "ERROR":
+					// A rejected action (stale turn, duplicate, not
+					// enough energy) arrives as an ERROR event. Dropping
+					// it silently made lost turns undiagnosable: the
+					// main loop logs "action submitted" for every send,
+					// accepted or not (audit #89).
+					l.logger.Error("server rejected action",
+						"message", evt.Message, "turn", evt.Turn)
+				case "ACTION_ACCEPTED":
+					l.logger.Debug("action accepted", "turn", evt.Turn)
+				}
 			}
 		}
 	}()
