@@ -914,23 +914,6 @@ func (rm *RoundManager) wakeLoopLocked() {
 	}
 }
 
-// ResetGameStarted creates a new gameStarted channel so the run loop
-// goes back to waiting mode (e.g. after a stop/reset).
-func (rm *RoundManager) ResetGameStarted() {
-	rm.mu.Lock()
-	defer rm.mu.Unlock()
-	// Drain the old channel if not already closed.
-	select {
-	case <-rm.gameStarted:
-	default:
-		close(rm.gameStarted)
-	}
-	rm.gameStarted = make(chan struct{})
-	// Recreate ready channel — the old one is already closed.
-	rm.ready = make(chan struct{})
-	rm.readyOnce = sync.Once{}
-}
-
 // SetGameStarted replaces the gameStarted channel.
 // Used to keep Server.gameStarted and RoundManager.gameStarted in sync.
 func (rm *RoundManager) SetGameStarted(ch chan struct{}) {

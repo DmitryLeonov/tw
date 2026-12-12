@@ -25,7 +25,7 @@ type Server struct {
 	config     *GameConfig
 
 	// mu guards the lifecycle fields below (gameStarted, shutdownCtx,
-	// shutdownCancel) and serializes StartGame/StopGame/ResetGameStarted.
+	// shutdownCancel) and serializes StartGame/StopGame.
 	// Entry points are concurrent by design — HTTP handlers, the console
 	// goroutine and the game-over handler — and without this lock two
 	// racing StartGame calls could double-close gameStarted (panic) and an
@@ -260,15 +260,6 @@ func (s *Server) Pause() {
 // Resume unblocks the event loop to resume processing.
 func (s *Server) Resume() {
 	s.rounds.Resume()
-}
-
-// ResetGameStarted resets the engine and goes back to waiting mode.
-// Creates a fresh gameStarted channel shared between Server and RoundManager
-// so that StartGame() can close it again after a stop/reset.
-func (s *Server) ResetGameStarted() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.resetGameStartedLocked()
 }
 
 // resetGameStartedLocked performs the channel swap. Callers must hold s.mu.

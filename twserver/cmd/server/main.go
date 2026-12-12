@@ -39,7 +39,6 @@ func main() {
 	// Command-line flags.
 	configPath := flag.String("config", "", "Path to JSON config file (optional)")
 	flag.Parse()
-	flag.CommandLine.Usage = func() {} // Suppress default usage
 
 	port := env("PORT", "8080")
 	// The player-cap default comes from the server package constant so the

@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -283,5 +284,24 @@ func TestPause_DoesNotLeakIntoNextMatch(t *testing.T) {
 	}
 	if engine.Turn() == 0 {
 		t.Fatal("new match after pause→stop→start started paused: turn stayed 0")
+	}
+}
+
+// TestNoDeadLifecycleAPIs (audit #84): the only lifecycle entry points are
+// StartGame/StopGame/Pause/Resume/Shutdown. ResetGameStarted existed on both
+// Server and RoundManager with zero callers — StopGame performs the channel
+// swap through resetGameStartedLocked — and was removed as dead code. This
+// guard pins that the surface does not grow back.
+func TestNoDeadLifecycleAPIs(t *testing.T) {
+	for _, c := range []struct {
+		what string
+		typ  reflect.Type
+	}{
+		{"Server", reflect.TypeOf(&Server{})},
+		{"RoundManager", reflect.TypeOf(&RoundManager{})},
+	} {
+		if _, ok := c.typ.MethodByName("ResetGameStarted"); ok {
+			t.Errorf("%s.ResetGameStarted is dead code and must not exist", c.what)
+		}
 	}
 }
