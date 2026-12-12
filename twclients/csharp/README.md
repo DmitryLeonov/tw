@@ -344,5 +344,6 @@ twclients/csharp/
     ├── JoinTests.cs              # Join response/fatal-error tests (xUnit)
     ├── GameLoopTests.cs          # Game loop tests on a mock API (xUnit)
     ├── ActionResponseTests.cs    # Action response tests with a mock WS (xUnit)
+    ├── WebSocketConnectionTests.cs # WS handshake deadline (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Test project
 ```

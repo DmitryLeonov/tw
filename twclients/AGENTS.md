@@ -98,6 +98,7 @@ twclients/csharp/
 │   ├── JoinTests.cs             # Разбор join-ответов, фатальные ошибки (xUnit)
 │   ├── GameLoopTests.cs         # Игровой цикл на mock-API (xUnit)
 │   ├── ActionResponseTests.cs   # Ожидание результата действия, mock WS (xUnit)
+│   ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, адрес из join-ответа (xUnit)
 │   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
 ├── config.json
 ├── build.sh / build.cmd         # Скрипты сборки
@@ -436,6 +437,16 @@ Log file: `logs_dir/player_name.log`.
    Реальная ошибка цикла/конфигурации — код 1. Разных кодов выхода при
    одинаковом сценарии в трёх клиентах быть не должно (audit #129,
    audit #139 — SIGTERM).
+8. **Дедлайн WS-handshake:** установка соединения ограничена тем же
+   `http_timeout`, что и HTTP-запросы (Go — `websocket.Dialer.HandshakeTimeout`,
+   C# — `CancelAfter(http_timeout)` на отдельном токене вокруг
+   `ClientWebSocket.ConnectAsync`, Python — `open_timeout` в `websockets`,
+   по умолчанию 10 с).
+   Сервер, принявший TCP и не завершивший upgrade, не должен вешать клиента
+   навсегда: отказ — обычная ошибка dial, она проходит через ветку
+   восстановления и бэк-офф (§13.1.5), а не завершает клиента (audit #141).
+   В C# отказ оформляется как `TimeoutException`, а не
+   `OperationCanceledException`: последний означает «приложение останавливается».
 
 ### 13.2 Re-join
 
@@ -539,6 +550,10 @@ cd twclients/python && uv run pytest tests/ -v
   ход вперёд = принятие, ERROR более позднего хода («stale turn») — реальный
   вердикт, а не таймаут (audit #125), закрытие сокета предыдущего соединения
   при реконнекте — mock-сервер считает расторгнутые TCP-соединения (audit #126).
+- `Tests/WebSocketConnectionTests.cs` — установка WS-соединения: handshake
+  ограничен `http_timeout` (mock принимает TCP и не отвечает на upgrade —
+  клиент обязан отказать ошибкой dial, а не зависнуть навсегда, §13.1.8,
+  audit #141).
 - `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
   пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
   `Logger.cs`, audit #130).

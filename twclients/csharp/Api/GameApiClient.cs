@@ -9,6 +9,7 @@ namespace TerritoryWars.Api;
 public class GameApiClient : IDisposable
 {
     private readonly HttpClient _httpClient;
+    private readonly TimeSpan _httpTimeout;
     private string _token;
     private readonly string _baseUrl;
     private string _playerName;
@@ -26,9 +27,10 @@ public class GameApiClient : IDisposable
         // with a fresh token after the server invalidated the old one.
         _playerName = playerName;
 
+        _httpTimeout = TimeSpan.FromSeconds(timeoutSeconds);
         _httpClient = new HttpClient
         {
-            Timeout = TimeSpan.FromSeconds(timeoutSeconds)
+            Timeout = _httpTimeout
         };
         _httpClient.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
@@ -263,7 +265,36 @@ public class GameApiClient : IDisposable
         }
 
         _webSocket = new ClientWebSocket();
-        await _webSocket.ConnectAsync(new Uri(wsUri), ct);
+
+        // The handshake gets its own deadline (AGENTS §9 «использовать
+        // таймауты сетевых операций», audit #141): the caller's token has no
+        // deadline, so a server that accepts the TCP connection but never
+        // completes the upgrade hung the client forever. Go sets
+        // Dialer.HandshakeTimeout and Python relies on websockets'
+        // open_timeout — C# now bounds the handshake with the same
+        // http_timeout value used for the HTTP calls.
+        using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            handshakeCts.CancelAfter(_httpTimeout);
+            try
+            {
+                await _webSocket.ConnectAsync(new Uri(wsUri), handshakeCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // The deadline expired — the application is not shutting
+                // down. Report it as a connection failure (not as a
+                // cancellation: GameLoop treats OperationCanceledException as
+                // «stop the client») so the recovery/backoff path handles it
+                // like any other dial error.
+                _webSocket.Abort();
+                _webSocket.Dispose();
+                _webSocket = null;
+                throw new TimeoutException(
+                    $"WebSocket handshake timed out after {_httpTimeout.TotalSeconds:F0}s");
+            }
+        }
+
         Logger.WriteLine("[INFO] WebSocket connected.");
 
         // Drop messages buffered by the previous connection — attributing
