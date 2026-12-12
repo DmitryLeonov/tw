@@ -437,7 +437,8 @@ POST /api/v1/stop
 6. `engine.Reset()` — сброс состояния движка.
 7. `engine.ClearPlayers()` — очистка игроков.
 8. `resetGameStartedLocked()` — пересоздание `gameStarted` channel.
-9. `botManager.Shutdown()` — остановка ботов.
+9. `botManager.Shutdown()` + `botManager.ResetContext()` — остановка ботов и
+   новый контекст для следующего матча.
 10. `rounds.Restart()` — перезапуск RoundManager event loop.
 11. `engine.ResetStopped()` — разрешение новой регистрации.
 12. Пересоздание shutdown context + restart Viewer monitoring.

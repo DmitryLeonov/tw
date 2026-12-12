@@ -329,19 +329,36 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 
 ### 5.2 StopGame
 
-Полная последовательность остановки:
+Вся последовательность выполняется под `s.mu`: параллельные `StopGame`
+(или `StopGame` рядом со `StartGame`) не должны перемешивать `Stop`/`Restart`
+— иначе два event loop обрабатывают один движок.
 
 1. `engine.ClearTokens()` — инвалидация всех токенов.
 2. `rounds.cleanupAll()` — закрытие всех WS-соединений.
 3. `shutdownCancel()` — остановка Viewer monitoring.
 4. `rounds.Stop()` — остановка event loop.
-5. `engine.Reset()` — сброс состояния.
-6. `engine.ClearPlayers()` — очистка игроков.
-7. `ResetGameStarted()` — пересоздание gameStarted канала.
-8. `botManager.Shutdown()` — остановка ботов.
-9. `rounds.Restart()` — перезапуск event loop.
-10. `engine.ResetStopped()` — разрешение новой регистрации.
-11. Пересоздание shutdown context + restart Viewer monitoring.
+5. `rounds.SaveResultsOnStop()` — запись результатов матча, остановленного до
+   естественного конца (audit #104). Выполняется после остановки цикла и до
+   сброса движка, поэтому в запись попадает фактическое состояние матча;
+   сохранение сериализовано и не повторяется, если матч уже записан при
+   завершении (audit #111).
+6. `engine.Reset()` — сброс состояния (флаг `stopped` этим вызовом не
+   устанавливается).
+7. `engine.ClearPlayers()` — очистка игроков.
+8. `resetGameStartedLocked()` — пересоздание канала `gameStarted`
+   (внутренний метод: вызывает `rounds.SetGameStarted(ch)` и требует `s.mu`).
+   Экспортируемой `ResetGameStarted()` в коде нет — это мёртвый API, и тест
+   `TestNoDeadLifecycleAPIs` запрещает его появление.
+9. `botManager.Shutdown()` + `botManager.ResetContext()` — остановка ботов и
+   новый контекст для следующего матча.
+10. `rounds.Restart()` — перезапуск event loop (снимает match-scoped флаги
+    `paused` и `resultsSaved`).
+11. `engine.ResetStopped()` — разрешение новой регистрации.
+12. Пересоздание shutdown context + `viewer.StartMonitoring(ctx)`.
+
+Остановка процесса (`Server.Shutdown`, консольная команда `quit`) перед выходом
+также вызывает `rounds.SaveResultsOnStop()` — матч, прерванный `quit`, оставляет
+ту же запись результатов (audit #104).
 
 ### 5.3 Правила жизненного цикла
 
