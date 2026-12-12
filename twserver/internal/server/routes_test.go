@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,6 +112,37 @@ func TestHandler_RegisteredRoutesKeepPrecedence(t *testing.T) {
 	}
 	if len(body) == 0 {
 		t.Error("GET /viewer: empty body")
+	}
+}
+
+// TestHandler_HealthAcceptsAnyMethod pins the api-spec §2 contract that
+// /health does not check the request method (audit #120). Unlike the
+// read-only API endpoints (§4-§6), which answer 405 for the wrong method,
+// the health probe answers 200 to any method — monitors and launcher scripts
+// poll it with whatever they have at hand. The behaviour is documented; this
+// test only keeps it from drifting unnoticed.
+func TestHandler_HealthAcceptsAnyMethod(t *testing.T) {
+	ts, cleanup := newFullHandlerServer(t)
+	defer cleanup()
+
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodDelete} {
+		req, err := http.NewRequest(method, ts.URL+"/health", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s /health: status = %d, want 200 (body: %.80s)", method, resp.StatusCode, body)
+		}
+		if method != http.MethodHead && !strings.Contains(string(body), `"status":"ok"`) {
+			t.Errorf("%s /health: body = %.80s, want the status envelope", method, body)
+		}
 	}
 }
 

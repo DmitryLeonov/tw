@@ -413,6 +413,11 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
+// Health reports that the server process is alive. The request method is
+// deliberately not checked: monitors and launcher scripts poll this endpoint
+// with whatever method they have at hand, and api-spec §2 documents that any
+// method on this path answers the same 200 (audit #120). The state-changing
+// and read-only API endpoints do check their method (§4-§8).
 func (s *Server) Health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
