@@ -479,6 +479,22 @@ func (s *Server) Results(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// WebSocket liveness timeouts (twserver/AGENTS §8: every network operation
+// has a timeout). Package variables so tests can shorten the windows.
+var (
+	// wsWriteWait bounds a single write (event or ping). Without it a
+	// stalled client's TCP buffer could block the writer goroutine — and
+	// keep the connection alive — forever.
+	wsWriteWait = 10 * time.Second
+	// wsPongWait bounds how long the reader waits without hearing from the
+	// client (frames or pongs). It is armed right after the upgrade, so a
+	// client that connects and stays silent is dropped even before the
+	// first ping.
+	wsPongWait = 120 * time.Second
+	// wsPingPeriod is the keepalive interval; must stay below wsPongWait.
+	wsPingPeriod = 25 * time.Second
+)
+
 func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if token == "" {
@@ -509,20 +525,23 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
-		pingTicker := time.NewTicker(25 * time.Second)
+		pingTicker := time.NewTicker(wsPingPeriod)
 		defer pingTicker.Stop()
 
 		for {
 			select {
 			case event, open := <-outbound:
 				if !open {
+					conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 					_ = conn.WriteMessage(websocket.CloseMessage, []byte{})
 					return
 				}
+				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 				if err := conn.WriteJSON(event); err != nil {
 					return
 				}
 			case <-pingTicker.C:
+				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 					return
 				}
@@ -531,9 +550,13 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	conn.SetReadLimit(64 * 1024)
+	// Arm the read deadline immediately: a client that connects and never
+	// sends a frame must not pin the reader goroutine until the first ping
+	// (25 s) — or forever, if that ping write stalls (audit #36).
+	conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	// Reset read deadline on pong (keeps connection alive during inactivity).
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(120 * time.Second))
+		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
 
 	for {
