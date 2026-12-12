@@ -320,21 +320,32 @@ func (s *Server) canStartGame() error {
 }
 
 // StartGame manually starts the game (unblocks the registration delay).
-// Returns true if the game was not already started.
+// Results:
+//   - (true, nil)  — this call started the match;
+//   - (false, nil) — the match is already running;
+//   - (false, err) — the match cannot be started, e.g. it has already
+//     finished. A finished match must be stopped first (console Enter or
+//     /api/v1/stop), which resets engine state, tokens and connections.
+//     Reopening registration on a finished match would advertise a "live"
+//     game that rejects every action with "game is over" (audit #32).
+//
 // Also spawns bots to fill remaining player slots.
 //
 // Runs under s.mu so the check-and-close of gameStarted is atomic (two
 // racing callers must not both close it — double close panics) and bots
 // cannot be spawned halfway through a concurrent StopGame. Every wait
 // below is bounded, so the lock is held for at most a few seconds.
-func (s *Server) StartGame() bool {
+func (s *Server) StartGame() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	select {
 	case <-s.gameStarted:
+		if s.engine.IsGameOver() {
+			return false, errors.New("game is over — stop the match before starting a new one")
+		}
 		s.engine.ResetStopped()
-		return false
+		return false, nil
 	default:
 		close(s.gameStarted)
 		s.engine.ResetStopped()
@@ -344,10 +355,10 @@ func (s *Server) StartGame() bool {
 			// No config — wait for round manager to be ready, then return.
 			select {
 			case <-s.rounds.Ready():
-				return true
+				return true, nil
 			case <-time.After(5 * time.Second):
 				log.Printf("Warning: round manager ready timeout")
-				return true
+				return true, nil
 			}
 		}
 		humanCount := s.botManager.HumanPlayerCount()
@@ -362,10 +373,10 @@ func (s *Server) StartGame() bool {
 		// Wait for round manager to enter the main loop (game is actually processing).
 		select {
 		case <-s.rounds.Ready():
-			return true
+			return true, nil
 		case <-time.After(5 * time.Second):
 			log.Printf("Warning: round manager ready timeout")
-			return true
+			return true, nil
 		}
 	}
 }
@@ -416,7 +427,12 @@ func (s *Server) Start(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
-	if s.StartGame() {
+	started, err := s.StartGame()
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	if started {
 		log.Printf("Game started manually via /api/v1/start")
 		writeJSON(w, http.StatusOK, map[string]string{"status": "game started"})
 	} else {

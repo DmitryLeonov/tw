@@ -1,6 +1,8 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -37,7 +39,7 @@ func TestStartGame_ConcurrentSingleStarter(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if srv.StartGame() {
+			if fresh, _ := srv.StartGame(); fresh {
 				mu.Lock()
 				started++
 				mu.Unlock()
@@ -75,8 +77,8 @@ func TestServer_ConcurrentStartStopStorm(t *testing.T) {
 	// Deterministic tail: after the storm the server must still behave —
 	// stop cleanly, start again, register a player and see turns advance.
 	srv.StopGame()
-	if !srv.StartGame() {
-		t.Fatal("expected StartGame to succeed after StopGame")
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("expected StartGame to succeed after StopGame, got started=%v err=%v", started, err)
 	}
 
 	player, err := srv.engine.Join("P1")
@@ -166,4 +168,68 @@ func TestBotManager_ConcurrentShutdownResetContext(t *testing.T) {
 		bm.ResetContext()
 	}()
 	wg.Wait()
+}
+
+// TestStartGame_FinishedMatchRefused: a match that ended naturally (max
+// turns) stays game over until it is stopped. StartGame must not reopen it:
+// previously it called ResetStopped, so Join accepted new clients into a
+// dead match where every action was rejected with "game is over" (audit #32).
+func TestStartGame_FinishedMatchRefused(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+	defer srv.Shutdown()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("expected fresh start, got started=%v err=%v", started, err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !engine.IsGameOver() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !engine.IsGameOver() {
+		t.Fatal("game did not reach game over")
+	}
+
+	// Re-start must be refused and must not reopen the finished match.
+	if started, err := srv.StartGame(); started || err == nil {
+		t.Fatalf("expected StartGame to refuse a finished match, got started=%v err=%v", started, err)
+	}
+	if !engine.IsGameOver() {
+		t.Fatal("refused StartGame must leave the match game over")
+	}
+	if _, err := engine.Join("P2"); err == nil {
+		t.Error("Join into a finished match must stay rejected")
+	}
+
+	// The HTTP surface reports the refusal as 409.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/start", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	srv.Start(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("expected 409 from /api/v1/start on a finished match, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Stop first, then a new match starts normally.
+	srv.StopGame()
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("expected StartGame to succeed after StopGame, got started=%v err=%v", started, err)
+	}
+	if engine.IsGameOver() {
+		t.Error("match restarted after StopGame must not be game over")
+	}
+	if _, err := engine.Join("P2"); err != nil {
+		t.Errorf("Join after restart must be accepted: %v", err)
+	}
 }

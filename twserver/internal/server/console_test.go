@@ -70,8 +70,8 @@ func TestConsole_EnterAfterGameOverStopsServer(t *testing.T) {
 
 	keys := startConsoleWithFakeStdin(t, srv)
 
-	if !srv.StartGame() {
-		t.Fatal("expected StartGame to report a fresh start")
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("expected StartGame to report a fresh start, got started=%v err=%v", started, err)
 	}
 	if !waitEngineState(engine, engine.IsGameOver, 5*time.Second) {
 		t.Fatal("game did not reach game over")
@@ -126,8 +126,8 @@ func TestConsole_StdinClosedStopsGameOnGameOver(t *testing.T) {
 		t.Fatal("console did not mark stdin closed after EOF")
 	}
 
-	if !srv.StartGame() {
-		t.Fatal("expected StartGame to report a fresh start")
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("expected StartGame to report a fresh start, got started=%v err=%v", started, err)
 	}
 
 	// Players are cleared and the turn counter reset only by StopGame, so
@@ -164,8 +164,8 @@ func TestConsole_EnterBeforeGameOverIsNoOp(t *testing.T) {
 
 	keys := startConsoleWithFakeStdin(t, srv)
 
-	if !srv.StartGame() {
-		t.Fatal("expected StartGame to report a fresh start")
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("expected StartGame to report a fresh start, got started=%v err=%v", started, err)
 	}
 	if !waitEngineState(engine, func() bool { return engine.Status().Turn > 0 }, 5*time.Second) {
 		t.Fatal("turns did not advance")

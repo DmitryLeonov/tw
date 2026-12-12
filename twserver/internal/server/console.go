@@ -52,7 +52,13 @@ func (s *Server) Console() {
 		case "start":
 			if err := s.canStartGame(); err != nil {
 				log.Printf("Start command rejected: %v", err)
-			} else if s.StartGame() {
+				continue
+			}
+			started, err := s.StartGame()
+			if err != nil {
+				// Finished match: Enter (or stop) resets it first (audit #32).
+				fmt.Printf("Start rejected: %v\n", err)
+			} else if started {
 				fmt.Println("Game started.")
 			} else {
 				fmt.Println("Game already started.")
