@@ -33,29 +33,36 @@ tw/
 
 Engine — единственный источник истины о состоянии игры. Он не знает о HTTP, WebSocket или клиентах. Все изменения состояния проходят через методы Engine.
 
-**Основные методы:**
+**Основные методы (экспортируемые, `engine.go`):**
 
 | Метод | Описание |
 |-------|----------|
 | `NewEngine(cfg Config)` | Создание нового движка |
 | `Join(name string) (*Player, error)` | Регистрация игрока, возвращает ID + Token |
-| `Authenticate(token string) (*Player, bool)` | Идентификация по сессии |
-| `Submit(playerID string, action Action) error` | Приём действия |
-| `ResolveTurn() ([]Result, error)` | Одновременное разрешение всех действий |
-| `Observation(playerID string) (*Observation, error)` | Снимок состояния |
-| `Leaderboard() []Result` | Таблица лидеров |
-| `Results() []Result` | Результаты игры |
-| `Status() map[string]any` | Статус игры |
-| `Reset()` | Сброс состояния |
-| `ClearTokens()` | Инвалидация всех токенов |
-| `ClearPlayers()` | Очистка игроков |
+| `Authenticate(token string) (*Player, bool)` | Идентификация по токену |
 | `SetConnected(playerID string, connected bool)` | Обновление статуса подключения |
-| `TurnSignal() (<-chan struct{}, <-chan struct{})` | Сигнал о завершении хода |
-| `GameOver() bool` | Проверка окончания игры |
-| `Stopped() bool` | Проверка остановки |
+| `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока |
+| `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия с валидацией (ресурсы, координаты, допустимость); результат — `SubmitResult` |
+| `BeginRound()` | Начало хода: снимает «свежие» действия в очередь разрешения |
+| `ResolveExpiredTurn() bool` | Принудительное разрешение хода по истечении TurnDelay (незавершённые игроки просто не участвуют) |
+| `ResumeRoundClock(pausedFor time.Duration) time.Duration` | Возобновление часов хода после паузы, возвращает остаток окна |
+| `ExpandTargets/AttackTargets/FortifyTargets(playerID string) []Point` | Допустимые цели действий (публичный контракт Observation) |
+| `Leaderboard() []PublicPlayer` | Публичные снимки игроков |
+| `Status() Status` | Статус матча (типизированная JSON-форма) |
+| `Turn() int` | Текущий ход |
+| `Results() []Result` | Все результаты матча |
+| `ResultsForTurn(turn int) []Result` | Результаты конкретного хода |
+| `TurnSignal() (int, <-chan struct{})` | Текущий ход + канал его разрешения (снимок согласован под RLock) |
+| `WaitForTurn(turn int, ctx context.Context)` | Ожидание разрешения указанного хода |
+| `IsGameOver() bool` | Проверка окончания игры |
+| `Config() Config` | Конфигурация движка |
+| `Players() map[string]*Player` | Внутренние игроки (только пакет server/bots, не JSON) |
+| `Reset()` | Сброс состояния |
 | `ResetStopped()` | Сброс флага остановки |
-| `ResetGameStarted()` | Сброс gameStarted флага |
-| `Players() []Player` | Список всех игроков |
+| `SetStopped(v bool)` | Флаг «матч остановлен» (закрывает регистрацию) |
+| `ClearTokens()` | Инвалидация всех токенов |
+| `RemovePlayer(playerID string) bool` | Удаление игрока |
+| `ClearPlayers()` | Очистка игроков |
 
 **Типы данных:**
 
