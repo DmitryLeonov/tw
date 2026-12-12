@@ -90,7 +90,8 @@ func (s *Server) Console() {
 			// columns and its own file-writing logic. ShowResults prints the
 			// table and routes the record file through the shared save
 			// contract, so repeated presses leave one record per match
-			// (audit #151).
+			// (audit #151); while the match is still running the command only
+			// prints, the record belongs to the finished match (audit #181).
 			if len(s.engine.Leaderboard()) == 0 {
 				fmt.Println("No players registered.")
 			} else {

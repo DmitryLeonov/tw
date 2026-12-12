@@ -879,8 +879,14 @@ func (rm *RoundManager) PrintResults() error {
 // cannot race the game over/stop saves inside uniqueResultsPath
 // (audit #151). When the match was already recorded (by this command or
 // the game over/stop path) only the table is printed again.
+//
+// Only a finished match is recorded (audit #181): resultsSaved is
+// match-scoped, so a `results` press during the match used to claim the
+// flag with a partial table and the real end-of-match record was never
+// written — the results directory then held one file saying
+// "Game over: no". The table itself stays available at any time.
 func (rm *RoundManager) ShowResults() {
-	if rm.recordResults() {
+	if rm.engine.IsGameOver() && rm.recordResults() {
 		return // claimed the save: PrintResults already printed the table
 	}
 	if text, ok := rm.resultsText(); ok {
