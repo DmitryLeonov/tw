@@ -170,10 +170,15 @@ func main() {
 // Hijacked WebSocket connections are outside these timeouts: after the
 // upgrade the WS handler arms its own read/write deadlines (audit #36).
 //
-// WriteTimeout applies to ordinary responses; the viewer SSE stream
-// flushes every viewer_update_interval and net/http re-arms the write
-// deadline on each flush, so httpWriteTimeout keeps the window above
-// that broadcast gap.
+// WriteTimeout bounds one request, not one flush: net/http arms the write
+// deadline once when the request starts and does not re-arm it on every
+// flush. So the viewer SSE stream is closed when the window expires (60 s by
+// default, see httpWriteTimeout) and the browser's EventSource reconnects —
+// the viewer page treats that as an ordinary reconnect. The floor is kept
+// well above the viewer_update_interval broadcast gap so a healthy stream is
+// not cut for a trivial idle gap; a stream that must never be cut would need
+// http.NewResponseController(w).SetWriteDeadline(time.Time{}) in the SSE
+// handler (audit #122).
 var (
 	httpReadHeaderTimeout = 10 * time.Second
 	httpReadTimeout       = 30 * time.Second
