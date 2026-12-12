@@ -139,6 +139,52 @@ class TestJoinStatusCodes:
         assert f"join failed with status {status}" in str(exc.value)
 
 
+class TestWsHandshakeTimeout:
+    """WS handshake must obey http_timeout, not the library default (audit #185).
+
+    twclients/AGENTS §13.1.8 requires every network wait to be bounded by the
+    configured timeout. websockets.connect defaults open_timeout to 10s, so a
+    client with http_timeout=30 gave up on the handshake after 10s while its
+    HTTP calls waited 30, and one with http_timeout=3 waited 10.
+    """
+
+    def _connect_kwargs(self, monkeypatch, timeout):
+        client = GameApiClient(
+            base_url="http://localhost:8080", token="t", timeout=timeout
+        )
+        seen = {}
+
+        class _FakeWS:
+            async def close(self):
+                pass
+
+        def fake_connect(url, **kwargs):
+            seen.update(kwargs)
+
+            async def _resolve():
+                return _FakeWS()
+
+            return _resolve()
+
+        monkeypatch.setattr(websockets, "connect", fake_connect)
+        asyncio.run(client.connect())
+        client._http_client.close()
+        return seen
+
+    def test_open_timeout_follows_http_timeout(self, monkeypatch):
+        seen = self._connect_kwargs(monkeypatch, timeout=30.0)
+        assert seen["open_timeout"] == 30.0
+
+    def test_short_http_timeout_shortens_handshake(self, monkeypatch):
+        seen = self._connect_kwargs(monkeypatch, timeout=3.0)
+        assert seen["open_timeout"] == 3.0
+
+    def test_default_timeout_still_bounds_handshake(self, monkeypatch):
+        """No config: the handshake must not fall back to an open wait."""
+        seen = self._connect_kwargs(monkeypatch, timeout=10.0)
+        assert seen["open_timeout"] == 10.0
+
+
 class TestModelSerialization:
     """Test that models serialize/deserialize correctly for API payloads."""
 

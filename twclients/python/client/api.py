@@ -134,6 +134,12 @@ class GameApiClient:
         logger.info("Connecting to WebSocket %s", redact_ws_url(ws_url))
         ws = await websockets.connect(
             ws_url,
+            # Handshake budget comes from the same http_timeout as every
+            # other request (§13.1.8). Without it websockets uses its own
+            # default of 10s: a client configured with http_timeout=30 gave
+            # up on the handshake after 10s, one configured with 3 waited
+            # 10s (audit #185).
+            open_timeout=self.timeout,
             ping_interval=20,
             ping_timeout=10,
             close_timeout=5,
