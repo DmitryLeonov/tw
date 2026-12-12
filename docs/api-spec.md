@@ -849,4 +849,4 @@ simple), выбором из конфига не управляются.
 
 **Сохранение результатов:**
 
-Файл: `results_dir/results.yy.mm.dd.hhmm.txt`
+Файл: `results_dir/results.YYMMDD.HHMM.txt` (Go layout `060102.1504`, локальное время)

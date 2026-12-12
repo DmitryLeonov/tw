@@ -736,7 +736,7 @@ func (rm *RoundManager) printResults() {
 
 	fmt.Print(text)
 
-	// Save to file: results.yy.mm.dd.hhmm.txt
+	// Save to file: results.YYMMDD.HHMM.txt (layout "060102.1504")
 	ts := time.Now().Local().Format("060102.1504")
 	filename := fmt.Sprintf("results.%s.txt", ts)
 	path := filepath.Join(resultsDir, filename)
