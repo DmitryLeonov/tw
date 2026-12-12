@@ -1,9 +1,13 @@
 """Tests for API URL construction and model serialization."""
 
+import asyncio
 import json
-import pytest
+import logging
 
-from client.api import GameApiClient
+import pytest
+import websockets
+
+from client.api import GameApiClient, redact_ws_url
 from client.models import Action, ActionMessage, Cell, Observation, Point
 
 
@@ -29,6 +33,46 @@ class TestUrlConstruction:
         client = GameApiClient(base_url="http://localhost:9090", token="token1")
         ws_url = client._build_ws_url()
         assert ws_url == "ws://localhost:9090/ws?token=token1"
+
+
+class TestWsUrlLogging:
+    """connect() must not write the player token into the logs (audit #46)."""
+
+    def test_redact_ws_url_hides_token_value(self):
+        assert (
+            redact_ws_url("ws://localhost:8080/ws?token=abc123")
+            == "ws://localhost:8080/ws?token=***"
+        )
+        assert redact_ws_url("ws://localhost:8080/ws") == "ws://localhost:8080/ws"
+
+    def test_connect_logs_redacted_url(self, monkeypatch, caplog):
+        token = "6187e126e401fe63f74f81cec7bbbbc0a81d383ce226cc3f"
+        client = GameApiClient(base_url="http://localhost:8080", token=token)
+
+        seen = {}
+
+        class _FakeWS:
+            async def close(self):
+                pass
+
+        def fake_connect(url, **kwargs):
+            seen["url"] = url
+
+            async def _resolve():
+                return _FakeWS()
+
+            return _resolve()
+
+        monkeypatch.setattr(websockets, "connect", fake_connect)
+
+        with caplog.at_level(logging.INFO, logger="client.api"):
+            asyncio.run(client.connect())
+
+        # The connection itself must still carry the real token...
+        assert f"token={token}" in seen["url"]
+        # ...but no log record may contain it.
+        assert token not in caplog.text
+        assert "Connecting to WebSocket" in caplog.text
 
 
 class TestModelSerialization:

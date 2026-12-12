@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, Optional
 
@@ -19,6 +20,15 @@ from .models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def redact_ws_url(ws_url: str) -> str:
+    """Hide the token value in a WebSocket URL so it is safe to log.
+
+    The connect URL carries the player token as a query parameter; logging
+    it verbatim writes the credential to every log file (audit #46).
+    """
+    return re.sub(r"([?&]token=)[^&]*", r"\1***", ws_url)
 
 
 class GameApiClient:
@@ -115,7 +125,9 @@ class GameApiClient:
             self._ws = None
         
         ws_url = self._build_ws_url()
-        logger.info("Connecting to WebSocket %s", ws_url)
+        # The token must never reach the logs (twclients §12) — the
+        # connection uses the full URL, the log line gets a redacted one.
+        logger.info("Connecting to WebSocket %s", redact_ws_url(ws_url))
         ws = await websockets.connect(
             ws_url,
             ping_interval=20,
