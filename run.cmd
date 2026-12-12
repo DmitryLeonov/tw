@@ -166,7 +166,7 @@ REM Start Go clients
 if "%RUN_GO%"=="true" (
     echo === Starting %NUM_GO% Go clients ===
     for /l %%i in (1,1,%NUM_GO%) do (
-        start "GoClient%%i" /I cmd.exe /c "cd /d %CLIENTS_DIR%\golang && %CLIENTS_DIR%\golang\bin\client.exe --name GoClient%%i --config %CLIENTS_DIR%\golang\config.json"
+        start "GoClient%%i" /I cmd.exe /c "cd /d "%CLIENTS_DIR%\golang" && "%CLIENTS_DIR%\golang\bin\client.exe" --name GoClient%%i --config "%CLIENTS_DIR%\golang\config.json""
         echo   GoClient%%i started
     )
 )
@@ -175,7 +175,7 @@ REM Start Python clients
 if "%RUN_PYTHON%"=="true" (
     echo === Starting %NUM_PYTHON% Python clients ===
     for /l %%i in (1,1,%NUM_PYTHON%) do (
-        start "PythonClient%%i" /I cmd.exe /c "cd /d %CLIENTS_DIR%\python && uv run python main.py --name PythonClient%%i --config %CLIENTS_DIR%\python\config.json"
+        start "PythonClient%%i" /I cmd.exe /c "cd /d "%CLIENTS_DIR%\python" && uv run python main.py --name PythonClient%%i --config "%CLIENTS_DIR%\python\config.json""
         echo   PythonClient%%i started
     )
 )
@@ -185,7 +185,7 @@ if "%RUN_CSHARP%"=="true" (
     echo === Starting %NUM_CSHARP% C# clients [delayed 15s] ===
     timeout /t 15 /nobreak >nul
     for /l %%i in (1,1,%NUM_CSHARP%) do (
-        start "CSharpClient%%i" /I cmd.exe /c "cd /d %CLIENTS_DIR%\csharp && dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name CSharpClient%%i --config %CLIENTS_DIR%\csharp\config.json --strategy simple"
+        start "CSharpClient%%i" /I cmd.exe /c "cd /d "%CLIENTS_DIR%\csharp" && dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name CSharpClient%%i --config "%CLIENTS_DIR%\csharp\config.json" --strategy simple"
         echo   CSharpClient%%i started
     )
 )
