@@ -544,8 +544,11 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 
 	s.engine.SetConnected(p.ID, true)
 
-	outbound := s.rounds.Connect(conn, p.ID)
-	gen := s.rounds.Generation(p.ID)
+	// Connect stamps the generation atomically with the registration:
+	// fetching it in a second call could capture a concurrent reconnect's
+	// generation and the deferred cleanup would evict the live connection
+	// (audit #38).
+	outbound, gen := s.rounds.Connect(conn, p.ID)
 
 	defer func() {
 		// Disconnect policy (audit #80):

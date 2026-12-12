@@ -209,8 +209,8 @@ func (rm *RoundManager) reportOutcome(playerID string, turn int, actionType stri
 // If the player already has a connection, the old one is invalidated
 // (its generation is superseded). Returns the outbound event channel
 // that the WS writer goroutine reads from.
-func (rm *RoundManager) Connect(conn *websocket.Conn, playerID string) chan game.Event {
-	ch := rm.register(playerID, conn, false)
+func (rm *RoundManager) Connect(conn *websocket.Conn, playerID string) (chan game.Event, int64) {
+	ch, gen := rm.register(playerID, conn, false)
 
 	// Send CONNECTED and initial OBSERVATION.
 	rm.enqueue(playerID, game.Event{
@@ -225,19 +225,27 @@ func (rm *RoundManager) Connect(conn *websocket.Conn, playerID string) chan game
 		})
 	}
 
-	return ch
+	return ch, gen
 }
 
 // ConnectBot registers a built-in bot player that has no WebSocket connection.
 // Bots submit actions through the inbound action queue and never read
 // events, so nothing is enqueued for them.
-func (rm *RoundManager) ConnectBot(playerID string) {
-	rm.register(playerID, nil, true)
+// ConnectBot registers a built-in bot (no WebSocket) and returns its
+// connection generation.
+func (rm *RoundManager) ConnectBot(playerID string) int64 {
+	_, gen := rm.register(playerID, nil, true)
+	return gen
 }
 
 // register performs the shared connection bookkeeping: it invalidates a
 // previous connection for the same player and installs the new client state.
-func (rm *RoundManager) register(playerID string, conn *websocket.Conn, bot bool) chan game.Event {
+// register installs the clientState under rm.mu and returns the outbound
+// channel together with the generation stamped into it. Callers must use
+// this generation for Disconnect/DisconnectAndForget: reading it back
+// afterwards is racy — a concurrent reconnect replaces the entry and the
+// stale handler would then evict the live connection (audit #38).
+func (rm *RoundManager) register(playerID string, conn *websocket.Conn, bot bool) (chan game.Event, int64) {
 	rm.mu.Lock()
 
 	// Invalidate old connection if one exists (reconnect).
@@ -260,7 +268,7 @@ func (rm *RoundManager) register(playerID string, conn *websocket.Conn, bot bool
 	}
 	rm.mu.Unlock()
 
-	return ch
+	return ch, gen
 }
 
 // Disconnect marks a connection as closed. If this is still the current
@@ -764,18 +772,6 @@ func (rm *RoundManager) DisconnectAndForget(playerID string, gen int64) bool {
 	rm.gen++
 	delete(rm.clients, playerID)
 	return true
-}
-
-// Generation returns the current generation number for a player's connection.
-// Used by the WS handler to invalidate stale connections on disconnect.
-func (rm *RoundManager) Generation(playerID string) int64 {
-	rm.mu.Lock()
-	defer rm.mu.Unlock()
-	cs := rm.clients[playerID]
-	if cs == nil {
-		return 0
-	}
-	return cs.generation
 }
 
 // SubmitAction sends an action to the event loop for processing.

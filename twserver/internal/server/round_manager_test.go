@@ -31,7 +31,7 @@ func TestConnect_SendsConnectedAndObservation(t *testing.T) {
 
 	engine.Join("Alice")
 
-	outbound := rm.Connect(nil, "p01") // conn is nil but enqueue doesn't use it directly
+	outbound, _ := rm.Connect(nil, "p01") // conn is nil but enqueue doesn't use it directly
 
 	// Drain events.
 	var events []game.Event
@@ -67,15 +67,13 @@ func TestConnect_GenerationIncrements(t *testing.T) {
 	rm, _ := newTestRoundManager(t)
 	defer rm.Shutdown()
 
-	rm.Connect(nil, "p01")
-	gen1 := rm.Generation("p01")
+	_, gen1 := rm.Connect(nil, "p01")
 	if gen1 != 0 {
 		t.Errorf("expected generation == 0 for first connect, got %d", gen1)
 	}
 
 	// Simulate reconnect — generation should increment.
-	rm.Connect(nil, "p01")
-	gen2 := rm.Generation("p01")
+	_, gen2 := rm.Connect(nil, "p01")
 	if gen2 <= gen1 {
 		t.Errorf("expected generation %d > %d, got %d", gen2, gen1, gen2)
 	}
@@ -85,20 +83,68 @@ func TestDisconnect_StaleGenerationIgnored(t *testing.T) {
 	rm, _ := newTestRoundManager(t)
 	defer rm.Shutdown()
 
-	rm.Connect(nil, "p01")
-	gen1 := rm.Generation("p01")
+	_, gen1 := rm.Connect(nil, "p01")
 
 	// Reconnect to get a new generation.
-	rm.Connect(nil, "p01")
-	gen2 := rm.Generation("p01")
-
-	// Disconnect with old generation should be ignored.
-	rm.Disconnect("p01", gen1)
-	// Current generation should still be gen2.
-	genAfter := rm.Generation("p01")
-	if genAfter != gen2 {
-		t.Errorf("expected generation %d, got %d", gen2, genAfter)
+	outbound2, gen2 := rm.Connect(nil, "p01")
+	if gen2 <= gen1 {
+		t.Fatalf("reconnect must increment the generation, got %d -> %d", gen1, gen2)
 	}
+
+	// Disconnect with old generation should be ignored: the live
+	// connection must keep receiving events.
+	rm.Disconnect("p01", gen1)
+	for len(outbound2) > 0 {
+		<-outbound2
+	}
+	rm.enqueue("p01", game.Event{Type: "CONNECTED", Message: "still alive"})
+	select {
+	case ev := <-outbound2:
+		if ev.Message != "still alive" {
+			t.Errorf("unexpected event after stale-generation Disconnect: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("live connection lost after stale-generation Disconnect")
+	}
+}
+
+// TestConnect_GenerationIsAtomicWithRegistration (audit #38): the WS
+// handler used to read the generation back in a second call after Connect.
+// A concurrent reconnect between the two calls handed the old handler the
+// NEW connection's generation, and its deferred Disconnect then evicted
+// the live connection. Connect must hand back the generation stamped into
+// its own clientState, and a stale handler's cleanup must be a no-op.
+func TestConnect_GenerationIsAtomicWithRegistration(t *testing.T) {
+	rm, _ := newTestRoundManager(t)
+	defer rm.Shutdown()
+
+	outbound1, gen1 := rm.Connect(nil, "p01")
+
+	// A reconnect lands before the old handler "captures" its generation.
+	outbound2, gen2 := rm.Connect(nil, "p01")
+	if gen2 <= gen1 {
+		t.Fatalf("second connect must get a newer generation: %d -> %d", gen1, gen2)
+	}
+
+	// The first handler cleans up with its OWN generation: the live
+	// connection must survive.
+	if rm.DisconnectAndForget("p01", gen1) {
+		t.Fatal("stale handler evicted the live connection")
+	}
+
+	for len(outbound2) > 0 {
+		<-outbound2
+	}
+	rm.enqueue("p01", game.Event{Type: "CONNECTED", Message: "alive"})
+	select {
+	case ev := <-outbound2:
+		if ev.Message != "alive" {
+			t.Errorf("unexpected event on the live connection: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("live connection lost after stale handler cleanup")
+	}
+	_ = outbound1
 }
 
 // --- SubmitAction ---
@@ -110,8 +156,8 @@ func TestSubmitAction_SendsEvent(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1 := rm.Connect(nil, "p01")
-	_ = rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect(nil, "p01")
+	rm.Connect(nil, "p02")
 
 	// Drain initial CONNECTED + OBSERVATION events.
 	for len(outbound1) > 0 {
@@ -151,8 +197,8 @@ func TestSubmitAction_GameOver(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1 := rm.Connect(nil, "p01")
-	outbound2 := rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect(nil, "p01")
+	outbound2, _ := rm.Connect(nil, "p02")
 
 	// Drain initial CONNECTED + OBSERVATION events.
 	for len(outbound1) > 0 {
@@ -323,8 +369,8 @@ func TestGameOverHandler_CanStopWithoutDeadlock(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1 := rm.Connect(nil, "p01")
-	outbound2 := rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect(nil, "p01")
+	outbound2, _ := rm.Connect(nil, "p02")
 	for len(outbound1) > 0 {
 		<-outbound1
 	}
@@ -352,8 +398,8 @@ func TestSubmitAction_EventOrdering(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1 := rm.Connect(nil, "p01")
-	_ = rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect(nil, "p01")
+	rm.Connect(nil, "p02")
 
 	// Drain initial CONNECTED + OBSERVATION events.
 	for len(outbound1) > 0 {
@@ -427,7 +473,7 @@ func TestEnqueue_FullQueue(t *testing.T) {
 	defer rm.Shutdown()
 
 	// Connect returns a 16-capacity channel. Fill it to simulate overflow.
-	outbound := rm.Connect(nil, "p01")
+	outbound, _ := rm.Connect(nil, "p01")
 
 	// Drain the CONNECTED and OBSERVATION events first.
 	for len(outbound) > 0 {
@@ -455,8 +501,8 @@ func TestRoundManager_ConcurrentSubmit(t *testing.T) {
 	engine.Join("Alice")
 	engine.Join("Bob")
 
-	outbound1 := rm.Connect(nil, "p01")
-	_ = rm.Connect(nil, "p02")
+	outbound1, _ := rm.Connect(nil, "p01")
+	rm.Connect(nil, "p02")
 
 	// Submit from multiple goroutines concurrently.
 	var wg sync.WaitGroup
@@ -499,11 +545,10 @@ func TestRun_DropsStaleGenerationAction(t *testing.T) {
 	engine.Join("Alice") // player p01 in the engine
 
 	// First connection becomes stale after the second register.
-	rm.register("p01", nil, false)
-	staleGen := rm.Generation("p01")
-	// register returns the new outbound channel; supersede it explicitly.
-	current := rm.register("p01", nil, false)
-	curGen := rm.Generation("p01")
+	_, staleGen := rm.register("p01", nil, false)
+	// register returns the outbound channel and its generation; the
+	// second call supersedes the first.
+	current, curGen := rm.register("p01", nil, false)
 	if curGen <= staleGen {
 		t.Fatalf("expected generation to increase, got %d -> %d", staleGen, curGen)
 	}
@@ -544,8 +589,7 @@ func TestSubmitAction_DropsClosedConnection(t *testing.T) {
 	rm, engine := newTestRoundManager(t)
 	engine.Join("Alice")
 
-	rm.ConnectBot("p01")
-	gen := rm.Generation("p01")
+	gen := rm.ConnectBot("p01")
 	rm.Disconnect("p01", gen)
 	rm.Shutdown() // stop the loop so the queue check below is race-free
 
@@ -583,7 +627,6 @@ func TestRoundManager_ConcurrentControlRace(t *testing.T) {
 				rm.Pause()
 				rm.Resume()
 				rm.ConnectBot("p01")
-				rm.Generation("p01")
 				rm.SetResultsDir(raceResultsDir)
 				rm.SetGameOverHandler(func() {})
 				rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0}, nil)
@@ -621,7 +664,7 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 	rm.SetResultsDir(t.TempDir())
 	defer rm.Shutdown()
 
-	outbound := rm.register("p01", nil, false)
+	outbound, _ := rm.register("p01", nil, false)
 
 	const overflow = 5
 	for i := 0; i < defaultMaxPendingActions+overflow; i++ {
@@ -712,7 +755,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	outbound := rm.Connect(nil, "p01")
+	outbound, _ := rm.Connect(nil, "p01")
 	<-rm.Ready()
 
 	rm.Pause()
@@ -766,7 +809,7 @@ func TestPause_HeartbeatKeepsClientsAlive(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	outbound := rm.Connect(nil, "p01")
+	outbound, _ := rm.Connect(nil, "p01")
 	<-rm.Ready()
 
 	rm.Pause()
@@ -808,22 +851,20 @@ func TestDisconnect_GenerationFence(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	rm.Connect(nil, "p01")
+	_, gen1 := rm.Connect(nil, "p01")
 	<-rm.Ready()
 
 	// Pause the loop so the queued action is NOT processed before the
 	// disconnect/reconnect cycle rewrites the client state.
 	rm.Pause()
 
-	gen1 := rm.Generation("p01")
 	rm.SubmitAction("p01", game.ActionMessage{
 		Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "expand", Target: &game.Point{X: 5, Y: 5}}},
 	}, nil)
 
 	rm.Disconnect("p01", gen1)
 
-	outbound2 := rm.Connect(nil, "p01")
-	gen2 := rm.Generation("p01")
+	outbound2, gen2 := rm.Connect(nil, "p01")
 	if gen2 == gen1 {
 		t.Fatalf("reconnect must get a new generation (both are %d)", gen2)
 	}
