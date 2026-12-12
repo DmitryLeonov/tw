@@ -134,7 +134,10 @@ http://localhost:8080/viewer
   "logs_dir": "logs",
   "mark_rate": 10,
   "mark_threshold": 5,
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_decision_timeout": "5s",
+  "bot_seed": 42,
+  "viewer_update_interval": "5s"
 }
 ```
 

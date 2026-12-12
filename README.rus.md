@@ -259,8 +259,14 @@ done
   "width": 40,
   "height": 40,
   "turn_delay": "1s",
+  "results_dir": "results",
+  "logs_dir": "logs",
+  "mark_rate": 10,
+  "mark_threshold": 5,
   "bots_enabled": true,
-  "bot_decision_timeout": "5s"
+  "bot_decision_timeout": "5s",
+  "bot_seed": 42,
+  "viewer_update_interval": "5s"
 }
 ```
 
