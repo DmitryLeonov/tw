@@ -47,9 +47,10 @@ SIGINT/SIGTERM by design.
 
 On Windows, `run.cmd` does the same and offers the identical numbered menu.
 If Windows Terminal (`wt`) is installed, `run.cmd` reopens itself in a new
-Windows Terminal window: its console tab (with the menu) stays active, while
-the server and every client open in background tabs of the same window.
-Without `wt`, each process gets its own console window.
+Windows Terminal window: the server and every client open in tabs of the
+same window, and the **server tab is made active** right after startup
+(audit #168) — the server console (game-over prompt, `> ` prompt) stays in
+front. Without `wt`, each process gets its own console window.
 
 ### Manual start
 
