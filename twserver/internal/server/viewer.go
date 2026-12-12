@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -345,9 +346,10 @@ func (v *Viewer) ServeHistory(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(entries)
 }
 
-// ServeStatic serves embedded static files.
+// ServeStatic serves the embedded viewer page. It is the fallback for
+// unknown non-API paths (audit #115): viewer.html is the only embedded
+// asset, so there are no other static files to serve.
 func (v *Viewer) ServeStatic(w http.ResponseWriter, r *http.Request) {
-	// Serve the viewer HTML for any path.
 	file, err := viewerFS.Open("viewer.html")
 	if err != nil {
 		http.NotFound(w, r)
@@ -410,7 +412,16 @@ func (v *Viewer) ServeViewerHandler(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/viewer/history":
 		v.ServeHistory(w, r)
 	default:
-		// Try to serve as static file.
+		// The mux mounts the whole "/api/v1/viewer/" subtree on this
+		// handler, so an unknown path under it lands here instead of
+		// reaching the "/api/v1/" → NotFound pattern. api-spec §1 promises
+		// the JSON error envelope for every unknown /api/v1/ path, so the
+		// HTML fallback is only for non-API paths (audit #115).
+		if strings.HasPrefix(path, "/api/v1/") {
+			writeUnknownEndpoint(w)
+			return
+		}
+		// Single-page viewer: unknown non-API paths still get the page.
 		v.ServeStatic(w, r)
 	}
 }

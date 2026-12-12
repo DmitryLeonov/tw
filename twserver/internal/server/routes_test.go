@@ -114,6 +114,60 @@ func TestHandler_RegisteredRoutesKeepPrecedence(t *testing.T) {
 	}
 }
 
+// TestHandler_UnknownViewerAPIPathReturnsJSON404 (audit #115): the whole
+// "/api/v1/viewer/" subtree is mounted on the viewer handler, so unknown
+// paths under it never reach the "/api/v1/" → NotFound pattern — the
+// handler answered them with the viewer HTML page (200), while api-spec §1
+// promises the JSON error envelope for every unknown /api/v1/ path. The
+// HTML fallback stays for non-API paths only.
+func TestHandler_UnknownViewerAPIPathReturnsJSON404(t *testing.T) {
+	ts, cleanup := newFullHandlerServer(t)
+	defer cleanup()
+
+	for _, path := range []string{
+		"/api/v1/viewer/typo",
+		"/api/v1/viewer/state/extra",
+		"/api/v1/viewer/State",
+	} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s: status = %d, want 404 (body: %.80s)", path, resp.StatusCode, body)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+			t.Errorf("GET %s: content-type = %q, want application/json", path, ct)
+		}
+		var payload map[string]string
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Errorf("GET %s: body is not JSON: %.80s", path, body)
+			continue
+		}
+		if payload["error"] != "unknown endpoint" {
+			t.Errorf("GET %s: error = %q, want \"unknown endpoint\"", path, payload["error"])
+		}
+	}
+
+	// The page fallback for non-API paths is unchanged: the viewer is a
+	// single-page UI and unknown paths there keep serving the HTML.
+	resp, err := http.Get(ts.URL + "/nonexistent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /nonexistent: status = %d, want 200 (body: %.80s)", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/html; charset=utf-8" {
+		t.Errorf("GET /nonexistent: content-type = %q, want HTML", ct)
+	}
+}
+
 // TestHandler_LeaderboardRejectsNonGET (audit #85): the read-only API
 // endpoints answer GET only. Results already returned 405 for other
 // methods; Leaderboard accepted everything (POST → 200), diverging from

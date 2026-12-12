@@ -32,7 +32,8 @@ func (s *Server) Handler() http.Handler {
 	// the viewer HTML the "/" catch-all serves: the exact endpoint
 	// patterns above are more specific and keep winning, and the
 	// "/api/v1/viewer/" subtree pattern outranks this one for viewer
-	// endpoints (audit #43).
+	// endpoints — the viewer handler answers unknown paths under it with
+	// the same envelope (audit #43, #115).
 	mux.HandleFunc("/api/v1/", s.NotFound)
 	return mux
 }
@@ -40,5 +41,13 @@ func (s *Server) Handler() http.Handler {
 // NotFound answers with the standard JSON error envelope used by the
 // other API error responses.
 func (s *Server) NotFound(w http.ResponseWriter, r *http.Request) {
+	writeUnknownEndpoint(w)
+}
+
+// writeUnknownEndpoint is the single implementation of the 404 envelope for
+// unknown /api/v1/ paths. Two routing paths have to produce it: the
+// "/api/v1/" catch-all above, and the "/api/v1/viewer/" subtree that the
+// mux sends to the viewer handler (audit #43, #115).
+func writeUnknownEndpoint(w http.ResponseWriter) {
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown endpoint"})
 }

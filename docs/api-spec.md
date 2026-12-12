@@ -5,6 +5,9 @@
 - Все маршруты префиксированы `/api/v1/` (кроме `/health` и `/ws`).
 - Неизвестный путь с префиксом `/api/v1/` — `404` с телом
   `{"error": "unknown endpoint"}` (`application/json`), а не HTML вьюера.
+  Это касается и неизвестных путей под `/api/v1/viewer/` (кроме трёх
+  эндпоинтов вьюера — §12): HTML-страница отдаётся только для путей вне
+  `/api/v1/` (audit #115).
 - Все JSON-поля используют `snake_case`.
 - Ответы сервера — `application/json`.
 - Для REST-эндпоинтов токен передаётся только через `Authorization: Bearer
@@ -649,6 +652,10 @@ GET /viewer
 - `Cache-Control: no-cache, no-store, must-revalidate`
 - `Pragma: no-cache`
 - `Expires: 0`
+
+Неизвестный путь вне `/api/v1/` (например `/foo`) тоже получает страницу
+вьюера — это SPA-фолбэк. Неизвестный путь с префиксом `/api/v1/`, включая
+пути под `/api/v1/viewer/`, отвечает JSON-404 из §1, а не HTML (audit #115).
 
 ### 12.2 Состояние игры (State)
 
