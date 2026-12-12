@@ -225,6 +225,11 @@ public class GameApiClient : IDisposable
         await _webSocket.ConnectAsync(new Uri(wsUri), ct);
         Logger.WriteLine("[INFO] WebSocket connected.");
 
+        // Drop messages buffered by the previous connection — attributing
+        // a stale ACTION_ACCEPTED/ERROR to the new connection's turn would
+        // misreport action results (audit #51).
+        while (_messageQueue.TryDequeue(out _)) { }
+
         // Start background read loop to handle pings and buffer messages.
         // ClientWebSocket auto-responds to pings, but only if Receive is called.
         _readLoopCts = new CancellationTokenSource();
@@ -333,8 +338,17 @@ public class GameApiClient : IDisposable
                 var msg = await DequeueWithTimeoutAsync(cts.Token);
                 if (msg == null)
                 {
-                    // Timeout
-                    return new ActionResponse { Accepted = true };
+                    // No response arrived before the deadline. This must NOT
+                    // be reported as accepted (audit #51): the loop re-fetches
+                    // state and re-decides; a dead socket surfaces there as an
+                    // error and goes through recovery.
+                    if (ct.IsCancellationRequested)
+                        throw new OperationCanceledException(ct);
+                    return new ActionResponse
+                    {
+                        Rejected = true,
+                        Reason = "Timeout waiting for response"
+                    };
                 }
 
                 var evt = JsonSerializer.Deserialize<ServerEvent>(msg, options);
@@ -385,15 +399,23 @@ public class GameApiClient : IDisposable
         if (_messageQueue.TryDequeue(out var msg))
             return msg;
 
-        // Poll the queue with a timeout
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+        // Poll the queue; the caller's token owns the deadline. The old
+        // duplicate internal 10s deadline raced the caller's timeout and
+        // produced a null that the caller misread as success (audit #51).
+        while (!ct.IsCancellationRequested)
         {
+            try
+            {
+                await Task.Delay(50, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
             if (_messageQueue.TryDequeue(out var m))
                 return m;
-            await Task.Delay(50, ct);
         }
-        return null; // Timeout
+        return null; // Caller's deadline elapsed with no message.
     }
 
     /// <summary>

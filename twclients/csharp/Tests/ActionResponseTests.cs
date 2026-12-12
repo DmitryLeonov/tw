@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using TerritoryWars.Api;
+using Xunit;
+
+namespace TerritoryWarsClient.Tests;
+
+/// <summary>
+/// Action-response bookkeeping in GameApiClient (audit #51): a missing
+/// server response must never be reported as accepted, and reconnecting
+/// must not carry over messages buffered by the previous connection.
+/// </summary>
+public class ActionResponseTests
+{
+    private static ConcurrentQueue<string> GetQueue(GameApiClient api)
+    {
+        // The read loop fills this private queue; tests fill it directly.
+        var field = typeof(GameApiClient).GetField("_messageQueue",
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        return (ConcurrentQueue<string>)field.GetValue(api)!;
+    }
+
+    /// <summary>
+    /// Minimal mock WebSocket server: completes the client handshake over
+    /// raw TCP and then keeps the connection idle.
+    /// </summary>
+    private static (string baseUrl, TcpListener listener) StartMockWebSocket()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                var stream = client.GetStream();
+                var buf = new byte[4096];
+                int n = await stream.ReadAsync(buf, 0, buf.Length);
+                var request = Encoding.ASCII.GetString(buf, 0, n);
+
+                string? key = null;
+                foreach (var line in request.Split("\r\n"))
+                {
+                    if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        key = line.Split(':', 2)[1].Trim();
+                        break;
+                    }
+                }
+                if (key == null) return;
+
+                var accept = Convert.ToBase64String(SHA1.HashData(
+                    Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+                var response =
+                    "HTTP/1.1 101 Switching Protocols\r\n" +
+                    "Upgrade: websocket\r\n" +
+                    "Connection: Upgrade\r\n" +
+                    $"Sec-WebSocket-Accept: {accept}\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(response));
+
+                // Keep the connection open until the client goes away.
+                await Task.Delay(TimeSpan.FromSeconds(30));
+            }
+            catch
+            {
+                // Test finished — nothing to serve.
+            }
+        });
+
+        return ($"http://127.0.0.1:{port}", listener);
+    }
+
+    [Fact]
+    public async Task WaitForActionResponseAsync_TimeoutIsNotReportedAsAccepted()
+    {
+        // No WebSocket, empty queue: no response can ever arrive.
+        using var api = new GameApiClient("http://127.0.0.1:9", "", 5, "TestBot");
+
+        var resp = await api.WaitForActionResponseAsync(1, CancellationToken.None);
+
+        // The old code returned Accepted = true on the queue timeout, so a
+        // lost/rejected action silently looked like a successful turn
+        // (audit #51).
+        Assert.True(resp.Rejected);
+        Assert.False(resp.Accepted);
+        Assert.Equal("Timeout waiting for response", resp.Reason);
+    }
+
+    [Fact]
+    public async Task WaitForActionResponseAsync_ReturnQueuedError()
+    {
+        using var api = new GameApiClient("http://127.0.0.1:9", "", 5, "TestBot");
+        GetQueue(api).Enqueue("""{"type":"ERROR","turn":1,"message":"not enough energy"}""");
+
+        var resp = await api.WaitForActionResponseAsync(1, CancellationToken.None);
+
+        Assert.True(resp.Rejected);
+        Assert.Equal("not enough energy", resp.Reason);
+    }
+
+    [Fact]
+    public async Task ConnectWebSocketAsync_ClearsMessagesFromPreviousConnection()
+    {
+        var (baseUrl, listener) = StartMockWebSocket();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+
+            // Simulate a message buffered by the previous connection.
+            GetQueue(api).Enqueue("""{"type":"ACTION_ACCEPTED","turn":7}""");
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await api.ConnectWebSocketAsync(cts.Token);
+
+            // The old code kept the stale message, so the next
+            // WaitForActionResponseAsync attributed it to the current
+            // turn of the new connection (audit #51).
+            Assert.Equal(0, api.BufferedMessageCount);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+}
