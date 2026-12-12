@@ -29,6 +29,16 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 	// The match is NOT started here: registration closes when StartGame
 	// runs (audit #79), so tests join first and call mustStart() when they
 	// need the round loop running.
+	ts := httptest.NewServer(testMux(srv))
+	cleanup := func() {
+		srv.Shutdown()
+		ts.Close()
+	}
+	return srv, ts, cleanup
+}
+
+// testMux wires the API routes of srv onto a fresh ServeMux.
+func testMux(srv *Server) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", srv.WebSocket)
 	mux.HandleFunc("/join", srv.Join)
@@ -40,12 +50,7 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 	mux.HandleFunc("/stop", srv.Stop)
 	mux.HandleFunc("/pause", srv.PauseHTTP)
 	mux.HandleFunc("/resume", srv.ResumeHTTP)
-	ts := httptest.NewServer(mux)
-	cleanup := func() {
-		srv.Shutdown()
-		ts.Close()
-	}
-	return srv, ts, cleanup
+	return mux
 }
 
 // startGame starts the match through the local HTTP API. Registration is
@@ -856,4 +861,111 @@ func TestWS_DisconnectDuringMatchKeepsPlayer(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("territory not preserved after mid-match disconnect")
+}
+
+// TestIntegration_MixedMatchBotsAndClient: StartGame must top the match up
+// to max_players with built-in bots (twserver/AGENTS §15.2) while an
+// external WS client plays through the same engine, round loop and
+// validation as the bots (root AGENTS §3.3).
+func TestIntegration_MixedMatchBotsAndClient(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   50, // long enough that the match cannot end mid-test
+		TurnDelay:  200 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	cfg := &GameConfig{
+		MaxPlayers:  4,
+		MaxTurns:    50,
+		BotsEnabled: true,
+		ResultsDir:  t.TempDir(),
+	}
+	srv := NewWithConfig(engine, cfg)
+	ts := httptest.NewServer(testMux(srv))
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	_, token := joinPlayer(t, ts, "Human")
+	conn := dialWS(t, ts, token)
+	defer conn.Close()
+
+	startGame(t, ts)
+
+	bm := srv.GetBotManager()
+	waitForCond(t, 5*time.Second, func() bool { return len(bm.BotIDs()) == 3 }, "three bots to register")
+
+	// The leaderboard shows all four participants: one human, three bots
+	// from the rotation front (BuildBotList names).
+	names := leaderboardNames(t, ts)
+	if len(names) != 4 {
+		t.Fatalf("leaderboard has %d players (%v), want 4", len(names), names)
+	}
+	want := map[string]bool{"Human": true, "Bot-aggressive-1": true, "Bot-defensive-2": true, "Bot-expansion-3": true}
+	for _, n := range names {
+		if !want[n] {
+			t.Errorf("unexpected leaderboard name %q, want %v", n, want)
+		}
+	}
+
+	// Turns advance, and the bots' actions flow through the engine — the
+	// bot history records the engine verdicts, proving the bots played
+	// through the shared resolution path.
+	waitForCond(t, 5*time.Second, func() bool { return engine.Turn() >= 2 }, "turns to advance")
+	waitForCond(t, 5*time.Second, func() bool { return len(bm.LogEntries()) > 0 }, "bot actions to be recorded")
+}
+
+// TestIntegration_StopStartCycle: StopGame invalidates tokens and resets
+// the match; the same player name can rejoin with a fresh token and the
+// next StartGame runs a working round loop from turn 0 (audit #78;
+// guards the #27/#32 lifecycle fixes).
+func TestIntegration_StopStartCycle(t *testing.T) {
+	srv, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	_, token := joinPlayer(t, ts, "Alice")
+	conn := dialWS(t, ts, token)
+	startGame(t, ts)
+	waitForCond(t, 5*time.Second, func() bool { return srv.engine.Turn() >= 1 }, "first turn to resolve")
+	conn.Close()
+
+	// Stop through the console endpoint.
+	resp, err := http.Post(ts.URL+"/stop", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stop: expected 200, got %d", resp.StatusCode)
+	}
+
+	// The old token is dead: StopGame cleared all tokens.
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("state with stale token: expected 401, got %d", resp.StatusCode)
+	}
+
+	// Registration is open again and the freed name can be reused.
+	_, token2 := joinPlayer(t, ts, "Alice")
+	if token2 == token {
+		t.Error("rejoin must produce a fresh token")
+	}
+
+	// Start again: the round loop was restarted and turns advance from 0.
+	if turn := srv.engine.Turn(); turn != 0 {
+		t.Errorf("turn after stop = %d, want 0 (engine reset)", turn)
+	}
+	startGame(t, ts)
+	waitForCond(t, 5*time.Second, func() bool { return srv.engine.Turn() >= 1 }, "turns to advance after restart")
 }
