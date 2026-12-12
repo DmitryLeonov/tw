@@ -1,6 +1,18 @@
 package game
 
-import "testing"
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"twclient/internal/api"
+	"twclient/internal/models"
+)
 
 // TestIsFatalJoinError: AGENTS §13.2 lists the server's join rejection
 // strings; a match must stop the client gracefully, transient errors may
@@ -30,5 +42,76 @@ func TestIsFatalJoinError(t *testing.T) {
 		if isFatalJoinError(msg) {
 			t.Errorf("expected non-fatal classification for: %s", msg)
 		}
+	}
+}
+
+// TestPrintFinalStateMalformedLeaderboard (audit #56): the shutdown path
+// must not panic on a malformed leaderboard entry and its output must
+// go through the logger so it reaches the log file. The old code did an
+// unchecked m["score"].(float64) — a missing score panicked — and wrote
+// the table with fmt.Println, bypassing the dual writer.
+func TestPrintFinalStateMalformedLeaderboard(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/leaderboard" {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[`+
+				`{"player_id":"p1"},`+ // missing score
+				`{"player_id":"p2","score":"oops"},`+ // wrong type
+				`{"player_id":"p3","score":30}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), nil, logger, 10)
+
+	l.printFinalState(context.Background(), &models.Observation{
+		Turn: 5, Score: 42, PlayerID: "p1",
+	})
+
+	if !strings.Contains(logBuf.String(), "Final Leaderboard") {
+		t.Error("leaderboard table never reached the logger/log file")
+	}
+	if !strings.Contains(logBuf.String(), `player_id=p3 points=30`) {
+		t.Error("valid leaderboard entry missing from the log")
+	}
+}
+
+// TestRejoinInheritsHTTPTimeout (audit #56): the re-join client must use
+// the configured http_timeout, not the built-in default. The mock join
+// endpoint answers slower than the configured timeout: with the fix the
+// re-join times out and the error reports it; the old default-10s
+// joinClient succeeded and the error came from the later dial instead.
+func TestRejoinInheritsHTTPTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":1,"game_over":false}`)
+		case "/api/v1/join":
+			time.Sleep(300 * time.Millisecond)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"player_id":"p1","token":"t2","websocket_url":"/ws"}`)
+		default:
+			http.NotFound(w, r) // /ws upgrade fails
+		}
+	}))
+	defer srv.Close()
+
+	client := api.New(srv.URL, "tok")
+	client.SetTimeout(50 * time.Millisecond)
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	l := NewWithLogger(client, nil, logger, 10)
+
+	_, err := l.connectOrReconnect(context.Background())
+	if err == nil {
+		t.Fatal("expected connectOrReconnect to fail (no WebSocket on the mock)")
+	}
+	if !strings.Contains(err.Error(), "re-join also failed") {
+		t.Errorf("re-join did not inherit the 50ms timeout: %v", err)
 	}
 }

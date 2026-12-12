@@ -182,24 +182,6 @@ func (s *SimpleStrategy) findAdjacentNeutralCells(obs *models.Observation, playe
 	return neutrals
 }
 
-// findLowHealthOwnedCells returns owned cells with health <= 3, sorted by
-// ascending health (most vulnerable first).
-func (s *SimpleStrategy) findLowHealthOwnedCells(owned []*models.Cell) []*models.Cell {
-	candidates := make([]*models.Cell, 0)
-	for _, c := range owned {
-		if c.Health <= 3 {
-			candidates = append(candidates, c)
-		}
-	}
-	// Sort by health ascending (simple insertion sort for small slices).
-	for i := 1; i < len(candidates); i++ {
-		for j := i; j > 0 && candidates[j].Health < candidates[j-1].Health; j-- {
-			candidates[j], candidates[j-1] = candidates[j-1], candidates[j]
-		}
-	}
-	return candidates
-}
-
 // dirs are the four cardinal directions (dx, dy).
 var dirs = [][2]int{
 	{-1, 0}, // left

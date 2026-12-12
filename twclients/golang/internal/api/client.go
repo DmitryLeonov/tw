@@ -62,6 +62,11 @@ func (c *Client) SetTimeout(timeout time.Duration) {
 	c.httpClient.Timeout = timeout
 }
 
+// Timeout returns the current HTTP/WebSocket timeout.
+func (c *Client) Timeout() time.Duration {
+	return c.timeout
+}
+
 // NewWithLogger creates a Client with a custom logger.
 func NewWithLogger(baseURL, token string, logger *slog.Logger) *Client {
 	c := New(baseURL, token)

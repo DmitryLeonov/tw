@@ -106,7 +106,7 @@ func (l *Loop) Run(ctx context.Context) error {
 
 	// Game over — print final state.
 	l.logger.Info("game over", "final_turn", obs.Turn, "final_score", obs.Score)
-	l.printFinalState(obs)
+	l.printFinalState(ctx, obs)
 
 	return nil
 }
@@ -128,6 +128,9 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) 
 		// Try re-joining with a fresh token (happens after game reset).
 		l.logger.Info("re-joining game with fresh token")
 		joinClient := api.New(l.api.BaseURL(), "")
+		// Inherit the configured HTTP timeout — the default would ignore
+		// the user's http_timeout setting (#56).
+		joinClient.SetTimeout(l.api.Timeout())
 		joinResp, joinErr := joinClient.Join(ctx, l.api.PlayerName())
 		if joinErr != nil {
 			// Fatal re-join rejections mean the server will not accept
@@ -278,29 +281,40 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *websocket.Conn, obs *m
 }
 
 // printFinalState prints the final game state including leaderboard.
-func (l *Loop) printFinalState(obs *models.Observation) {
-	fmt.Println("\n========== GAME OVER ==========")
-	fmt.Printf("Final Turn: %d\n", obs.Turn)
-	fmt.Printf("Your Score: %d\n", obs.Score)
-	fmt.Printf("Energy: %d\n", obs.Energy)
-	fmt.Printf("Territory: %d cells\n", countOwnedCells(obs))
+// Output goes through the logger so it reaches both stdout and the log
+// file (twclients/AGENTS §12.1), and the leaderboard fetch respects the
+// caller's context instead of an uncancellable background one (#56).
+func (l *Loop) printFinalState(ctx context.Context, obs *models.Observation) {
+	l.logger.Info("========== GAME OVER ==========")
+	l.logger.Info("final state",
+		"turn", obs.Turn,
+		"score", obs.Score,
+		"energy", obs.Energy,
+		"territory", countOwnedCells(obs))
 
 	// Print leaderboard if available.
 	l.logger.Info("fetching final leaderboard")
-	leaderboard, err := l.api.GetLeaderboard(context.Background())
+	leaderboard, err := l.api.GetLeaderboard(ctx)
 	if err != nil {
 		l.logger.Error("failed to get final leaderboard", "error", err)
 	} else {
 		if lb, ok := leaderboard["leaderboard"].([]interface{}); ok {
-			fmt.Println("\n--- Final Leaderboard ---")
+			l.logger.Info("--- Final Leaderboard ---")
 			for i, entry := range lb {
 				if m, ok := entry.(map[string]interface{}); ok {
-					fmt.Printf("%d. %s: %d points\n", i+1, m["player_id"], int(m["score"].(float64)))
+					// The score is a JSON number, but a malformed or
+					// missing field must not panic the shutdown path.
+					score := 0
+					if f, ok := m["score"].(float64); ok {
+						score = int(f)
+					}
+					l.logger.Info("leaderboard entry",
+						"rank", i+1, "player_id", m["player_id"], "points", score)
 				}
 			}
 		}
 	}
-	fmt.Println("==============================")
+	l.logger.Info("==============================")
 }
 
 // countOwnedCells counts how many cells the player owns.
