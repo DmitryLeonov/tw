@@ -110,8 +110,12 @@ func TestDisconnect_StaleGenerationIgnored(t *testing.T) {
 
 // TestDisconnect_ReturnsWhetherGenerationWasCurrent (audit #150): the
 // bool return lets the WS handler fence its deferred SetConnected(false)
-// on the same generation check as Disconnect — true only for the
-// generation that is still current.
+// on the same generation check as Disconnect — true only while the
+// caller still owns the player's connection, false once a reconnect has
+// superseded it. Audit #165 refined the already-closed sub-case: an
+// entry closed by the server (cleanupAll, enqueue overflow) still
+// belongs to its own handler, so Disconnect keeps returning true for it
+// and the handler clears the connected flag.
 func TestDisconnect_ReturnsWhetherGenerationWasCurrent(t *testing.T) {
 	rm, _ := newTestRoundManager(t)
 	defer rm.Shutdown()
@@ -120,8 +124,8 @@ func TestDisconnect_ReturnsWhetherGenerationWasCurrent(t *testing.T) {
 	if !rm.Disconnect("p01", gen1) {
 		t.Fatal("Disconnect must return true for the current generation")
 	}
-	if rm.Disconnect("p01", gen1) {
-		t.Error("Disconnect must return false once the connection is already closed")
+	if !rm.Disconnect("p01", gen1) {
+		t.Error("Disconnect must stay true while the generation is current, even once closed (audit #165)")
 	}
 
 	_, gen2 := rm.Connect("p01")
@@ -130,6 +134,40 @@ func TestDisconnect_ReturnsWhetherGenerationWasCurrent(t *testing.T) {
 	}
 	if !rm.Disconnect("p01", gen2) {
 		t.Error("Disconnect must return true for the new current generation")
+	}
+}
+
+// TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent (audit #165):
+// both server-initiated teardown paths — cleanupAll (natural game over,
+// StopGame, run() exit) and the outbound-queue overflow disconnect
+// (twserver/AGENTS §16.6) — close the entry before the WS handler's
+// deferred cleanup runs. The old code reported those handlers as stale
+// (false), so SetConnected(false) was skipped and the engine kept every
+// external player "connected" after the match ended.
+func TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent(t *testing.T) {
+	rm, _ := newTestRoundManager(t)
+	defer rm.Shutdown()
+
+	// Path 1: cleanupAll wipes the client map (game over path).
+	_, gen1 := rm.Connect("p01")
+	rm.cleanupAll()
+	if !rm.Disconnect("p01", gen1) {
+		t.Error("Disconnect after cleanupAll must return true — the handler owns the connected flag (audit #165)")
+	}
+
+	// Path 2: enqueue overflow closes the entry but keeps it in the map.
+	outbound, gen2 := rm.Connect("p02")
+	for i := 0; i < cap(outbound)+1; i++ {
+		rm.enqueue("p02", game.Event{Type: "OBSERVATION"})
+	}
+	if !rm.Disconnect("p02", gen2) {
+		t.Error("Disconnect after an overflow disconnect must return true (audit #165)")
+	}
+
+	// The #150 fence must survive both: a reconnect supersedes the handler.
+	_, gen3 := rm.Connect("p03")
+	if rm.Disconnect("p03", gen3-1) {
+		t.Error("Disconnect for a superseded generation must stay false after a teardown (audit #150)")
 	}
 }
 

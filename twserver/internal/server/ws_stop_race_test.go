@@ -153,6 +153,67 @@ func TestWSHandler_ReconnectKeepsPlayerConnected(t *testing.T) {
 	}
 }
 
+// TestGameOver_WSHandlerClearsConnectedFlag (audit #165): when the match
+// ends naturally, run() calls cleanupAll — it closes the outbound queues
+// and wipes rm.clients BEFORE the WS handlers notice the close frame.
+// The deferred Disconnect then used to report those handlers as stale,
+// SetConnected(false) was skipped, and the viewer/leaderboard/Observation
+// kept every external player "connected" until the server process exited
+// (live run.sh probe: Go and C# clients exited gracefully, ss showed no
+// sockets, yet both stayed connected:true). The handler that owned the
+// connection must clear the flag even when the server tore the
+// connection down.
+func TestGameOver_WSHandlerClearsConnectedFlag(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 1, MaxTurns: 1, TurnDelay: 50 * time.Millisecond, Width: 10, Height: 10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+	ts := httptest.NewServer(testMux(srv))
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	id, token := joinPlayer(t, ts, "Finisher")
+	conn, err := dialWSRaw(ts, token)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	if _, err := srv.StartGame(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	// Read until the writer goroutine drains the queue, sends the close
+	// frame and closes the socket (audit #148) — the moment the handler's
+	// deferred cleanup runs.
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			break
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		connected := true
+		for _, p := range srv.engine.Leaderboard() {
+			if p.ID == id {
+				connected = p.Connected
+			}
+		}
+		if !connected {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("player stayed connected after the game ended (audit #165)")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // dialWSRaw is dialWS without the t.Fatalf: a rejected upgrade (401) is a
 // legitimate outcome of the race and must not fail the test from a
 // non-test goroutine.

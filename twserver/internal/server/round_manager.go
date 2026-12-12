@@ -315,32 +315,52 @@ func (rm *RoundManager) register(playerID string, bot bool) (chan game.Event, in
 // Disconnect marks a connection as closed. If this is still the current
 // connection for the player (generation match), the channel is closed.
 // Stale connections are silently ignored.
-// Disconnect closes the outbound channel of the given generation and fences
-// the generation. Returns true only when the given generation is still the
-// current one — the caller can then also touch shared player state (e.g. the
-// engine connected flag). A stale handler whose player already reconnected
-// gets false and must leave that state alone (audit #150, same fence as
-// DisconnectAndForget from audit #80).
+// Disconnect fences the generation and reports whether the caller still
+// owns the player's connection state: true when the given generation is
+// the player's current connection — including when the server already
+// tore that connection down (cleanupAll wiped the map, or enqueue
+// overflow closed the entry) — false only when a newer connection
+// superseded it. The WS handler defers SetConnected(false) behind this
+// return: a stale handler whose player already reconnected gets false
+// and must leave that state alone (audit #150, same fence as
+// DisconnectAndForget from audit #80), but a handler whose connection
+// the server itself closed must still clear the engine connected flag
+// (audit #165 — after a natural game over every external player stayed
+// "connected" in the viewer, Observation.players and the leaderboard).
 func (rm *RoundManager) Disconnect(playerID string, gen int64) bool {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	cs := rm.clients[playerID]
-	if cs == nil || cs.generation != gen || cs.closed {
+	if cs == nil {
+		// cleanupAll wiped the client map (natural game over, StopGame,
+		// or the run() exit of audit #152) and no reconnect replaced the
+		// entry: the teardown was server-initiated, the flag belongs to
+		// this handler (audit #165).
+		return true
+	}
+	if cs.generation != gen {
+		// Superseded by a reconnect — the live connection owns the
+		// player state now (audit #150).
 		return false
 	}
-	cs.closed = true
-	close(cs.outbound)
-	// Fence the generation: entries are intentionally kept in rm.clients
-	// (run() validates actions against them), so without bumping rm.gen a
-	// later Connect would hand the new clientState the SAME generation and
-	// actions from the dead connection still sitting in actionCh would pass
-	// the generation gate and be attributed to the new client (audit #35).
-	rm.gen++
-	// Do NOT delete from rm.clients — the run() loop checks
-	// rm.clients[pa.playerID] to validate actions. If the entry
-	// is removed, subsequent actions from this playerID are silently
-	// dropped. The entry stays so reconnect via Connect() works
-	// and the run() loop can still see the player.
+	if !cs.closed {
+		cs.closed = true
+		close(cs.outbound)
+		// Fence the generation: entries are intentionally kept in rm.clients
+		// (run() validates actions against them), so without bumping rm.gen a
+		// later Connect would hand the new clientState the SAME generation and
+		// actions from the dead connection still sitting in actionCh would pass
+		// the generation gate and be attributed to the new client (audit #35).
+		// Do NOT delete from rm.clients — the run() loop checks
+		// rm.clients[pa.playerID] to validate actions. If the entry
+		// is removed, subsequent actions from this playerID are silently
+		// dropped. The entry stays so reconnect via Connect() works
+		// and the run() loop can still see the player.
+		rm.gen++
+	}
+	// Generation still current even when the entry was already closed: that
+	// close was server-initiated for this very connection (enqueue overflow,
+	// §16.6) — nobody else owns the flag (audit #165).
 	return true
 }
 
