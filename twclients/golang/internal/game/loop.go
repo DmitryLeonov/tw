@@ -27,6 +27,25 @@ const reconnectDelay = 2 * time.Second
 // reconnect budget on a fatal condition (audit #127).
 var errFatalJoin = errors.New("join rejected")
 
+// gameOverFound reports that the §13.2 HTTP state check inside
+// connectOrReconnect found the match already finished. Returning it as a
+// plain dial error sent playGame down the reconnect-budget path: the client
+// burned ~20 s of backoff against a /ws handshake the server will not accept
+// until the operator stops the match (api-spec §11) and then exited, while
+// the explicit game-over branch of the same client waits for the next match.
+// §13.4 requires both paths to land in the same wait state (audit #183).
+// The final observation travels with it so Run can print it.
+type gameOverFound struct {
+	obs *models.Observation
+	err error // the WebSocket dial failure it was found behind
+}
+
+func (e *gameOverFound) Error() string {
+	return fmt.Sprintf("game over detected via HTTP state: %v", e.err)
+}
+
+func (e *gameOverFound) Unwrap() error { return e.err }
+
 // Loop orchestrates the game loop: connecting via WebSocket, receiving
 // observations via HTTP polling, delegating decisions to a Strategy, and
 // submitting actions via WebSocket.
@@ -125,6 +144,14 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 		if err != nil {
 			if ctx.Err() != nil {
 				return obs, false, ctx.Err()
+			}
+			// The §13.2 state check found the match already finished:
+			// this is a game over, not a connection failure — the
+			// wait-for-next-game state is Run's job (§13.4, audit #183).
+			var over *gameOverFound
+			if errors.As(err, &over) {
+				obs = over.obs
+				break
 			}
 			// A fatal re-join rejection will not change between attempts:
 			// retrying it burns the whole reconnect budget (~20 s of backoff)
@@ -280,7 +307,7 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) 
 	if checkErr == nil {
 		if newObs.GameOver {
 			l.logger.Info("game over detected via HTTP state during reconnect")
-			return nil, fmt.Errorf("game over: %w", err)
+			return nil, &gameOverFound{obs: newObs, err: err}
 		}
 		l.logger.Info("token still valid, reconnecting with the existing token")
 		conn, err = l.api.ConnectWebSocket(ctx)

@@ -715,3 +715,74 @@ func TestReconnectKeepsValidToken(t *testing.T) {
 		t.Errorf("join calls = %d, want 0: a valid token must be reused, not re-joined", n)
 	}
 }
+
+// TestRunGameOverDuringReconnectWaitsForNextGame (audit #183, AGENTS
+// §13.2/§13.4): the socket drops at the end of a naturally finished match.
+// The server keeps the token valid but refuses the /ws handshake (api-spec
+// §11) and answers join with the fatal "game already started" until the
+// operator stops the match (twserver/AGENTS §15.6). The §13.2 state check
+// inside connectOrReconnect sees game_over — the old code returned it as a
+// plain dial error, so playGame charged the reconnect budget against a
+// handshake that will never succeed and exited with "max reconnects
+// reached", while the explicit game-over branch of the same client waits
+// for the next match. §13.4: both paths must land in the same state.
+func TestRunGameOverDuringReconnectWaitsForNextGame(t *testing.T) {
+	var stateCalls, joins, wsAttempts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			switch atomic.AddInt32(&stateCalls, 1) {
+			case 1:
+				// The match was live when the loop started; the socket
+				// drops and the match ends right after this poll.
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"turn":1,"game_over":false,"player_id":"p1"}`)
+			default:
+				// Natural game over: token still valid, the operator has
+				// not stopped the match yet.
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"turn":5,"game_over":true,"player_id":"p1","score":42}`)
+			}
+		case "/api/v1/join":
+			// Registration stays closed until the match is stopped —
+			// fatal per §13.2; the client must never get here.
+			atomic.AddInt32(&joins, 1)
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"game already started — new players can join only before the start"}`)
+		case "/api/v1/leaderboard":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":42}]}`)
+		default:
+			// /ws: after a natural game over the handshake is refused
+			// (api-spec §11, audit #177).
+			atomic.AddInt32(&wsAttempts, 1)
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"game over — press Enter to stop the match"}`)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 3)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	err := l.Run(ctx)
+
+	if err != context.DeadlineExceeded {
+		t.Fatalf("Run must wait for the next game after this game over (§13.4), got %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "GAME OVER") {
+		t.Errorf("final GAME OVER banner missing — the recovery path did not enter the game-over state:\n%s", logBuf.String())
+	}
+	if strings.Contains(logBuf.String(), "max reconnects") {
+		t.Errorf("game over was treated as a reconnect failure:\n%s", logBuf.String())
+	}
+	if n := atomic.LoadInt32(&joins); n != 0 {
+		t.Errorf("join calls = %d, want 0: the token is still valid, §13.2 must not re-join", n)
+	}
+	if n := atomic.LoadInt32(&stateCalls); n < 3 {
+		t.Errorf("state polls = %d, want >=3: the wait-for-next-game phase never ran", n)
+	}
+}
