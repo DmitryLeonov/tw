@@ -575,6 +575,21 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Registration is atomic with respect to StopGame (audit #110): the
+	// stop clears tokens and wipes the client map under s.mu, so the token
+	// is re-checked and the connection registered under that same lock.
+	// Either the registration lands before the teardown — cleanupAll then
+	// closes it — or the token is already dead and the connection is
+	// refused. Without this, a session authenticated before the stop could
+	// re-enter the wiped map afterwards and keep receiving the next
+	// match's broadcasts.
+	s.mu.Lock()
+	p, ok = s.engine.Authenticate(token)
+	if !ok {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
 	s.engine.SetConnected(p.ID, true)
 
 	// Connect stamps the generation atomically with the registration:
@@ -582,6 +597,7 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 	// generation and the deferred cleanup would evict the live connection
 	// (audit #38).
 	outbound, gen := s.rounds.Connect(conn, p.ID)
+	s.mu.Unlock()
 
 	defer func() {
 		// Disconnect policy (audit #80):
