@@ -2,4 +2,4 @@
 set -e
 cd "$(dirname "$0")"
 echo "=== Starting Territory Wars server ==="
-./bin/server -config config.json
+./bin/twserver -config config.json

@@ -256,8 +256,8 @@ Connection error: Connection refused
 **Решение:** Убедитесь, что сервер запущен:
 ```bash
 cd twserver
-go build -o bin/server ./cmd/server/
-./bin/server -config config.json
+go build -o bin/twserver ./cmd/server/
+./bin/twserver -config config.json
 ```
 
 ### Token Unauthorized

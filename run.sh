@@ -13,7 +13,7 @@
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVER_DIR="$SCRIPT_DIR/twserver"
-SERVER_BIN="$SERVER_DIR/bin/server"
+SERVER_BIN="$SERVER_DIR/bin/twserver"
 CLIENTS_DIR="$SCRIPT_DIR/twclients"
 
 NUM_GO=5
@@ -83,7 +83,7 @@ done
 # and a second instance would silently fail to bind while run.sh drives the old one.
 if curl -s -m 2 http://localhost:8080/health > /dev/null 2>&1; then
   echo "ERROR: a server is already listening on :8080 (likely from a previous run)."
-  echo "Stop it first:   kill -9 \$(pgrep -f 'twserver/bin/server')"
+  echo "Stop it first:   kill -9 \$(pgrep -f 'twserver/bin/twserver')"
   exit 1
 fi
 
@@ -93,10 +93,10 @@ if ! command -v go > /dev/null 2>&1; then
   exit 1
 fi
 echo "=== Building server ==="
-cd "$SERVER_DIR" && go build -o bin/server ./cmd/server || { echo "ERROR: server build failed"; exit 1; }
+cd "$SERVER_DIR" && go build -o bin/twserver ./cmd/server || { echo "ERROR: server build failed"; exit 1; }
 if [ "$RUN_GO" = true ]; then
   echo "=== Building Go client ==="
-  cd "$CLIENTS_DIR/golang" && go build -o bin/client ./cmd/client || { echo "ERROR: Go client build failed"; exit 1; }
+  cd "$CLIENTS_DIR/golang" && go build -o bin/twclient ./cmd/client || { echo "ERROR: Go client build failed"; exit 1; }
 fi
 
 # Build the C# client if dotnet is available (run.sh launches the published DLL).
@@ -193,7 +193,7 @@ if [ "$RUN_GO" = true ]; then
   echo "=== Starting $NUM_GO Go clients ==="
   cd "$CLIENTS_DIR/golang"
   for i in $(seq 1 $NUM_GO); do
-    nohup ./bin/client --name "GoClient$i" --config config.json >/dev/null 2>&1 &
+    nohup ./bin/twclient --name "GoClient$i" --config config.json >/dev/null 2>&1 &
     GO_PIDS[$GO_IDX]=$!
     disown $!
     echo "  GoClient$i PID: ${GO_PIDS[$GO_IDX]}"

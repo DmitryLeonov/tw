@@ -2,4 +2,4 @@
 set -e
 cd "$(dirname "$0")"
 echo "=== Starting Territory Wars Go client ==="
-./bin/client --name GoClient --config config.json
+./bin/twclient --name GoClient --config config.json

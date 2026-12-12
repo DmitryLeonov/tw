@@ -36,7 +36,7 @@ REM The :~-2,1 test skips stripping only for the bare drive root (e.g. "C:\").
 set "SCRIPT_DIR=%~dp0"
 if "!SCRIPT_DIR:~-1!"=="\" if not "!SCRIPT_DIR:~-2,1!"==":" set "SCRIPT_DIR=!SCRIPT_DIR:~0,-1!"
 set "SERVER_DIR=%SCRIPT_DIR%\twserver"
-set "SERVER_BIN=%SERVER_DIR%\bin\server.exe"
+set "SERVER_BIN=%SERVER_DIR%\bin\twserver.exe"
 set "CLIENTS_DIR=%SCRIPT_DIR%\twclients"
 set "LOGS_DIR=%SCRIPT_DIR%\logs"
 if not exist "%LOGS_DIR%" mkdir "%LOGS_DIR%"
@@ -85,7 +85,7 @@ REM Refuse to run if a server from a previous session is still listening:
 REM the Go server ignores SIGINT/SIGTERM, so closing its window's Ctrl+C won't stop it.
 curl -s -m 2 http://localhost:8080/health >nul 2>&1 && (
     echo ERROR: a server is already listening on :8080 [likely from a previous run].
-    echo Stop it first:  taskkill /f /im server.exe
+    echo Stop it first:  taskkill /f /im twserver.exe
     exit /b 1
 )
 
@@ -105,14 +105,14 @@ if defined RUN_IN_WT echo === Running in a Windows Terminal window - other tabs 
 REM Build server
 echo === Building server ===
 cd /d "%SERVER_DIR%"
-go build -o bin\server.exe .\cmd\server
+go build -o bin\twserver.exe .\cmd\server
 if errorlevel 1 (echo ERROR: server build failed & exit /b 1)
 
 REM Build Go client
 if "%RUN_GO%"=="true" (
     echo === Building Go client ===
     cd /d "%CLIENTS_DIR%\golang"
-    go build -o bin\client.exe .\cmd\client
+    go build -o bin\twclient.exe .\cmd\client
     if errorlevel 1 (echo ERROR: Go client build failed & exit /b 1)
 )
 
@@ -152,7 +152,7 @@ if "!USE_WT!"=="true" (
     REM Server tab becomes the active tab: -w 0 is the window hosting this
     REM console tab, the server tab is created as tab 1, and focus-tab -t 1
     REM keeps it active (audit #168 decision).
-    "%WT%" -w 0 new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\server.exe -config "!SERVER_CONFIG!" ; focus-tab -t 1
+    "%WT%" -w 0 new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\twserver.exe -config "!SERVER_CONFIG!" ; focus-tab -t 1
 ) else (
     start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
 )
@@ -181,7 +181,7 @@ REM Start Go clients
 if "%RUN_GO%"=="true" (
     echo === Starting %NUM_GO% Go clients ===
     for /l %%i in (1,1,%NUM_GO%) do (
-        start "GoClient%%i" /I cmd.exe /c "cd /d "%CLIENTS_DIR%\golang" && "%CLIENTS_DIR%\golang\bin\client.exe" --name GoClient%%i --config "%CLIENTS_DIR%\golang\config.json""
+        start "GoClient%%i" /I cmd.exe /c "cd /d "%CLIENTS_DIR%\golang" && "%CLIENTS_DIR%\golang\bin\twclient.exe" --name GoClient%%i --config "%CLIENTS_DIR%\golang\config.json""
         echo   GoClient%%i started
     )
 )
@@ -211,7 +211,7 @@ set "WT_TABS="
 if "%RUN_GO%"=="true" (
     echo === Starting %NUM_GO% Go clients ===
     for /l %%i in (1,1,%NUM_GO%) do (
-        set "WT_TABS=!WT_TABS! new-tab --title GoClient%%i -d "%CLIENTS_DIR%\golang" cmd /c bin\client.exe --name GoClient%%i --config config.json ;"
+        set "WT_TABS=!WT_TABS! new-tab --title GoClient%%i -d "%CLIENTS_DIR%\golang" cmd /c bin\twclient.exe --name GoClient%%i --config config.json ;"
     )
     echo   %NUM_GO% Go client tabs queued
 )
@@ -324,7 +324,7 @@ curl -s -m 5 -X POST http://localhost:8080/api/v1/stop >nul 2>&1
 REM Kill the server and all clients we launched. The server ignores SIGTERM
 REM by design and in wt mode we do not own their PIDs, so match command lines.
 REM Patterns contain regex escapes so this PowerShell line cannot match itself.
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'bin\\server\.exe|client\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'bin\\twserver\.exe|twclient\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 echo All processes stopped.
 REM In wt mode close this console tab too (plain 'exit', not 'exit /b'), so
 REM the whole window goes away; its other tabs already died with processes.

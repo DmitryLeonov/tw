@@ -42,7 +42,7 @@ Territory Wars — многопользовательская игра, где �
 откроется в браузере по умолчанию (`http://localhost:8080`); отключается
 флагом `--no-browser`. Если на :8080 всё ещё слушает сервер из предыдущего сеанса,
 скрипт завершится с ошибкой — сначала остановите его
-(`kill -9 $(pgrep -f 'twserver/bin/server')`), поскольку сервер по замыслу
+(`kill -9 $(pgrep -f 'twserver/bin/twserver')`), поскольку сервер по замыслу
 игнорирует SIGINT/SIGTERM.
 
 В Windows то же самое делает `run.cmd` с идентичным числовым меню. Если
@@ -56,11 +56,11 @@ Windows Terminal: его вкладка консоли (с меню) остаё�
 ```bash
 # Сборка и запуск сервера
 cd twserver
-go build -o bin/server ./cmd/server/
-./bin/server -config config.json
+go build -o bin/twserver ./cmd/server/
+./bin/twserver -config config.json
 
 # Запуск клиентов в отдельных терминалах
-cd ../twclients/golang && go build -o bin/client ./cmd/client/ && ./bin/client --name GoClient --config config.json
+cd ../twclients/golang && go build -o bin/twclient ./cmd/client/ && ./bin/twclient --name GoClient --config config.json
 cd ../twclients/python && uv run python main.py --name PythonClient --config config.json
 cd ../twclients/csharp && dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name CSharpClient --config config.json --strategy simple
 ```
@@ -81,7 +81,7 @@ tw/
 │   ├── internal/
 │   │   ├── server/           # HTTP-хендлеры, WebSocket, Round Manager, загрузка конфига
 │   │   └── game/             # Игровой движок (состояние, действия, разрешение)
-│   └── bin/server            # Собранный бинарник
+│   └── bin/twserver            # Собранный бинарник
 └── twclients/                # Внешние клиенты игры
     ├── README.md
     ├── README.rus.md
@@ -207,7 +207,7 @@ ws://localhost:8080/ws?token=ВАШ_ТОКЕН
 # Go
 cd twclients/golang
 for i in 1 2 3 4 5; do
-  nohup ./bin/client --name "GoClient$i" &
+  nohup ./bin/twclient --name "GoClient$i" &
 done
 
 # Python
@@ -319,7 +319,7 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 
 | Ошибка | Решение |
 |--------|---------|
-| `Connection refused` | Сервер не запущен: `./bin/server -config config.json` |
+| `Connection refused` | Сервер не запущен: `./bin/twserver -config config.json` |
 | `401 Unauthorized` | Токен истёк. Перезапустите клиента. |
 | `Stale turn` | Клиент слишком медленный. Нормально при нагрузке. |
 | `Not enough energy` | Стратегия пытается действие без энергии. Используйте `pass`. |

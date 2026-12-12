@@ -129,13 +129,13 @@ dotnet run -- --config config.json
 ```bash
 cd twclients/golang
 go mod tidy
-go build -o bin/client ./cmd/client/
-./bin/client --name MyBot --config config.json
+go build -o bin/twclient ./cmd/client/
+./bin/twclient --name MyBot --config config.json
 ```
 
 Or with command-line arguments:
 ```bash
-./bin/client --server http://localhost:8080 --name "MyBot" --log-level DEBUG
+./bin/twclient --server http://localhost:8080 --name "MyBot" --log-level DEBUG
 ```
 
 ## Running All Clients
@@ -166,7 +166,7 @@ count is not a separate config parameter). With the default
 # Go
 cd twclients/golang
 for i in 1 2 3 4 5; do
-  nohup ./bin/client --name "GoClient$i" &
+  nohup ./bin/twclient --name "GoClient$i" &
 done
 
 # Python
@@ -322,7 +322,7 @@ not play an algorithm the configuration did not ask for.
 ```
 ERROR: Failed to connect to server: Connection refused
 ```
-**Fix:** Make sure the server is running: `./bin/server -config config.json`
+**Fix:** Make sure the server is running: `./bin/twserver -config config.json`
 
 ### Invalid token
 ```
@@ -355,7 +355,7 @@ To test, start the server and connect all three clients simultaneously:
 ```bash
 # Terminal 1: server
 cd twserver
-./bin/server -config config.json
+./bin/twserver -config config.json
 
 # Terminal 2: Python client
 cd twclients/python
@@ -367,7 +367,7 @@ dotnet run -- --server http://localhost:8080 --name "CSBot"
 
 # Terminal 4: Go client
 cd twclients/golang
-./bin/client --server http://localhost:8080 --name "GoBot"
+./bin/twclient --server http://localhost:8080 --name "GoBot"
 ```
 
 All three clients should register, receive game state, send actions, and wait for the match to end.

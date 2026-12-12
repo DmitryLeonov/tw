@@ -3,5 +3,5 @@ set -e
 cd "$(dirname "$0")"
 echo "=== Building Territory Wars Go client ==="
 mkdir -p bin
-go build -o bin/client ./cmd/client
-echo "Done: bin/client"
+go build -o bin/twclient ./cmd/client
+echo "Done: bin/twclient"

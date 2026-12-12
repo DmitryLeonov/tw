@@ -129,13 +129,13 @@ dotnet run -- --config config.json
 ```bash
 cd twclients/golang
 go mod tidy
-go build -o bin/client ./cmd/client/
-./bin/client --name MyBot --config config.json
+go build -o bin/twclient ./cmd/client/
+./bin/twclient --name MyBot --config config.json
 ```
 
 Или с аргументами командной строки:
 ```bash
-./bin/client --server http://localhost:8080 --name "MyBot" --log-level DEBUG
+./bin/twclient --server http://localhost:8080 --name "MyBot" --log-level DEBUG
 ```
 
 ## Запуск всех клиентов
@@ -167,7 +167,7 @@ go build -o bin/client ./cmd/client/
 # Go
 cd twclients/golang
 for i in 1 2 3 4 5; do
-  nohup ./bin/client --name "GoClient$i" &
+  nohup ./bin/twclient --name "GoClient$i" &
 done
 
 # Python
@@ -324,7 +324,7 @@ func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy
 ```
 ERROR: Failed to connect to server: Connection refused
 ```
-**Решение:** Убедитесь, что сервер запущен: `./bin/server -config config.json`
+**Решение:** Убедитесь, что сервер запущен: `./bin/twserver -config config.json`
 
 ### Invalid token
 ```
@@ -357,7 +357,7 @@ ERROR: Action rejected: target is outside the map
 ```bash
 # Терминал 1: сервер
 cd twserver
-./bin/server -config config.json
+./bin/twserver -config config.json
 
 # Терминал 2: Python клиент
 cd twclients/python
@@ -369,7 +369,7 @@ dotnet run -- --server http://localhost:8080 --name "CSBot"
 
 # Терминал 4: Go клиент
 cd twclients/golang
-./bin/client --server http://localhost:8080 --name "GoBot"
+./bin/twclient --server http://localhost:8080 --name "GoBot"
 ```
 
 Все три клиента должны зарегистрироваться, получать состояние игры, отправлять действия и дождаться завершения матча.

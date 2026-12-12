@@ -11,8 +11,8 @@
 
 ```bash
 go mod tidy
-go build -o bin/server ./cmd/server/
-./bin/server -config config.json
+go build -o bin/twserver ./cmd/server/
+./bin/twserver -config config.json
 ```
 
 Переменные окружения переопределяют значения из config.json:

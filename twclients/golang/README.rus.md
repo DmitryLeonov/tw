@@ -70,10 +70,10 @@ cd twclients/golang
 go mod tidy
 
 # Соберите клиент
-go build -o bin/client ./cmd/client/
+go build -o bin/twclient ./cmd/client/
 
 # Запустите его
-./bin/client
+./bin/twclient
 ```
 
 ## Использование
@@ -82,25 +82,25 @@ go build -o bin/client ./cmd/client/
 
 ```bash
 # Использовать конфиг по умолчанию (config.json)
-./bin/client
+./bin/twclient
 
 # Указать URL сервера
-./bin/client --server http://localhost:8080
+./bin/twclient --server http://localhost:8080
 
 # Указать имя игрока
-./bin/client --name MyBot
+./bin/twclient --name MyBot
 
 # Указать файл конфига
-./bin/client --config my-config.json
+./bin/twclient --config my-config.json
 
 # Установить уровень логирования
-./bin/client --log-level DEBUG
+./bin/twclient --log-level DEBUG
 ```
 
 ### Все флаги
 
 ```
-./bin/client --help
+./bin/twclient --help
 
 Flags:
   --config string    Путь к JSON-файлу конфига (default "config.json")
@@ -145,7 +145,7 @@ Flags:
 
 ```bash
 # Это переопределит player_name из config.json
-./bin/client --name OverrideName --log-level DEBUG
+./bin/twclient --name OverrideName --log-level DEBUG
 ```
 
 ## Как написать собственную стратегию
@@ -280,8 +280,8 @@ Error: join request failed: Post "http://localhost:8080/api/v1/join": dial tcp 1
 
 ```bash
 cd twserver
-go build -o bin/server ./cmd/server/
-./bin/server -config config.json
+go build -o bin/twserver ./cmd/server/
+./bin/twserver -config config.json
 ```
 
 ### Unauthorized Error
@@ -325,7 +325,7 @@ level=ERROR msg="invalid configuration" error="unknown strategy \"my-strat\" (av
 Запустите с `--log-level DEBUG` для подробного вывода:
 
 ```bash
-./bin/client --log-level DEBUG
+./bin/twclient --log-level DEBUG
 ```
 
 Это показывает каждое решение, отправку действия и разрешение хода.

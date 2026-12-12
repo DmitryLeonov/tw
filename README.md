@@ -42,7 +42,7 @@ stale binaries. Once the server answers `/health`, the viewer is opened in the
 default browser (`http://localhost:8080`); disable this with `--no-browser`.
 If a server from a previous session is still listening on
 :8080, the script exits with an error — stop the old one first
-(`kill -9 $(pgrep -f 'twserver/bin/server')`), since the server ignores
+(`kill -9 $(pgrep -f 'twserver/bin/twserver')`), since the server ignores
 SIGINT/SIGTERM by design.
 
 On Windows, `run.cmd` does the same and offers the identical numbered menu.
@@ -56,11 +56,11 @@ Without `wt`, each process gets its own console window.
 ```bash
 # Build and start server
 cd twserver
-go build -o bin/server ./cmd/server/
-./bin/server -config config.json
+go build -o bin/twserver ./cmd/server/
+./bin/twserver -config config.json
 
 # Start clients in separate terminals
-cd ../twclients/golang && go build -o bin/client ./cmd/client/ && ./bin/client --name GoClient --config config.json
+cd ../twclients/golang && go build -o bin/twclient ./cmd/client/ && ./bin/twclient --name GoClient --config config.json
 cd ../twclients/python && uv run python main.py --name PythonClient --config config.json
 cd ../twclients/csharp && dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name CSharpClient --config config.json --strategy simple
 ```
@@ -81,7 +81,7 @@ tw/
 │   ├── internal/
 │   │   ├── server/           # HTTP handlers, WebSocket, Round Manager, config loading
 │   │   └── game/             # Game engine (state, actions, resolution)
-│   └── bin/server            # Built binary
+│   └── bin/twserver            # Built binary
 └── twclients/                # External game clients
     ├── README.md
     ├── README.rus.md
@@ -207,7 +207,7 @@ count is not a separate config parameter). With the default
 # Go
 cd twclients/golang
 for i in 1 2 3 4 5; do
-  nohup ./bin/client --name "GoClient$i" &
+  nohup ./bin/twclient --name "GoClient$i" &
 done
 
 # Python
@@ -319,7 +319,7 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 
 | Error | Fix |
 |-------|-----|
-| `Connection refused` | Server not running: `./bin/server -config config.json` |
+| `Connection refused` | Server not running: `./bin/twserver -config config.json` |
 | `401 Unauthorized` | Token expired. Restart client. |
 | `Stale turn` | Client too slow. Normal under load. |
 | `Not enough energy` | Strategy tries action without energy. Use `pass`. |

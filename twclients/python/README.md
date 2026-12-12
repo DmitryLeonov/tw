@@ -257,8 +257,8 @@ Connection error: Connection refused
 **Fix**: Ensure the server is running:
 ```bash
 cd twserver
-go build -o bin/server ./cmd/server/
-./bin/server -config config.json
+go build -o bin/twserver ./cmd/server/
+./bin/twserver -config config.json
 ```
 
 ### Token Unauthorized

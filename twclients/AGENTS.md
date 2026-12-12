@@ -742,14 +742,14 @@ join-ответа (api-spec §3), а не из захардкоженного `/
 Клиенты запускаются по паттерну build-then-execute, а не через
 `go run` / `dotnet run`:
 
-- Go: сборка `go build -o bin/client ./cmd/client`, запуск
-  `./bin/client --name Name --config config.json`.
+- Go: сборка `go build -o bin/twclient ./cmd/client`, запуск
+  `./bin/twclient --name Name --config config.json`.
 - Python: интерпретируемый запуск `uv run python main.py --name Name --config config.json`.
 - C#: публикация `dotnet publish -c Release`, запуск
   `dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name Name --config config.json`.
 
 Индивидуальные `run.sh` клиентов следуют тому же паттерну: Go-клиент
-запускает заранее собранный `./bin/client` (сборка — `build.sh`), C#-клиент —
+запускает заранее собранный `./bin/twclient` (сборка — `build.sh`), C#-клиент —
 опубликованный DLL (сборка `build.sh` = `dotnet publish`), Python-клиент —
 `uv run python main.py`. Корневой `run.sh` сам выполняет сборки перед
 запуском клиентов.

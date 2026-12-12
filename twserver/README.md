@@ -11,8 +11,8 @@ A small Go server for a turn-based, simultaneous-action territory game. Students
 
 ```bash
 go mod tidy
-go build -o bin/server ./cmd/server/
-./bin/server -config config.json
+go build -o bin/twserver ./cmd/server/
+./bin/twserver -config config.json
 ```
 
 Environment variables override config.json values:

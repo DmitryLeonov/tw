@@ -83,7 +83,7 @@ dotnet run -- --strategy Simple
 # Go clients
 cd twclients/golang
 for i in 1 2 3 4 5; do
-  nohup ./bin/client --name "GoClient$i" &
+  nohup ./bin/twclient --name "GoClient$i" &
 done
 
 # Python clients

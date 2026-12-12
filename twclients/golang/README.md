@@ -70,10 +70,10 @@ cd twclients/golang
 go mod tidy
 
 # Build the client
-go build -o bin/client ./cmd/client/
+go build -o bin/twclient ./cmd/client/
 
 # Run it
-./bin/client
+./bin/twclient
 ```
 
 ## Usage
@@ -82,25 +82,25 @@ go build -o bin/client ./cmd/client/
 
 ```bash
 # Use default config (config.json)
-./bin/client
+./bin/twclient
 
 # Specify server URL
-./bin/client --server http://localhost:8080
+./bin/twclient --server http://localhost:8080
 
 # Specify player name
-./bin/client --name MyBot
+./bin/twclient --name MyBot
 
 # Specify config file
-./bin/client --config my-config.json
+./bin/twclient --config my-config.json
 
 # Set log level
-./bin/client --log-level DEBUG
+./bin/twclient --log-level DEBUG
 ```
 
 ### All Flags
 
 ```
-./bin/client --help
+./bin/twclient --help
 
 Flags:
   --config string    Path to config JSON file (default "config.json")
@@ -145,7 +145,7 @@ Command-line flags override config file values:
 
 ```bash
 # This overrides player_name from config.json
-./bin/client --name OverrideName --log-level DEBUG
+./bin/twclient --name OverrideName --log-level DEBUG
 ```
 
 ## How to Write Custom Strategies
@@ -279,8 +279,8 @@ Error: join request failed: Post "http://localhost:8080/api/v1/join": dial tcp 1
 
 ```bash
 cd twserver
-go build -o bin/server ./cmd/server/
-./bin/server -config config.json
+go build -o bin/twserver ./cmd/server/
+./bin/twserver -config config.json
 ```
 
 ### Unauthorized Error
@@ -324,7 +324,7 @@ The client loads the entire game state (all cells) into memory each turn. For a 
 Run with `--log-level DEBUG` for verbose output:
 
 ```bash
-./bin/client --log-level DEBUG
+./bin/twclient --log-level DEBUG
 ```
 
 This shows every decision, action submission, and turn resolution.
