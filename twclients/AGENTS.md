@@ -410,7 +410,8 @@ Log file: `logs_dir/player_name.log`.
 
 **Правило:** Все три клиента реализуют re-join. Фактические строки ошибок
 `Join` от сервера: `match is full`, `game stopped — restart to play
-again`, `player name "..." already registered as ...` (см. api-spec §3).
+again`, `player name "..." already registered as ...`, `game already
+started — new players can join only before the start` (см. api-spec §3).
 Go и C# дополнительно (защитно) матчат устаревшую строку
 `registration is closed`, которую текущий сервер не возвращает — она
 оставлена для совместимости со старыми версиями сервера. Совпадение с

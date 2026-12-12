@@ -27,6 +27,9 @@ func TestIsFatalJoinError(t *testing.T) {
 		`join failed with status 409: {"error":"game stopped — restart to play again"}`,
 		`join failed with status 409: {"error":"match is full"}`,
 		`join failed with status 409: {"error":"player name \"Alice\" already registered as p01"}`,
+		// Reachable on re-join when the HTTP state check also failed
+		// (audit #94 — no client matched this string before).
+		`join failed with status 409: {"error":"game already started — new players can join only before the start"}`,
 		// Legacy string kept for older servers.
 		`join failed with status 409: {"error":"registration is closed"}`,
 	}

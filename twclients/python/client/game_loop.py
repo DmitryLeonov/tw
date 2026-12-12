@@ -196,7 +196,8 @@ class GameLoop:
                 # Fatal re-join rejections (twclients/AGENTS §13.2): the
                 # server will not accept this client again in this match.
                 if ("game stopped" in message or "match is full" in message
-                        or "already registered" in message):
+                        or "already registered" in message
+                        or "game already started" in message):
                     logger.info("Cannot re-join: %s", exc)
                     return None
                 # Anything else (network error, timeout, transient 5xx)

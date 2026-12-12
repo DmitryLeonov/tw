@@ -185,7 +185,8 @@ func isFatalJoinError(errStr string) bool {
 	return strings.Contains(errStr, "registration is closed") ||
 		strings.Contains(errStr, "game stopped") ||
 		strings.Contains(errStr, "match is full") ||
-		strings.Contains(errStr, "already registered")
+		strings.Contains(errStr, "already registered") ||
+		strings.Contains(errStr, "game already started")
 }
 
 // runOnConnection runs the game loop on a single WebSocket connection.

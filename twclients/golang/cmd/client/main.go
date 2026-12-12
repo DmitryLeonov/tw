@@ -98,8 +98,16 @@ func main() {
 	client.SetTimeout(httpTimeout)
 	defer client.Close()
 
-	// Create strategy.
-	strat := createStrategy(cfg.Strategy, logger)
+	// Create strategy. An unknown name is a configuration error — exit 1
+	// like the Python/C# clients instead of silently downgrading to
+	// simple, which would run an algorithm the student did not write
+	// (audit #94).
+	strat, err := createStrategy(cfg.Strategy, logger)
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
+		client.Close()
+		os.Exit(1)
+	}
 
 	// Create and run game loop.
 	loop := game.NewWithLogger(client, strat, logger, cfg.MaxRetries)
@@ -167,13 +175,15 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return ctx, cancel
 }
 
-// createStrategy instantiates a strategy based on the config.
-func createStrategy(strategyName string, logger *slog.Logger) strategy.Strategy {
+// createStrategy instantiates a strategy based on the config. An unknown
+// strategy name is an error, not something to silently fall back from:
+// the client must not play a strategy the configuration did not ask for
+// (parity with Python's build_strategy, audit #94).
+func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy, error) {
 	switch strings.ToLower(strategyName) {
 	case "simple":
-		return strategy.NewSimpleStrategy(logger)
+		return strategy.NewSimpleStrategy(logger), nil
 	default:
-		logger.Warn("unknown strategy, falling back to simple", "strategy", strategyName)
-		return strategy.NewSimpleStrategy(logger)
+		return nil, fmt.Errorf("unknown strategy %q (available: \"simple\")", strategyName)
 	}
 }

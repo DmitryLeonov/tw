@@ -201,7 +201,8 @@ public class GameApiClient : IDisposable
         message.Contains("registration is closed") ||
         message.Contains("game stopped") ||
         message.Contains("match is full") ||
-        message.Contains("already registered");
+        message.Contains("already registered") ||
+        message.Contains("game already started");
 
     /// <summary>
     /// Connects a WebSocket to the server for action submission.

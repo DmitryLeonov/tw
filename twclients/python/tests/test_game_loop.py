@@ -424,3 +424,19 @@ def test_run_game_closes_client_on_unknown_strategy(monkeypatch):
 
     assert code == 1
     assert created["client"].closed
+
+
+def test_reconnect_exits_when_join_reports_game_already_started():
+    """Audit #94: the server rejects joins after the match started
+    (server.go Join); no client matched this fatal string — the client
+    kept re-joining until max_reconnects instead of exiting gracefully."""
+    api = FakeApi(state_raises=True, join_error=(
+        'join failed with status 409: {"error":"game already started — '
+        'new players can join only before the start"}'
+    ))
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert result is None
+    assert api.connects == 0
