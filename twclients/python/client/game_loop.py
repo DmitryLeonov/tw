@@ -50,13 +50,31 @@ class GameLoop:
         self.strategy = strategy
         self.max_retries = max_retries
         self._ws = None
+        # Reconnect attempts made since the last turn progress (see
+        # _note_progress). Instance state, not a local of run(): _recover
+        # must be able to carry the count across call sites, otherwise a
+        # connection that reconnects cleanly but never lets a turn resolve
+        # resets the budget on every iteration (audit #128).
+        self._reconnects = 0
+        self._last_progress_turn: Optional[int] = None
+
+    def _note_progress(self, observation: Observation) -> None:
+        """Reset the reconnect budget only when the turn actually advanced.
+
+        Parity with the Go client (loop.go resets on turn growth) and the
+        C# client (resolves the turn): a reconnect that leaves the turn
+        where it was is not evidence of a healthy connection, so it must
+        keep counting towards max_reconnects (AGENTS §13.1, audit #128).
+        """
+        if self._last_progress_turn is None or observation.turn > self._last_progress_turn:
+            self._last_progress_turn = observation.turn
+            self._reconnects = 0
 
     async def run(self) -> None:
         """Main game loop — simplified: connect → observe → decide → submit → repeat."""
         logger.info("Starting game loop")
 
         max_reconnects = self.max_retries
-        reconnects = 0
 
         # Everything from the first connect on must run inside the
         # try/finally: a failing initial connect() used to skip the
@@ -69,13 +87,14 @@ class GameLoop:
             observation = await self._wait_for_observation()
             if observation is DISCONNECTED:
                 logger.warning("Connection lost before the first observation")
-                observation = await self._recover(reconnects, max_reconnects)
+                observation = await self._recover(max_reconnects)
                 if observation is None:
                     return
             elif observation is None:
                 logger.error("Failed to receive initial observation")
                 return
 
+            self._note_progress(observation)
             logger.info(
                 "Initial state: turn=%d score=%d energy=%d cells=%d",
                 observation.turn,
@@ -99,10 +118,10 @@ class GameLoop:
                 success = await self.api_client.submit_action(msg)
                 if not success:
                     logger.error("Failed to submit action — reconnecting")
-                    observation = await self._recover(reconnects, max_reconnects)
+                    observation = await self._recover(max_reconnects)
                     if observation is None:
                         return
-                    reconnects = 0
+                    self._note_progress(observation)
                     continue
 
                 logger.info(
@@ -116,10 +135,10 @@ class GameLoop:
                 next_obs = await self._wait_for_observation()
                 if next_obs is DISCONNECTED:
                     logger.warning("Connection lost — attempting recovery")
-                    observation = await self._recover(reconnects, max_reconnects)
+                    observation = await self._recover(max_reconnects)
                     if observation is None:
                         return
-                    reconnects = 0
+                    self._note_progress(observation)
                     continue
                 if next_obs is None:
                     # Event timeout, ws is alive — keep the previous
@@ -129,6 +148,7 @@ class GameLoop:
                     continue
 
                 observation = next_obs
+                self._note_progress(observation)
 
                 logger.info(
                     "Turn %d complete: score=%d energy=%d game_over=%s",
@@ -145,7 +165,7 @@ class GameLoop:
         finally:
             await self.api_client.close()
 
-    async def _recover(self, reconnects: int, max_reconnects: int) -> Optional[Observation]:
+    async def _recover(self, max_reconnects: int) -> Optional[Observation]:
         """Reconnect until a fresh Observation arrives (audit #87).
 
         _reconnect returns the result of _wait_for_observation, which may
@@ -153,12 +173,15 @@ class GameLoop:
         while waiting. Callers used to check only for None and then read
         .game_over/.turn on the sentinel — AttributeError instead of a
         retry. Every attempt, including the ones that end DISCONNECTED,
-        counts against max_reconnects. Returns the Observation, or None
-        when the loop must stop.
+        counts against max_reconnects. The counter lives on the instance
+        and is reset only by _note_progress, so attempts accumulate across
+        call sites — a connection that keeps dying without turn progress
+        reaches the cap instead of churning forever (audit #128).
+        Returns the Observation, or None when the loop must stop.
         """
         while True:
-            reconnects += 1
-            if reconnects >= max_reconnects:
+            self._reconnects += 1
+            if self._reconnects >= max_reconnects:
                 logger.info("Max reconnects reached (%d), stopping", max_reconnects)
                 return None
             observation = await self._reconnect()

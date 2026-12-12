@@ -10,11 +10,11 @@ from client.models import Action, Event, JoinResponse, Observation
 from main import setup_logging
 
 
-def make_observation(game_over: bool = False) -> Observation:
+def make_observation(game_over: bool = False, turn: int = 1) -> Observation:
     return Observation(
         match_id="m1",
         player_id="p1",
-        turn=1,
+        turn=turn,
         game_over=game_over,
         width=40,
         height=40,
@@ -149,7 +149,7 @@ def test_recover_backoff_between_retries(monkeypatch):
                   join_error="join request failed: connection refused")
     loop = DeadLoop(api_client=api, strategy=None)
 
-    result = asyncio.run(loop._recover(0, 3))
+    result = asyncio.run(loop._recover(3))
 
     assert result is None  # stopped at max_reconnects
     # Two failed attempts before the cap, each followed by one backoff.
@@ -396,6 +396,123 @@ def test_recovery_survives_second_disconnect(monkeypatch):
     asyncio.run(loop.run())  # must not raise
 
     assert api.connects == 3  # initial + two recovery attempts
+
+
+class FlappingApi:
+    """Fake API whose WebSocket dies right after delivering the observation
+    of a turn that never advances: every reconnect succeeds, no progress."""
+
+    player_name = "StudentBot"
+
+    def __init__(self):
+        self._ws = object()
+        self.connects = 0
+        self._receives = 0
+
+    async def connect(self):
+        self.connects += 1
+        self._ws = object()
+        return self._ws
+
+    async def submit_action(self, action_message):
+        return True
+
+    async def receive_event(self, timeout=None):
+        self._receives += 1
+        if self.connects > 10:
+            # Safety net: the old code churned forever, so end the game and
+            # let the assertion report the missing cap instead of hanging.
+            return Event(type="OBSERVATION", turn=1,
+                         observation=make_observation(game_over=True))
+        if self._receives % 2 == 1:
+            return Event(type="OBSERVATION", turn=1, observation=make_observation())
+        self._ws = None  # the fresh connection died before the turn resolved
+        return None
+
+    def get_observation(self):
+        return make_observation()  # token still valid, turn unchanged
+
+    def get_leaderboard(self):
+        return {"status": {"turn": 1}, "leaderboard": []}
+
+    async def close(self):
+        pass
+
+
+def test_flapping_connection_stops_at_max_reconnects(monkeypatch):
+    """Audit #128: the reconnect counter was reset after every successful
+    _recover, so a connection that reconnects cleanly but never lets a turn
+    resolve churned forever — max_reconnects was unreachable, unlike Go
+    (resets on turn progress) and C# (resets when the turn resolves)."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
+    api = FlappingApi()
+    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=4)
+
+    asyncio.run(loop.run())  # must return, not spin
+
+    # initial connect + 3 recovery attempts; the 4th is refused by the cap
+    assert api.connects == 4, f"reconnected {api.connects} times, want 4"
+
+
+class ScriptedFlapApi:
+    """Fake API replaying a script of "obsN" (observation of turn N) and
+    "die" (the connection is lost) markers."""
+
+    player_name = "StudentBot"
+
+    def __init__(self, script):
+        self._script = list(script)
+        self._ws = object()
+        self.connects = 0
+        self.turn = 1
+        self.game_over = False
+
+    async def connect(self):
+        self.connects += 1
+        self._ws = object()
+        return self._ws
+
+    async def submit_action(self, action_message):
+        return True
+
+    async def receive_event(self, timeout=None):
+        item = self._script.pop(0) if self._script else None
+        if item is None:
+            return None
+        if item == "die":
+            self._ws = None
+            return None
+        if item == "over":
+            self.game_over = True
+            return Event(type="GAME_OVER", turn=self.turn, message="game over")
+        self.turn = int(item[3:])
+        return Event(type="OBSERVATION", turn=self.turn,
+                     observation=make_observation(turn=self.turn))
+
+    def get_observation(self):
+        return make_observation(turn=self.turn, game_over=self.game_over)
+
+    def get_leaderboard(self):
+        return {"status": {"turn": self.turn}, "leaderboard": []}
+
+    async def close(self):
+        pass
+
+
+def test_turn_progress_refills_reconnect_budget(monkeypatch):
+    """Audit #128, the other half: only a reconnect WITHOUT turn progress
+    counts. A client that loses the socket several times during a match
+    that keeps advancing must survive — the budget refills on progress,
+    exactly as in the Go and C# clients."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
+    api = ScriptedFlapApi(["obs1", "die", "obs2", "die", "obs3", "die", "obs4", "over"])
+    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=2)
+
+    asyncio.run(loop.run())
+
+    # 3 disconnects with max_retries=2: survivable because every recovery
+    # was followed by a turn that advanced.
+    assert api.connects == 4  # initial + 3 recoveries
 
 
 def test_event_timeout_keeps_previous_observation():
