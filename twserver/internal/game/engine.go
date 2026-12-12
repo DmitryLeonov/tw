@@ -579,7 +579,17 @@ func (e *Engine) Leaderboard() []PublicPlayer {
 		if out[i].Territory != out[j].Territory {
 			return out[i].Territory > out[j].Territory
 		}
-		return out[i].Score > out[j].Score
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		// Final tie-break: equal Territory and Score must still produce one
+		// deterministic order (alphabetical by name, then ID) — otherwise
+		// leaderboard, /api/v1/leaderboard and results files shuffle between
+		// calls (audit #108).
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
 	})
 	return out
 }

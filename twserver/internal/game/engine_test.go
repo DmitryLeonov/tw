@@ -487,6 +487,40 @@ func TestLeaderboard_SortedByScore(t *testing.T) {
 	}
 }
 
+// TestLeaderboard_EqualScoresSortedByName: with equal Territory and Score
+// the order must be alphabetical (then by ID) — without a final tie-break
+// the result follows map iteration order, so leaderboard, /api/v1/leaderboard
+// and results files were not reproducible between calls (audit #108).
+func TestLeaderboard_EqualScoresSortedByName(t *testing.T) {
+	e := NewEngine(Config{
+		MaxPlayers: 6,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	for _, name := range []string{"Zoe", "Amy", "Yuri", "Bob", "Xena", "Carl"} {
+		if _, err := e.Join(name); err != nil {
+			t.Fatalf("join %s: %v", name, err)
+		}
+	}
+	want := []string{"Amy", "Bob", "Carl", "Xena", "Yuri", "Zoe"}
+
+	// Join order was scrambled and map iteration is random: one call can
+	// pass by luck, so require the order to be stable across many calls.
+	for i := 0; i < 50; i++ {
+		lb := e.Leaderboard()
+		if len(lb) != len(want) {
+			t.Fatalf("expected %d players, got %d", len(want), len(lb))
+		}
+		for j, p := range lb {
+			if p.Name != want[j] {
+				t.Fatalf("iteration %d: rank %d is %s, want %s (order not deterministic)", i, j, p.Name, want[j])
+			}
+		}
+	}
+}
+
 func TestResults_EmptyBeforeResolution(t *testing.T) {
 	e := newTestEngine(t)
 	e.Join("Alice")
