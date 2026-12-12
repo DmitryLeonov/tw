@@ -133,7 +133,7 @@ else
   "width": 40,
   "height": 40,
   "turn_delay": "1s",
-  "bots": { "enabled": false }
+  "bots_enabled": false
 }
 EOF
   nohup "$SERVER_BIN" -config /tmp/server_nobots.json &

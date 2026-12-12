@@ -128,7 +128,7 @@ if "%RUN_BOTS%"=="true" (
     echo Server started [bots enabled]
 ) else (
     set "SERVER_CONFIG=%TEMP%\server_nobots.json"
-    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots": { "enabled": false } } > "!SERVER_CONFIG!"
+    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots_enabled": false } > "!SERVER_CONFIG!"
     echo Server started [no bots -- clients play]
 )
 if "!USE_WT!"=="true" (
