@@ -237,3 +237,51 @@ func TestStartGame_FinishedMatchRefused(t *testing.T) {
 		t.Errorf("Join after restart must be accepted: %v", err)
 	}
 }
+
+// TestPause_DoesNotLeakIntoNextMatch (audit #82): pause is match-scoped.
+// StopGame tears the match down, so the paused flag must not survive into
+// the next one — pause → stop → start has to produce a running match, not
+// one frozen until an explicit resume.
+func TestPause_DoesNotLeakIntoNextMatch(t *testing.T) {
+	srv := newLifecycleTestServer(t)
+	engine := srv.engine
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+
+	// Let a couple of turns resolve, then pause and confirm the freeze.
+	deadline := time.Now().Add(2 * time.Second)
+	for engine.Turn() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if engine.Turn() == 0 {
+		t.Fatal("turns did not advance before pause")
+	}
+	srv.Pause()
+	time.Sleep(50 * time.Millisecond)
+	frozen := engine.Turn()
+	time.Sleep(400 * time.Millisecond)
+	if engine.Turn() != frozen {
+		t.Fatalf("turn advanced during pause: %d -> %d", frozen, engine.Turn())
+	}
+
+	srv.StopGame()
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("rejoin: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("restart: started=%v err=%v", started, err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for engine.Turn() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if engine.Turn() == 0 {
+		t.Fatal("new match after pause→stop→start started paused: turn stayed 0")
+	}
+}

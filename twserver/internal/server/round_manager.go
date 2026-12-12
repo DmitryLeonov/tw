@@ -857,9 +857,13 @@ func (rm *RoundManager) Stop() {
 func (rm *RoundManager) Restart() {
 	ctx, cancel := context.WithCancel(context.Background())
 	rm.setLoopContext(ctx, cancel)
+	rm.mu.Lock()
+	// Pause is match-scoped (audit #82): StopGame tears the match down,
+	// so a pause from the previous match must not freeze the next one.
+	// The new run() reads this flag on its first iteration.
+	rm.paused = false
 	// Fresh ready channel with the Once re-armed: the closing run() must be
 	// able to signal the new loop, and a stale close must never panic.
-	rm.mu.Lock()
 	rm.ready = make(chan struct{})
 	rm.readyOnce = sync.Once{}
 	rm.mu.Unlock()
@@ -949,19 +953,9 @@ func (rm *RoundManager) Ready() <-chan struct{} {
 // Reset stops the event loop and restarts it with a fresh context.
 // Used by the "stop" command to fully halt turn processing.
 func (rm *RoundManager) Reset() {
-	// Cancel current context — run() exits via ctx.Done().
-	rm.cancelLoopContext()
-	rm.wg.Wait()
-
-	// Recreate ready channel — the old one is already closed.
-	rm.mu.Lock()
-	rm.ready = make(chan struct{})
-	rm.readyOnce = sync.Once{}
-	rm.mu.Unlock()
-
-	// Create a fresh context and restart the run loop.
-	ctx, cancel := context.WithCancel(context.Background())
-	rm.setLoopContext(ctx, cancel)
-	rm.wg.Add(1)
-	go rm.run()
+	// Same semantics as Stop+Restart (and reuses them, so the match-scoped
+	// state Restart clears — paused, ready — cannot drift between the two
+	// restart paths).
+	rm.Stop()
+	rm.Restart()
 }
