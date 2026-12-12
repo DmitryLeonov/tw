@@ -60,6 +60,7 @@ func TestConsole_EnterAfterGameOverStopsServer(t *testing.T) {
 		Height:     10,
 	})
 	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
 	defer srv.Shutdown()
 
 	// The engine never advances turns with no registered players, so the
@@ -156,6 +157,7 @@ func TestConsole_EnterBeforeGameOverIsNoOp(t *testing.T) {
 		Height:     10,
 	})
 	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
 	defer srv.Shutdown()
 
 	if _, err := engine.Join("P1"); err != nil {

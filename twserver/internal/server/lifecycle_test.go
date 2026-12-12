@@ -22,6 +22,9 @@ func newLifecycleTestServer(t *testing.T) *Server {
 		Height:     10,
 	})
 	srv := New(engine)
+	// The concurrency tests below run matches to completion; keep their
+	// results files out of the package directory (audit #81).
+	srv.rounds.SetResultsDir(t.TempDir())
 	t.Cleanup(srv.Shutdown)
 	return srv
 }
@@ -138,6 +141,7 @@ func TestBotManager_ConcurrentShutdownResetContext(t *testing.T) {
 	gameStarted := make(chan struct{})
 	close(gameStarted)
 	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
 	defer rm.Shutdown()
 
 	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 3})
