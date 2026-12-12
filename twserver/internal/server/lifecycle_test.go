@@ -1,9 +1,15 @@
 package server
 
 import (
+	"bytes"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -303,5 +309,242 @@ func TestNoDeadLifecycleAPIs(t *testing.T) {
 		if _, ok := c.typ.MethodByName("ResetGameStarted"); ok {
 			t.Errorf("%s.ResetGameStarted is dead code and must not exist", c.what)
 		}
+	}
+}
+
+// --- Results record for stopped matches (audit #104) ---
+
+// newResultsTestServer builds a server whose results files land in a fresh
+// temp dir the test can inspect.
+func newResultsTestServer(t *testing.T, maxTurns int) (*Server, string) {
+	t.Helper()
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   maxTurns,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	resultsDir := t.TempDir()
+	srv.rounds.SetResultsDir(resultsDir)
+	t.Cleanup(srv.Shutdown)
+	return srv, resultsDir
+}
+
+// saveCounter is a goroutine-safe log sink: the run() goroutine writes the
+// "Results saved to ..." line, the test reads the count. Saves are counted
+// through the log because results files are named to minute granularity
+// (results.YYMMDD.HHMM.txt), so two saves in the same minute share a name.
+type saveCounter struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *saveCounter) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+func (c *saveCounter) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Count(c.buf.String(), "Results saved to")
+}
+
+// captureSaveLog routes the package logger into a counter until stop is called.
+func captureSaveLog() (*saveCounter, func()) {
+	c := &saveCounter{}
+	old := log.Writer()
+	log.SetOutput(c)
+	return c, func() { log.SetOutput(old) }
+}
+
+func waitForSaves(c *saveCounter, want int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if c.count() >= want {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return c.count() >= want
+}
+
+func listResultsFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read results dir: %v", err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// TestStopGameDuringMatchSavesResults: any stop of a running match has to
+// leave the same results record as a match that finished on its own. Before
+// the fix StopGame reset the engine without ever calling PrintResults, so a
+// match ended through the console/API stop produced no file at all.
+func TestStopGameDuringMatchSavesResults(t *testing.T) {
+	srv, resultsDir := newResultsTestServer(t, 1000)
+	engine := srv.engine
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	if !waitEngineState(engine, func() bool { return engine.Turn() >= 2 }, 5*time.Second) {
+		t.Fatal("turns did not advance")
+	}
+	// Freeze the match and confirm the counter is stable, so the recorded
+	// turn count is checkable exactly (same pattern as audit #82's test).
+	srv.Pause()
+	time.Sleep(60 * time.Millisecond)
+	turns := engine.Turn()
+	time.Sleep(300 * time.Millisecond)
+	if engine.Turn() != turns {
+		t.Fatalf("pause did not freeze the match: turn %d -> %d", turns, engine.Turn())
+	}
+
+	saves, stopCapture := captureSaveLog()
+	srv.StopGame()
+	stopCapture()
+
+	if n := saves.count(); n != 1 {
+		t.Errorf("expected exactly 1 results save for a stopped match, got %d", n)
+	}
+	files := listResultsFiles(t, resultsDir)
+	if len(files) != 1 {
+		t.Fatalf("stopped match left %d results files, want 1", len(files))
+	}
+	content, err := os.ReadFile(filepath.Join(resultsDir, files[0]))
+	if err != nil {
+		t.Fatalf("read results file: %v", err)
+	}
+	text := string(content)
+	if !strings.Contains(text, "P1") {
+		t.Errorf("results file must contain the match players:\n%s", text)
+	}
+	want := fmt.Sprintf("Turns played: %d of %d", turns, 1000)
+	if !strings.Contains(text, want) {
+		t.Errorf("results file must record the resolved turns (%q):\n%s", want, text)
+	}
+	if !strings.Contains(text, "Game over: no") {
+		t.Errorf("a match stopped before its end must not look finished:\n%s", text)
+	}
+}
+
+// TestStopGameBeforeStartWritesNoResults: stopping during registration is not
+// the end of a game — no turns were played, so no record may be written.
+func TestStopGameBeforeStartWritesNoResults(t *testing.T) {
+	srv, resultsDir := newResultsTestServer(t, 1000)
+
+	if _, err := srv.engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	saves, stopCapture := captureSaveLog()
+	srv.StopGame()
+	stopCapture()
+
+	if n := saves.count(); n != 0 {
+		t.Errorf("stopping before the match started saved %d results files, want 0", n)
+	}
+	if files := listResultsFiles(t, resultsDir); len(files) != 0 {
+		t.Errorf("unexpected results files: %v", files)
+	}
+}
+
+// TestStopGameAfterNaturalGameOverSavesOnce: the game-over path already saved
+// the match, so StopGame must not write a second record — but the next match
+// must get its own one (Restart clears the saved marker).
+func TestStopGameAfterNaturalGameOverSavesOnce(t *testing.T) {
+	srv, _ := newResultsTestServer(t, 1)
+	engine := srv.engine
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+
+	saves, stopCapture := captureSaveLog()
+	defer stopCapture()
+
+	if !waitEngineState(engine, engine.IsGameOver, 5*time.Second) {
+		t.Fatal("game did not reach game over")
+	}
+	if !waitForSaves(saves, 1, 5*time.Second) {
+		t.Fatal("natural game over did not save results")
+	}
+
+	srv.StopGame()
+	if n := saves.count(); n != 1 {
+		t.Errorf("StopGame after a natural game over wrote a duplicate record (saves=%d)", n)
+	}
+}
+
+// TestConsecutiveStoppedMatchesEachSave: the "already saved" marker is
+// match-scoped — Restart clears it, so every stopped match leaves its own
+// record even when the previous one was saved by the stop itself.
+func TestConsecutiveStoppedMatchesEachSave(t *testing.T) {
+	srv, _ := newResultsTestServer(t, 1000)
+	engine := srv.engine
+
+	saves, stopCapture := captureSaveLog()
+	defer stopCapture()
+
+	for round := 1; round <= 2; round++ {
+		if _, err := engine.Join("P1"); err != nil {
+			t.Fatalf("round %d join: %v", round, err)
+		}
+		if started, err := srv.StartGame(); !started || err != nil {
+			t.Fatalf("round %d start: started=%v err=%v", round, started, err)
+		}
+		if !waitEngineState(engine, func() bool { return engine.Turn() >= 1 }, 5*time.Second) {
+			t.Fatalf("round %d: turns did not advance", round)
+		}
+		srv.StopGame()
+		if n := saves.count(); n != round {
+			t.Errorf("after round %d expected %d results saves, got %d", round, round, n)
+		}
+	}
+}
+
+// TestShutdownDuringMatchSavesResults: console quit ends the process, so it
+// must persist the running match's results before exiting — and stay
+// idempotent when Shutdown runs again during cleanup.
+func TestShutdownDuringMatchSavesResults(t *testing.T) {
+	srv, resultsDir := newResultsTestServer(t, 1000)
+	engine := srv.engine
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	if !waitEngineState(engine, func() bool { return engine.Turn() >= 1 }, 5*time.Second) {
+		t.Fatal("turns did not advance")
+	}
+
+	saves, stopCapture := captureSaveLog()
+	srv.Shutdown()
+	srv.Shutdown() // must not double-save
+	stopCapture()
+
+	if n := saves.count(); n != 1 {
+		t.Errorf("quitting during a running match saved %d results files, want 1", n)
+	}
+	files := listResultsFiles(t, resultsDir)
+	if len(files) != 1 {
+		t.Fatalf("stopped match left %d results files, want 1", len(files))
 	}
 }

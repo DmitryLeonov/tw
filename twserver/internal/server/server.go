@@ -147,7 +147,12 @@ func (s *Server) Shutdown() {
 
 	cancel()
 	s.botManager.Shutdown()
+	// Quitting through the console while a match is running is also a game
+	// stop, so it has to leave a results record before the process exits
+	// (audit #104). Shutdown() first brings the run loop down, so no
+	// broadcastGameOver can race with this save.
 	s.rounds.Shutdown()
+	s.rounds.SaveResultsOnStop()
 }
 
 // Stop stops the game — invalidates all tokens, disconnects clients, resets state.
@@ -191,6 +196,12 @@ func (s *Server) StopGame() {
 
 	// 3. Stop the RoundManager event loop.
 	s.rounds.Stop()
+
+	// 3b. A match stopped before its natural end must leave the same results
+	// record as one that finished on its own (audit #104). Safe here: the run
+	// loop is down, the engine has not been reset yet, and a match that ended
+	// naturally has already been saved by broadcastGameOver.
+	s.rounds.SaveResultsOnStop()
 
 	// 4. Reset engine state (single call — does NOT set stopped flag).
 	s.engine.Reset()

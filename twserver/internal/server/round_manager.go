@@ -86,6 +86,13 @@ type RoundManager struct {
 	resultsDir      string // directory for saving results files
 	gameOverHandler func() // called when game ends (max turns) — triggers full server stop
 
+	// resultsSaved records that the CURRENT match already has its results
+	// printed and saved by the game-over path (broadcastGameOver). StopGame
+	// and Shutdown use it to add the same record for a match stopped before
+	// its natural end without writing a second file (audit #104). Restart
+	// clears it together with the other match-scoped state.
+	resultsSaved bool
+
 	// actionOutcome receives the FACTUAL verdict for every action: the
 	// per-action Result produced at turn resolution (twserver/AGENTS §9)
 	// plus message-level submit rejections. BotManager routes it into the
@@ -671,8 +678,12 @@ func (rm *RoundManager) broadcastResolvedTurn(resolvedTurn int) {
 }
 
 func (rm *RoundManager) broadcastGameOver() {
-	// Print results to stdout.
+	// Print results to stdout and record that this match is saved, so a
+	// later StopGame does not write the same match twice (audit #104).
 	rm.PrintResults()
+	rm.mu.Lock()
+	rm.resultsSaved = true
+	rm.mu.Unlock()
 
 	players := rm.engine.Leaderboard()
 	for _, player := range players {
@@ -707,8 +718,19 @@ func (rm *RoundManager) PrintResults() {
 	resultsDir := rm.resultsDir
 	rm.mu.Unlock()
 
+	st := rm.engine.Status()
+
 	var sb strings.Builder
 	sb.WriteString("\n=== Game Results ===\n")
+	// Turns actually resolved by the engine (engine.turn only advances on
+	// resolution), so a match stopped early shows fewer than the configured
+	// maximum instead of looking like a finished game (audit #104).
+	sb.WriteString(fmt.Sprintf("Turns played: %d of %d\n", st.Turn, st.MaxTurns))
+	gameOver := "no"
+	if st.GameOver {
+		gameOver = "yes"
+	}
+	sb.WriteString(fmt.Sprintf("Game over: %s\n\n", gameOver))
 	sb.WriteString(fmt.Sprintf("%-4s %-20s %-8s %-8s %-10s\n", "Rank", "Name", "Territory", "Score", "Alive"))
 	sb.WriteString(strings.Repeat("-", 55) + "\n")
 	for i, p := range lb {
@@ -854,6 +876,38 @@ func (rm *RoundManager) Stop() {
 	rm.wg.Wait()
 }
 
+// SaveResultsOnStop records the outcome of a match that ends without the
+// natural game-over path — StopGame or a console quit while turns were still
+// being played. Any stop of a running match has to leave the same results
+// record as a match that finished on its own (audit #104).
+//
+// It is a no-op when the match never entered the main loop (stopping during
+// registration would save an untouched board) or when this match's results
+// have already been saved. Call it after Stop()/Shutdown (the run loop can
+// then no longer reach broadcastGameOver concurrently) and before the engine
+// is reset. Returns true when a results file was written.
+func (rm *RoundManager) SaveResultsOnStop() bool {
+	rm.mu.Lock()
+	running := false
+	select {
+	case <-rm.ready:
+		running = true
+	default:
+	}
+	alreadySaved := rm.resultsSaved
+	rm.mu.Unlock()
+
+	if !running || alreadySaved {
+		return false
+	}
+	rm.PrintResults()
+
+	rm.mu.Lock()
+	rm.resultsSaved = true
+	rm.mu.Unlock()
+	return true
+}
+
 // Restart creates a fresh context and restarts the event loop.
 // Must be called only after Stop (the previous run() goroutine must have
 // exited) — otherwise two loops would process the same engine.
@@ -865,6 +919,9 @@ func (rm *RoundManager) Restart() {
 	// so a pause from the previous match must not freeze the next one.
 	// The new run() reads this flag on its first iteration.
 	rm.paused = false
+	// Results are match-scoped too: the next match has to produce its own
+	// results file, whether it ends naturally or is stopped (audit #104).
+	rm.resultsSaved = false
 	// Fresh ready channel with the Once re-armed: the closing run() must be
 	// able to signal the new loop, and a stale close must never panic.
 	rm.ready = make(chan struct{})
