@@ -467,6 +467,10 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
+	// Registration of a participant belongs in the match trail the log has
+	// to restore (twserver/AGENTS §12). The name is safe to print: engine.Join
+	// rejects control characters (audit #119).
+	log.Printf("Player %s (%s) registered", p.ID, p.Name)
 	writeJSON(w, http.StatusCreated, map[string]any{"player_id": p.ID, "token": p.Token, "websocket_url": "/ws"})
 }
 

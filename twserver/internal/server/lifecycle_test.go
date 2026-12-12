@@ -353,6 +353,14 @@ func (c *saveCounter) count() int {
 	return strings.Count(c.buf.String(), "Results saved to")
 }
 
+// text returns everything the logger wrote so far — for tests that assert on
+// log lines rather than on the save count.
+func (c *saveCounter) text() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
 // captureSaveLog routes the package logger into a counter until stop is called.
 func captureSaveLog() (*saveCounter, func()) {
 	c := &saveCounter{}

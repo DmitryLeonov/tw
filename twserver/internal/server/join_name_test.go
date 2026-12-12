@@ -49,3 +49,78 @@ func TestJoin_NameLengthValidation(t *testing.T) {
 		t.Errorf("oversized name error = %q, want a name-specific message", errMsg)
 	}
 }
+
+// TestJoin_RejectsControlCharacters (audit #119): names are printed verbatim
+// into the server log (registration, disconnect) and into the results files,
+// so a name carrying a newline forges an extra log line — "Vasya" followed by
+// a fabricated "Results saved to ..." record — and corrupts the results
+// table. The engine rejects such names, and the REST layer reports it as a
+// name problem instead of registering the participant.
+func TestJoin_RejectsControlCharacters(t *testing.T) {
+	ts, cleanup := newFullHandlerServer(t)
+	defer cleanup()
+
+	sink, restoreLog := captureSaveLog()
+	defer restoreLog()
+
+	resp, err := http.Post(ts.URL+"/api/v1/join", "application/json",
+		strings.NewReader(`{"name":"Vasya\n2026-01-01 00:00:00 Results saved to /tmp/forged.txt"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("join response is not JSON: %v", err)
+	}
+	if resp.StatusCode == http.StatusCreated {
+		t.Fatal("name with a control character was registered")
+	}
+	if !strings.Contains(out.Error, "control characters") {
+		t.Errorf("error = %q, want a control-character message", out.Error)
+	}
+
+	// The injected text must not reach the log: neither as a registration
+	// line nor as a line that looks like a results record.
+	if logged := sink.text(); strings.Contains(logged, "forged.txt") || strings.Contains(logged, "registered") {
+		t.Errorf("rejected join still produced a log line about the name: %q", logged)
+	}
+}
+
+// TestJoin_RegistrationLogged (audit #119): twserver/AGENTS §12 requires
+// logging participant registration. The server logged disconnects but never a
+// join, so the log could not show who took part in a match and when they
+// arrived.
+func TestJoin_RegistrationLogged(t *testing.T) {
+	ts, cleanup := newFullHandlerServer(t)
+	defer cleanup()
+
+	sink, restoreLog := captureSaveLog()
+	defer restoreLog()
+
+	resp, err := http.Post(ts.URL+"/api/v1/join", "application/json",
+		strings.NewReader(`{"name":"Alice"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("join Alice: expected 201, got %d", resp.StatusCode)
+	}
+	var out struct {
+		PlayerID string `json:"player_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("join decode: %v", err)
+	}
+
+	logged := sink.text()
+	if !strings.Contains(logged, "registered") {
+		t.Errorf("join produced no registration log line, got: %q", logged)
+	}
+	if !strings.Contains(logged, out.PlayerID) || !strings.Contains(logged, "Alice") {
+		t.Errorf("registration log does not identify the participant %s / Alice, got: %q", out.PlayerID, logged)
+	}
+}

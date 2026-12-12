@@ -10,6 +10,7 @@ import (
 	"sort"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Engine manages the authoritative game state. All turn resolution happens
@@ -119,6 +120,15 @@ func (e *Engine) Join(name string) (*Player, error) {
 	if len(name) > MaxNameBytes {
 		return nil, fmt.Errorf("player name is too long (max %d bytes)", MaxNameBytes)
 	}
+	// Control characters are rejected here, at the single registration
+	// choke point, because the name is written verbatim into the server log
+	// (registration, disconnect, turn errors) and into the results files:
+	// a newline in a name forges an extra log line and breaks the results
+	// table. Escaping every consumer instead would leave the poisoned value
+	// in the match record (audit #119).
+	if r, bad := firstControlRune(name); bad {
+		return nil, fmt.Errorf("player name must not contain control characters (found U+%04X)", r)
+	}
 	// Reject duplicate player names.
 	for _, existing := range e.players {
 		if existing.Name == name {
@@ -140,6 +150,20 @@ func (e *Engine) Join(name string) (*Player, error) {
 	cell := e.cells[pos]
 	cell.Owner, cell.Health, cell.Type = id, baseCellHealth, "base"
 	return clonePlayer(p), nil
+}
+
+// firstControlRune returns the first control rune of s and whether there is
+// one. It scans runes rather than bytes so a multi-byte control character
+// (U+0080..U+009F) is reported by its code point. The boolean is required,
+// not optional: NUL is a control rune and would be indistinguishable from
+// "none found" in a rune-only result.
+func firstControlRune(s string) (rune, bool) {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return r, true
+		}
+	}
+	return 0, false
 }
 
 const (
