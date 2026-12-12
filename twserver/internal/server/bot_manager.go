@@ -46,8 +46,14 @@ func NewBotManager(engine *game.Engine, rm *RoundManager, agents []PlayerAgent) 
 // After Shutdown, a new context must be created via ResetContext() before
 // calling StartBotsOnDemand again.
 func (bm *BotManager) Shutdown() {
-	if bm.cancel != nil {
-		bm.cancel()
+	// ctx/cancel are guarded by bm.mu (twserver/AGENTS §7); wg.Wait runs
+	// outside the lock — bot goroutines never take bm.mu.
+	bm.mu.Lock()
+	cancel := bm.cancel
+	bm.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	bm.wg.Wait()
 	bm.mu.Lock()
@@ -66,8 +72,10 @@ func (bm *BotManager) SetDecisionTimeout(d time.Duration) {
 // ResetContext creates a fresh context for bots after Shutdown.
 func (bm *BotManager) ResetContext() {
 	ctx, cancel := context.WithCancel(context.Background())
+	bm.mu.Lock()
 	bm.ctx = ctx
 	bm.cancel = cancel
+	bm.mu.Unlock()
 }
 
 // StartBotsOnDemand registers `count` bots from the pre-built agent list.
@@ -82,6 +90,11 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 
 	// Take only the first `count` agents.
 	agents := bm.agents[:count]
+
+	// Snapshot the bot context under bm.mu and hand it to the goroutines
+	// directly: reading bm.ctx later from the goroutine would race with
+	// ResetContext (twserver/AGENTS §7).
+	ctx := bm.ctx
 
 	for i, agent := range agents {
 		player, err := bm.engine.Join(agent.Name())
@@ -100,10 +113,10 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 		bm.botIDs[player.ID] = true
 
 		bm.wg.Add(1)
-		go func(bp *botPlayer) {
+		go func(bp *botPlayer, ctx context.Context) {
 			defer bm.wg.Done()
-			bp.Run(bm.ctx)
-		}(bp)
+			bp.Run(ctx)
+		}(bp, ctx)
 	}
 
 	return nil

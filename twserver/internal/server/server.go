@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -18,11 +19,21 @@ import (
 )
 
 type Server struct {
-	engine         *game.Engine
-	rounds         *RoundManager
-	botManager     *BotManager
-	viewer         *Viewer
-	config         *GameConfig
+	engine     *game.Engine
+	rounds     *RoundManager
+	botManager *BotManager
+	viewer     *Viewer
+	config     *GameConfig
+
+	// mu guards the lifecycle fields below (gameStarted, shutdownCtx,
+	// shutdownCancel) and serializes StartGame/StopGame/ResetGameStarted.
+	// Entry points are concurrent by design — HTTP handlers, the console
+	// goroutine and the game-over handler — and without this lock two
+	// racing StartGame calls could double-close gameStarted (panic) and an
+	// interleaved Stop/Stop/Restart/Restart could leave two run() loops
+	// over one engine (twserver/AGENTS §4, §7). All waits performed under
+	// mu are bounded, so the lock is never held indefinitely.
+	mu             sync.Mutex
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 	gameStarted    chan struct{}
@@ -125,7 +136,11 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 
 // Shutdown gracefully stops the Round Manager and all components.
 func (s *Server) Shutdown() {
-	s.shutdownCancel()
+	s.mu.Lock()
+	cancel := s.shutdownCancel
+	s.mu.Unlock()
+
+	cancel()
 	s.botManager.Shutdown()
 	s.rounds.Shutdown()
 }
@@ -152,7 +167,14 @@ func (s *Server) Stop(w http.ResponseWriter, r *http.Request) {
 // StopGame performs the full game stop sequence: invalidates tokens, disconnects
 // clients, resets engine state, shuts down bots, and restarts the round manager.
 // Used by both the API handler and the console command.
+//
+// The whole sequence runs under s.mu: a concurrent StopGame (or a StopGame
+// racing with StartGame) must never interleave Stop/Restart calls, otherwise
+// two run() loops would process the same engine (twserver/AGENTS §4, §7).
 func (s *Server) StopGame() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	// 0. Invalidate all tokens so reconnecting clients get "unauthorized".
 	s.engine.ClearTokens()
 
@@ -170,7 +192,7 @@ func (s *Server) StopGame() {
 
 	// 5. Clear players and recreate gameStarted channel.
 	s.engine.ClearPlayers()
-	s.ResetGameStarted()
+	s.resetGameStartedLocked()
 
 	// 6. Shutdown old bots.
 	s.botManager.Shutdown()
@@ -239,6 +261,13 @@ func (s *Server) Resume() {
 // Creates a fresh gameStarted channel shared between Server and RoundManager
 // so that StartGame() can close it again after a stop/reset.
 func (s *Server) ResetGameStarted() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetGameStartedLocked()
+}
+
+// resetGameStartedLocked performs the channel swap. Callers must hold s.mu.
+func (s *Server) resetGameStartedLocked() {
 	ch := make(chan struct{})
 	s.rounds.SetGameStarted(ch)
 	s.gameStarted = ch
@@ -273,7 +302,15 @@ func (s *Server) canStartGame() error {
 // StartGame manually starts the game (unblocks the registration delay).
 // Returns true if the game was not already started.
 // Also spawns bots to fill remaining player slots.
+//
+// Runs under s.mu so the check-and-close of gameStarted is atomic (two
+// racing callers must not both close it — double close panics) and bots
+// cannot be spawned halfway through a concurrent StopGame. Every wait
+// below is bounded, so the lock is held for at most a few seconds.
 func (s *Server) StartGame() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	select {
 	case <-s.gameStarted:
 		s.engine.ResetStopped()

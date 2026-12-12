@@ -1,0 +1,169 @@
+package server
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"twserver/internal/game"
+)
+
+// newLifecycleTestServer builds a minimal Server (no config, no bots) with a
+// fast turn clock for lifecycle concurrency tests.
+func newLifecycleTestServer(t *testing.T) *Server {
+	t.Helper()
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 3,
+		MaxTurns:   200,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	t.Cleanup(srv.Shutdown)
+	return srv
+}
+
+// TestStartGame_ConcurrentSingleStarter: racing StartGame calls must close
+// gameStarted exactly once (double close panics) and exactly one caller may
+// observe the not-yet-started state.
+func TestStartGame_ConcurrentSingleStarter(t *testing.T) {
+	srv := newLifecycleTestServer(t)
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	started := 0
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if srv.StartGame() {
+				mu.Lock()
+				started++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if started != 1 {
+		t.Errorf("expected exactly 1 of 8 concurrent StartGame calls to report the start, got %d", started)
+	}
+}
+
+// TestServer_ConcurrentStartStopStorm: concurrent StartGame/StopGame from
+// multiple goroutines (HTTP + console + game-over handler entry points) must
+// not panic and must leave exactly one live event loop: a clean stop followed
+// by a start still advances turns.
+func TestServer_ConcurrentStartStopStorm(t *testing.T) {
+	srv := newLifecycleTestServer(t)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			srv.StartGame()
+		}()
+		go func() {
+			defer wg.Done()
+			srv.StopGame()
+		}()
+	}
+	wg.Wait()
+
+	// Deterministic tail: after the storm the server must still behave —
+	// stop cleanly, start again, register a player and see turns advance.
+	srv.StopGame()
+	if !srv.StartGame() {
+		t.Fatal("expected StartGame to succeed after StopGame")
+	}
+
+	player, err := srv.engine.Join("P1")
+	if err != nil {
+		t.Fatalf("join after storm: %v", err)
+	}
+	srv.rounds.Connect(nil, player.ID)
+
+	turn0 := srv.engine.Turn()
+	deadline := time.Now().Add(3 * time.Second)
+	for srv.engine.Turn() == turn0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if srv.engine.Turn() == turn0 {
+		t.Fatal("event loop did not advance turns after concurrent start/stop storm")
+	}
+}
+
+// TestServer_StopGameConcurrentWithGameOverHandler mirrors the production
+// race between the game-over handler goroutine and a console/API stop: both
+// call StopGame concurrently. Neither may panic and the loop must restart.
+func TestServer_StopGameConcurrentWithGameOverHandler(t *testing.T) {
+	srv := newLifecycleTestServer(t)
+	srv.StartGame()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			srv.StopGame()
+		}()
+	}
+	wg.Wait()
+
+	// The last StopGame must have left a running loop: Ready closes after
+	// the restart once the game is started again.
+	srv.StartGame()
+	select {
+	case <-srv.rounds.Ready():
+	case <-time.After(5 * time.Second):
+		t.Fatal("round manager did not become ready after concurrent StopGame calls")
+	}
+}
+
+// TestBotManager_ConcurrentShutdownResetContext: bot lifecycle calls racing
+// with each other must be free of data races on ctx/cancel (the bot
+// goroutines must not read bm.ctx unlocked).
+func TestBotManager_ConcurrentShutdownResetContext(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 3,
+		MaxTurns:   200,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	gameStarted := make(chan struct{})
+	close(gameStarted)
+	rm := NewRoundManager(engine, gameStarted)
+	defer rm.Shutdown()
+
+	agents, err := BuildBotList(&GameConfig{BotsEnabled: true, MaxPlayers: 3})
+	if err != nil {
+		t.Fatalf("build bot list: %v", err)
+	}
+	bm := NewBotManager(engine, rm, agents)
+	if err := bm.StartBotsOnDemand(2); err != nil {
+		t.Fatalf("start bots: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			bm.Count()
+			bm.BotIDs()
+		}()
+	}
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		bm.Shutdown()
+	}()
+	go func() {
+		defer wg.Done()
+		bm.ResetContext()
+	}()
+	wg.Wait()
+}
