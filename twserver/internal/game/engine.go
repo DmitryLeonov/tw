@@ -99,6 +99,11 @@ func initialCellType(x, y int) string {
 	return "normal"
 }
 
+// MaxNameBytes is the api-spec §3 limit for a player name, measured in
+// bytes after trimming. It is enforced here, in the engine, so no path —
+// REST join or built-in bot registration — can bypass it (audit #117).
+const MaxNameBytes = 4096
+
 func (e *Engine) Join(name string) (*Player, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -110,6 +115,9 @@ func (e *Engine) Join(name string) (*Player, error) {
 	}
 	if name == "" {
 		return nil, errors.New("player name is required")
+	}
+	if len(name) > MaxNameBytes {
+		return nil, fmt.Errorf("player name is too long (max %d bytes)", MaxNameBytes)
 	}
 	// Reject duplicate player names.
 	for _, existing := range e.players {

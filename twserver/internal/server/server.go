@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -437,10 +438,31 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)).Decode(&req); err != nil {
+		// A name over the §3 limit always exceeds the body cap, so the
+		// decode fails before the explicit check below can run. Report
+		// that case as a name-length problem, not as malformed input
+		// (audit #117: "invalid JSON" was misleading).
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": fmt.Sprintf("request body too large — player name must be at most %d bytes", game.MaxNameBytes),
+			})
+			return
+		}
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	p, err := s.engine.Join(strings.TrimSpace(req.Name))
+	name := strings.TrimSpace(req.Name)
+	// api-spec §3: name is at most MaxNameBytes. Checked here for the
+	// plain 400 status; engine.Join enforces the same rule for every
+	// other path (built-in bots), so it cannot be bypassed.
+	if len(name) > game.MaxNameBytes {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("player name is too long (max %d bytes)", game.MaxNameBytes),
+		})
+		return
+	}
+	p, err := s.engine.Join(name)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
