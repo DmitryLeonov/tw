@@ -485,11 +485,26 @@ cd twclients/csharp && dotnet run -- --config config.json
 
 ### 14.3 Go
 
-Go-клиент имеет тесты загрузки конфигурации: `internal/config/config_test.go`
-(значения по умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
-Стратегия `SimpleStrategy` тестируется в `internal/strategy/simple_test.go`
-(приоритеты attack/expand/fortify/pass, пороги энергии, оборонительная ветка,
-торическая смежность, пустое владение).
+Тесты Go-клиента:
+- `internal/config/config_test.go` — загрузка конфигурации (значения по
+  умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
+- `internal/strategy/simple_test.go` — стратегия `SimpleStrategy`
+  (приоритеты attack/expand/fortify/pass, пороги энергии, оборонительная
+  ветка, тороидальная смежность, пустое владение).
+- `internal/models/models_test.go` — JSON-контракт моделей против сервера
+  (snake_case-ключи, round-trip Observation/Action/ActionMessage/
+  JoinResponse/Event/Result, omitempty: `owner`, `target`, `reason`,
+  опциональные поля Event; толерантность к `expand/attack/fortify_targets`).
+- `internal/api/client_test.go` — join-хендшейк (201 → player/token/ws_url,
+  adoption токена, 409 с телом ошибки сервера, невалидный JSON), `401`
+  в `GetObservation`, WS-dial из `websocket_url` ответа + `?token=`,
+  `BuildActionMessage` (pass-конвенция).
+- `internal/api/ws_write_test.go` — сериализация записей в WS под `-race`
+  (ping/pong + 20k actions), guard против фантомного HTTP-submitter.
+- `internal/game/loop_test.go` — fatal-строки join (§13.2), наследование
+  `http_timeout` при re-join, логирование ERROR-событий, остановка по
+  `max_reconnects`, отсутствие churn при паузе, выходы цикла при game
+  over: GAME_OVER из WS, game_over через HTTP-state, уже завершённый матч.
 
 ```bash
 cd twclients/golang && go test ./...

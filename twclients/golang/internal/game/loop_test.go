@@ -264,3 +264,139 @@ func TestPollWindowExpiryDoesNotReconnect(t *testing.T) {
 		t.Errorf("expected the run to end via context timeout, got %v", err)
 	}
 }
+
+// TestRunExitsOnWebSocketGameOver (audit G9): the loop's primary exit
+// trajectory — a GAME_OVER event on the WebSocket must end Run with
+// nil and print the final state, not fall into the reconnect path.
+// C# has the equivalent RunAsync_GameOver test; the Go loop had none.
+func TestRunExitsOnWebSocketGameOver(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1","score":9}`)
+		case "/api/v1/leaderboard":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":9}]}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// Wait for the submitted action, then broadcast GAME_OVER
+			// (round_manager.broadcastGameOver) and drop the socket.
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			if err := conn.WriteMessage(websocket.TextMessage,
+				[]byte(`{"type":"GAME_OVER","message":"game has ended"}`)); err != nil {
+				return
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := l.Run(ctx); err != nil {
+		t.Fatalf("Run must exit cleanly on GAME_OVER, got %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "GAME_OVER received via WebSocket") {
+		t.Errorf("GAME_OVER exit path not taken:\n%s", logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "GAME OVER") {
+		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
+	}
+}
+
+// TestRunExitsOnHTTPGameOver (audit G9): the second exit trajectory —
+// the HTTP state reports game_over (e.g. the WS GAME_OVER event raced
+// the poll, or the socket was dropped by StopGame's cleanupAll). The
+// loop must exit with nil, either via the poll loop's game_over check
+// or the "connection lost" HTTP re-check, and never reconnect.
+func TestRunExitsOnHTTPGameOver(t *testing.T) {
+	var stateCalls int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			if atomic.AddInt32(&stateCalls, 1) <= 2 {
+				io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+			} else {
+				io.WriteString(w, `{"turn":1,"game_over":true,"player_id":"p1","score":15}`)
+			}
+		case "/api/v1/leaderboard":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":15}]}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// No GAME_OVER event on the wire: the game ends and the
+			// server drops the socket (cleanupAll).
+			conn.ReadMessage()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := l.Run(ctx); err != nil {
+		t.Fatalf("Run must exit cleanly on HTTP game_over, got %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "GAME OVER") {
+		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
+	}
+	if strings.Contains(logBuf.String(), "max reconnects") {
+		t.Errorf("game over was treated as a reconnect failure:\n%s", logBuf.String())
+	}
+}
+
+// TestRunExitsWhenGameAlreadyOver: joining a finished match — the very
+// first observation carries game_over, so the loop must print the final
+// state and return nil without ever touching the WebSocket.
+func TestRunExitsWhenGameAlreadyOver(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":12,"game_over":true,"player_id":"p1","score":30}`)
+		case "/api/v1/leaderboard":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":30}]}`)
+		default:
+			http.NotFound(w, r) // any WebSocket attempt must not happen
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := l.Run(ctx); err != nil {
+		t.Fatalf("Run must exit cleanly when the game is already over, got %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "GAME OVER") {
+		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
+	}
+}
