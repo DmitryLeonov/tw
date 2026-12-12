@@ -120,8 +120,19 @@ REM Build C# client
 if "%RUN_CSHARP%"=="true" (
     echo === Building C# client ===
     cd /d "%CLIENTS_DIR%\csharp"
-    dotnet publish -c Release >nul 2>&1
-    if errorlevel 1 echo WARNING: C# build failed, C# clients will be skipped
+    dotnet publish -c Release
+    if errorlevel 1 (
+        echo ERROR: C# build failed - C# clients will be skipped [stale DLL is NOT launched].
+        set RUN_CSHARP=false
+    )
+)
+
+REM Launch guard (audit #169, parity with run.sh): never start a stale or
+REM missing published DLL - without it the C# clients are skipped even if
+REM the build step above somehow passed.
+if "%RUN_CSHARP%"=="true" if not exist "%CLIENTS_DIR%\csharp\bin\Release\net10.0\publish\TerritoryWars.Client.dll" (
+    echo WARNING: published C# DLL not found - C# clients will be skipped.
+    set RUN_CSHARP=false
 )
 
 REM Start server
