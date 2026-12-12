@@ -148,7 +148,9 @@ var apiClient = new GameApiClient(
     baseUrl,
     joinResult.Token,
     timeoutSeconds,
-    name);
+    name,
+    // The endpoint the server reported at join (api-spec §3, audit #142).
+    joinResult.WebsocketUrl);
 
 var exitCode = 0;
 try

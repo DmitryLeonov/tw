@@ -13,19 +13,32 @@ public class GameApiClient : IDisposable
     private string _token;
     private readonly string _baseUrl;
     private string _playerName;
+
+    // WebSocket endpoint reported by the server in the join response. The
+    // server owns this path (api-spec §3); hardcoding "/ws" broke clients
+    // against a server configured with a different endpoint (audit #142) —
+    // Go stores JoinResponse.WebsocketURL and Python keeps
+    // GameApiClient.websocket_url, both fall back to "/ws" when the field
+    // is empty.
+    private string _wsPath;
     private ClientWebSocket? _webSocket;
     private readonly ConcurrentQueue<string> _messageQueue = new();
     private Task? _readLoopTask;
     private CancellationTokenSource? _readLoopCts;
     private bool _disposed;
 
-    public GameApiClient(string baseUrl, string token, int timeoutSeconds, string playerName)
+    public GameApiClient(string baseUrl, string token, int timeoutSeconds, string playerName,
+        string? websocketUrl = null)
     {
         _baseUrl = baseUrl.TrimEnd('/');
         _token = token;
         // Real player name is required: GameLoop uses it for re-joining
         // with a fresh token after the server invalidated the old one.
         _playerName = playerName;
+        // Endpoint from the join response that created this client — the
+        // initial join happens in Program.cs, before the client exists
+        // (audit #142).
+        _wsPath = string.IsNullOrWhiteSpace(websocketUrl) ? "/ws" : websocketUrl!;
 
         _httpTimeout = TimeSpan.FromSeconds(timeoutSeconds);
         _httpClient = new HttpClient
@@ -165,8 +178,16 @@ public class GameApiClient : IDisposable
             $"{_baseUrl}/api/v1/join", content, ct);
 
         var responseJson = await response.Content.ReadAsStringAsync(ct);
-        return ParseJoinResponse((int)response.StatusCode,
+        var join = ParseJoinResponse((int)response.StatusCode,
             response.IsSuccessStatusCode, responseJson);
+
+        // The server names the WebSocket endpoint it serves (api-spec §3) —
+        // remember it for ConnectWebSocketAsync instead of assuming "/ws"
+        // (parity with Go's c.wsURL and Python's self.websocket_url: the
+        // join response always wins, an empty value falls back to "/ws" at
+        // dial time — audit #142).
+        _wsPath = join.WebsocketUrl;
+        return join;
     }
 
     /// <summary>
@@ -239,7 +260,18 @@ public class GameApiClient : IDisposable
 
         var wsBase = _baseUrl.Replace("http://", "ws://").Replace("https://", "wss://");
         wsBase = wsBase.TrimEnd('/');
-        var wsUri = $"{wsBase}/ws?token={_token}";
+
+        // Endpoint from the join response, not a hardcoded "/ws" (audit
+        // #142, api-spec §3). Normalised as in Go (client.go) and Python
+        // (_build_ws_url): empty falls back to "/ws", a leading slash is
+        // added when the server reports a bare path.
+        var wsPath = string.IsNullOrWhiteSpace(_wsPath) ? "/ws" : _wsPath;
+        if (!wsPath.StartsWith("/", StringComparison.Ordinal))
+        {
+            wsPath = "/" + wsPath;
+        }
+
+        var wsUri = $"{wsBase}{wsPath}?token={_token}";
 
         // Tear down the socket of the previous connection before the field is
         // overwritten. Only the newest socket is ever reachable from Dispose,

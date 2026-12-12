@@ -553,7 +553,9 @@ cd twclients/python && uv run pytest tests/ -v
 - `Tests/WebSocketConnectionTests.cs` — установка WS-соединения: handshake
   ограничен `http_timeout` (mock принимает TCP и не отвечает на upgrade —
   клиент обязан отказать ошибкой dial, а не зависнуть навсегда, §13.1.8,
-  audit #141).
+  audit #141); dial идёт по пути из `websocket_url` join-ответа (mock
+  считает, какой путь запросили), пустое значение → откат на `/ws` (§15,
+  audit #142).
 - `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
   пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
   `Logger.cs`, audit #130).
@@ -615,6 +617,13 @@ Python, C# и Go клиенты должны иметь одинаковую ф�
 5. Проверить интеграционную совместимость.
 
 По возможности использовать общие JSON test fixtures для проверки всех трёх реализаций.
+
+**Endpoint WebSocket:** путь для WS-handshake берётся из поля `websocket_url`
+join-ответа (api-spec §3), а не из захардкоженного `/ws`: Go сохраняет его в
+`c.wsURL` при `Join`, Python — в `self.websocket_url`, C# — в `_wsPath`
+(конструктор, куда Program.cs передаёт значение из join-ответа, и `JoinAsync`
+при re-join). Пустое значение даёт откат на `/ws`. Игнорирование поля делает
+модель мёртвой и ломает клиента при другом endpoint сервера (audit #142).
 
 ## 16. Учебная направленность
 
