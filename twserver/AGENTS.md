@@ -135,7 +135,7 @@ HTTP-обработчики не должны содержать игровые 
 
 ```go
 type PlayerAgent interface {
-    Decide(ctx context.Context, observation *game.Observation) (game.Action, error)
+    Decide(ctx context.Context, observation *game.Observation) (*game.Action, error)
 }
 ```
 
