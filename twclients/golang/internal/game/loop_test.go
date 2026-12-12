@@ -413,3 +413,48 @@ func TestRunExitsWhenGameAlreadyOver(t *testing.T) {
 		t.Errorf("final GAME OVER banner missing:\n%s", logBuf.String())
 	}
 }
+
+// TestRunStopsImmediatelyOnFatalJoinRejection (audit #127): a fatal re-join
+// rejection ("game stopped — restart to play again") is classified by
+// connectOrReconnect, but Run treated every connect error as reconnectable —
+// the client retried a condition the server will never lift, max_retries
+// times with the 2 s backoff, instead of exiting at once as the Python and
+// C# clients do (AGENTS §13.2).
+func TestRunStopsImmediatelyOnFatalJoinRejection(t *testing.T) {
+	var joins int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+		case "/api/v1/join":
+			atomic.AddInt32(&joins, 1)
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"game stopped — restart to play again"}`)
+		default:
+			http.NotFound(w, r) // the /ws dial fails, which triggers the re-join
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+
+	start := time.Now()
+	err := l.Run(context.Background())
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("Run must fail when the server rejects the re-join fatally")
+	}
+	if !strings.Contains(err.Error(), "join rejected") {
+		t.Errorf("Run returned %v, want the fatal join rejection", err)
+	}
+	if n := atomic.LoadInt32(&joins); n != 1 {
+		t.Errorf("re-join attempts = %d, want 1: a fatal rejection must not be retried", n)
+	}
+	if elapsed >= 5*time.Second {
+		t.Errorf("Run took %v — the fatal rejection was retried with the 2s backoff", elapsed)
+	}
+}

@@ -3,6 +3,7 @@ package game
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -20,6 +21,11 @@ import (
 // client exits ~20 s after the server disappears — none of them can
 // survive into the next server run (audit #102).
 const reconnectDelay = 2 * time.Second
+
+// errFatalJoin marks a re-join rejection that the server will never lift for
+// this match (AGENTS §13.2). Run stops on it instead of spending the whole
+// reconnect budget on a fatal condition (audit #127).
+var errFatalJoin = errors.New("join rejected")
 
 // Loop orchestrates the game loop: connecting via WebSocket, receiving
 // observations via HTTP polling, delegating decisions to a Strategy, and
@@ -83,6 +89,14 @@ func (l *Loop) Run(ctx context.Context) error {
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			// A fatal re-join rejection will not change between attempts:
+			// retrying it burns the whole reconnect budget (~20 s of backoff)
+			// and exits with the wrong reason. Stop now, like Python/C# do
+			// (AGENTS §13.2, audit #127).
+			if errors.Is(err, errFatalJoin) {
+				l.logger.Error("re-join rejected by server, stopping", "error", err)
+				return err
 			}
 			l.logger.Error("failed to connect WebSocket", "error", err)
 			reconnects++
@@ -167,7 +181,7 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) 
 			// (twclients/AGENTS §13.2).
 			if isFatalJoinError(joinErr.Error()) {
 				l.logger.Info("join rejected — game cannot continue, exiting")
-				return nil, fmt.Errorf("join rejected: %w", joinErr)
+				return nil, fmt.Errorf("%w: %w", errFatalJoin, joinErr)
 			}
 			return nil, fmt.Errorf("WebSocket dial failed: %w (re-join also failed: %v)", err, joinErr)
 		}
