@@ -18,10 +18,14 @@ var consoleExit = os.Exit
 func (s *Server) Console() {
 	scanner := bufio.NewScanner(os.Stdin)
 	fmt.Println("=== Territory Wars Console ===")
-	fmt.Println("Commands: start, stop, pause, resume, results, quit")
 	fmt.Println("====================================================")
 
 	for {
+		// The command list is re-printed before every input wait (audit
+		// #171): in the Windows Terminal server tab the game logs scroll
+		// the startup banner away long before the operator types the next
+		// command (e.g. the Enter press after game over).
+		fmt.Println("Commands: start, stop, pause, resume, results, quit")
 		fmt.Print("> ")
 		if !scanner.Scan() {
 			// stdin is gone: no command and no Enter can ever arrive. Tell

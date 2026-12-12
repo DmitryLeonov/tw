@@ -484,3 +484,74 @@ func TestConsole_QuitRunsShutdownHook(t *testing.T) {
 		t.Fatal("quit did not call the exit function after the hook")
 	}
 }
+
+// TestConsole_CommandsListedBeforeEveryPrompt (audit #171): the command
+// list must be re-printed before every input wait, not only once in the
+// startup banner — in the Windows Terminal server tab the game logs scroll
+// the banner away long before the operator types the next command.
+func TestConsole_CommandsListedBeforeEveryPrompt(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   1000,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+	defer srv.Shutdown()
+
+	// The console UI text goes through fmt to the os.Stdout global —
+	// capture it while the console goroutine writes. The swap and the
+	// restore bracket the console lifetime (the fake-stdin cleanup ends
+	// the loop before this pipe is closed), so no goroutine reads
+	// os.Stdout concurrently with the swap.
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	os.Stdout = w
+	out := &syncBuf{}
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := r.Read(buf)
+			if n > 0 {
+				out.Write(buf[:n])
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		os.Stdout = old
+		w.Close()
+		<-copied
+		r.Close()
+	})
+
+	keys := startConsoleWithFakeStdin(t, srv)
+
+	const cmdLine = "Commands: start, stop, pause, resume, results, quit"
+	// Two empty lines: with no game running they are no-ops, the loop just
+	// re-prompts — so the list must appear once per prompt (startup + 2).
+	for i := 0; i < 2; i++ {
+		if _, err := keys.Write([]byte("\n")); err != nil {
+			t.Fatalf("write enter: %v", err)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(out.String(), cmdLine) < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := strings.Count(out.String(), cmdLine); got < 3 {
+		t.Errorf("command list must precede every prompt: got %d occurrences, want >= 3, output:\n%s", got, out.String())
+	}
+	if !strings.Contains(out.String(), "=== Territory Wars Console ===") {
+		t.Errorf("startup banner missing:\n%s", out.String())
+	}
+}
