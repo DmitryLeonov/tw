@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
-	"time"
 )
 
 // Console runs an interactive command loop reading from stdin.
@@ -76,7 +74,14 @@ func (s *Server) Console() {
 			s.Resume()
 			fmt.Println("Game resumed.")
 		case "results":
-			s.printResults()
+			// Single results table lives in RoundManager (audit #83) — the
+			// console must not keep a second implementation with different
+			// columns and its own file-writing logic.
+			if len(s.engine.Leaderboard()) == 0 {
+				fmt.Println("No players registered.")
+			} else {
+				s.rounds.PrintResults()
+			}
 		case "quit":
 			fmt.Println("Shutting down...")
 			s.Shutdown()
@@ -85,53 +90,4 @@ func (s *Server) Console() {
 			fmt.Printf("Unknown command: %s (try: start, stop, pause, resume, results, quit)\n", line)
 		}
 	}
-}
-
-// printResults prints the leaderboard and game results to stdout and saves to a file.
-func (s *Server) printResults() {
-	lb := s.engine.Leaderboard()
-	if len(lb) == 0 {
-		fmt.Println("No players registered.")
-		return
-	}
-
-	// Build the text output.
-	var sb strings.Builder
-	sb.WriteString("=== Game Results ===\n")
-	sb.WriteString(fmt.Sprintf("%-4s %-20s %-8s %-8s %-10s\n", "Rank", "Name", "Score", "Alive", "Connected"))
-	sb.WriteString(strings.Repeat("-", 55) + "\n")
-	for i, p := range lb {
-		alive := "yes"
-		if p.Eliminated {
-			alive = "no"
-		}
-		conn := "yes"
-		if !p.Connected {
-			conn = "no"
-		}
-		sb.WriteString(fmt.Sprintf("%-4d %-20s %-8d %-8s %-10s\n", i+1, p.Name, p.Score, alive, conn))
-	}
-	sb.WriteString("\n")
-	text := sb.String()
-
-	// Print to stdout.
-	fmt.Print(text)
-
-	// Save to file: results.YYMMDD.HHMM.txt (layout "060102.1504")
-	ts := time.Now().Local().Format("060102.1504")
-	filename := fmt.Sprintf("results.%s.txt", ts)
-	dir := s.config.ResultsDir
-	if dir == "" {
-		dir = "results"
-	}
-	path := filepath.Join(dir, filename)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		log.Printf("Warning: failed to create results dir %s: %v", dir, err)
-		return
-	}
-	if err := os.WriteFile(path, []byte(text), 0644); err != nil {
-		log.Printf("Warning: failed to save results to %s: %v", path, err)
-		return
-	}
-	log.Printf("Results saved to %s", path)
 }

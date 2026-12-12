@@ -672,7 +672,7 @@ func (rm *RoundManager) broadcastResolvedTurn(resolvedTurn int) {
 
 func (rm *RoundManager) broadcastGameOver() {
 	// Print results to stdout.
-	rm.printResults()
+	rm.PrintResults()
 
 	players := rm.engine.Leaderboard()
 	for _, player := range players {
@@ -693,8 +693,11 @@ func (rm *RoundManager) broadcastGameOver() {
 	}
 }
 
-// printResults prints the leaderboard to stdout and saves to a file.
-func (rm *RoundManager) printResults() {
+// PrintResults prints the leaderboard to stdout and saves to a file.
+// Single implementation of the printed results table (audit #83): the
+// game-over broadcast and the console "results" command share it, so the
+// operator always sees the same columns (Territory, Score, Mark).
+func (rm *RoundManager) PrintResults() {
 	lb := rm.engine.Leaderboard()
 	if len(lb) == 0 {
 		return
