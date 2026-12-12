@@ -98,13 +98,16 @@ func (bm *BotManager) SetDecisionTimeout(d time.Duration) {
 	bm.decisionTimeout = d
 }
 
-// ResetContext creates a fresh context for bots after Shutdown.
+// ResetContext creates a fresh context for bots after Shutdown. The bot
+// action history belongs to a match, so it starts empty with the new
+// context (audit #45).
 func (bm *BotManager) ResetContext() {
 	ctx, cancel := context.WithCancel(context.Background())
 	bm.mu.Lock()
 	bm.ctx = ctx
 	bm.cancel = cancel
 	bm.mu.Unlock()
+	bm.logger.Reset()
 }
 
 // StartBotsOnDemand registers `count` bots from the pre-built agent list.

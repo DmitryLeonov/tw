@@ -152,6 +152,57 @@ func TestBotManager_LogEntries(t *testing.T) {
 	}
 }
 
+// TestBotLogger_LogBoundedWindow: the history is copied whole into every
+// viewer SSE snapshot and previously grew without a bound across match
+// restarts (audit #45). Log must keep a sliding window of recent entries.
+func TestBotLogger_LogBoundedWindow(t *testing.T) {
+	bl := &botLogger{}
+	total := 2 * maxBotLogEntries
+	for i := 0; i < total; i++ {
+		bl.Log(BotLogEntry{Turn: i, PlayerID: "p01", ActionType: "pass", Accepted: true})
+	}
+	entries := bl.Entries()
+	if len(entries) > maxBotLogEntries {
+		t.Fatalf("history grew to %d entries, cap is %d", len(entries), maxBotLogEntries)
+	}
+	if len(entries) == 0 {
+		t.Fatal("history is empty after logging")
+	}
+	// The window must hold the most recent entries.
+	if last := entries[len(entries)-1].Turn; last != total-1 {
+		t.Errorf("newest entry turn = %d, want %d", last, total-1)
+	}
+	if first := entries[0].Turn; first == 0 {
+		t.Error("oldest entries were not trimmed")
+	}
+}
+
+// TestBotManager_ResetContextClearsHistory: the bot action history
+// belongs to a match; a new match (ResetContext after StopGame) must not
+// inherit the previous match's entries (audit #45).
+func TestBotManager_ResetContextClearsHistory(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	bm := NewBotManager(engine, rm, nil)
+
+	bm.logger.Log(BotLogEntry{Turn: 0, PlayerID: "p01", ActionType: "pass", Accepted: true})
+	if n := len(bm.LogEntries()); n != 1 {
+		t.Fatalf("expected 1 entry, got %d", n)
+	}
+
+	bm.ResetContext()
+	if n := len(bm.LogEntries()); n != 0 {
+		t.Fatalf("history must start empty for a new match, got %d entries", n)
+	}
+}
+
 func TestBotManager_ConcurrentStartAndShutdown(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 4,

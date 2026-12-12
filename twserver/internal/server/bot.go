@@ -56,10 +56,29 @@ type BotLogEntry struct {
 	Reason     string `json:"reason,omitempty"`
 }
 
+// maxBotLogEntries bounds the bot action history kept for the viewer.
+// One entry per bot action per turn is unbounded across match restarts
+// (the viewer copies the full history into every SSE snapshot), so the
+// log keeps a sliding window of the most recent entries (audit #45).
+const maxBotLogEntries = 2000
+
 func (bl *botLogger) Log(entry BotLogEntry) {
 	bl.mu.Lock()
 	defer bl.mu.Unlock()
 	bl.entries = append(bl.entries, entry)
+	if len(bl.entries) > maxBotLogEntries {
+		// Drop the oldest half of the window: the trim cost amortises
+		// to O(1) per append instead of a copy on every entry.
+		keep := maxBotLogEntries / 2
+		bl.entries = append(bl.entries[:0], bl.entries[len(bl.entries)-keep:]...)
+	}
+}
+
+// Reset drops the history (new match starts with an empty one).
+func (bl *botLogger) Reset() {
+	bl.mu.Lock()
+	defer bl.mu.Unlock()
+	bl.entries = nil
 }
 
 func (bl *botLogger) Entries() []BotLogEntry {
