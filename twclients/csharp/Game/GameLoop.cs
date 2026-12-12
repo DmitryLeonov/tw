@@ -58,36 +58,34 @@ public class GameLoop
                 // Delegate to strategy to decide action
                 var action = _strategy.Decide(observation);
 
-                // Submit action via WebSocket
-                if (action.Type != "pass")
+                // Submit action via WebSocket — always, including pass.
+                // The old code skipped the send for pass, so every pass
+                // turn resolved only by the TurnDelay timeout and the
+                // protocol diverged from the Go/Python clients, which
+                // always submit (audit #50).
+                var message = new ActionMessage
                 {
-                    var message = new ActionMessage
-                    {
-                        Type = "ACTION",
-                        Turn = observation.Turn,
-                        Actions = new List<TerritoryWars.Models.Action> { action }
-                    };
+                    Type = "ACTION",
+                    Turn = observation.Turn,
+                    Actions = new List<TerritoryWars.Models.Action> { action }
+                };
 
-                    await _apiClient.SubmitActionAsync(message, ct);
-                    Logger.WriteLine($"[INFO] Submitted action: {action.Type} → ({action.Target.X}, {action.Target.Y})");
+                await _apiClient.SubmitActionAsync(message, ct);
+                var target = action.Type == "pass" ? "none" : $"({action.Target.X}, {action.Target.Y})";
+                Logger.WriteLine($"[INFO] Submitted action: {action.Type} → {target}");
 
-                    // Wait for server response via WebSocket (ERROR or ACTION_ACCEPTED).
-                    // This is critical: without it, we never detect rejected actions
-                    // and keep retrying stale targets.
-                    var response = await _apiClient.WaitForActionResponseAsync(observation.Turn, ct);
+                // Wait for server response via WebSocket (ERROR or ACTION_ACCEPTED).
+                // This is critical: without it, we never detect rejected actions
+                // and keep retrying stale targets.
+                var response = await _apiClient.WaitForActionResponseAsync(observation.Turn, ct);
 
-                    if (response.Rejected)
-                    {
-                        Logger.WriteLine($"[GAME] Action rejected: {response.Reason}. Re-deciding...");
-                        // Re-fetch observation to get fresh state
-                        observation = await _apiClient.GetObservationAsync(ct);
-                        // Continue loop to re-decide
-                        continue;
-                    }
-                }
-                else
+                if (response.Rejected)
                 {
-                    Logger.WriteLine("[GAME] Strategy chose to pass.");
+                    Logger.WriteLine($"[GAME] Action rejected: {response.Reason}. Re-deciding...");
+                    // Re-fetch observation to get fresh state
+                    observation = await _apiClient.GetObservationAsync(ct);
+                    // Continue loop to re-decide
+                    continue;
                 }
 
                 // Wait for turn resolution by polling observations.
