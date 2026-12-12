@@ -258,7 +258,8 @@ done
   "width": 40,
   "height": 40,
   "turn_delay": "1s",
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_decision_timeout": "5s"
 }
 ```
 

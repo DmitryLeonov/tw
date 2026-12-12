@@ -140,7 +140,8 @@ strategies and unique seeds (base=42). Bots never start on server startup.
   "logs_dir": "logs",
   "mark_rate": 10,
   "mark_threshold": 5,
-  "bots_enabled": true
+  "bots_enabled": true,
+  "bot_decision_timeout": "5s"
 }
 ```
 
