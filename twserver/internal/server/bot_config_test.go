@@ -27,6 +27,11 @@ func TestLoadConfig_DefaultValues(t *testing.T) {
 	if cfg.MaxTurns != 200 {
 		t.Errorf("expected max_turns 200, got %d", cfg.MaxTurns)
 	}
+	// results_dir has no "off" switch (audit #103): omitting it keeps the
+	// default, anchored to the config file's directory like any relative value.
+	if cfg.ResultsDir != filepath.Join(tmp, DefaultResultsDir) {
+		t.Errorf("expected results_dir %s, got %s", filepath.Join(tmp, DefaultResultsDir), cfg.ResultsDir)
+	}
 }
 
 // TestLoadConfig_MaxPlayersClampToDefault (audit #65): a missing or

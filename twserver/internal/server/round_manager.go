@@ -142,7 +142,7 @@ func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManag
 		gameStarted: gameStarted,
 		ready:       make(chan struct{}),
 		ctlCh:       make(chan struct{}, 1),
-		resultsDir:  "results",
+		resultsDir:  DefaultResultsDir,
 		maxPending:  defaultMaxPendingActions,
 	}
 	rm.wg.Add(1)

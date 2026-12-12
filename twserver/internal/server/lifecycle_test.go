@@ -548,3 +548,48 @@ func TestShutdownDuringMatchSavesResults(t *testing.T) {
 		t.Fatalf("stopped match left %d results files, want 1", len(files))
 	}
 }
+
+// TestStopGameWritesResultsIntoConfigDir (audit #103): the results directory
+// is a configuration value anchored to the config file, and it cannot be
+// turned off — a config without results_dir still writes the record of a
+// stopped match into <config dir>/results instead of into whatever working
+// directory the server was launched from.
+func TestStopGameWritesResultsIntoConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	body := `{"max_players": 2, "max_turns": 5000, "width": 10, "height": 10,` +
+		` "turn_delay": "50ms", "bots_enabled": false}`
+	if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: cfg.MaxPlayers,
+		MaxTurns:   cfg.MaxTurns,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      cfg.Width,
+		Height:     cfg.Height,
+	})
+	srv := NewWithConfig(engine, cfg)
+	t.Cleanup(srv.Shutdown)
+
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	if !waitEngineState(engine, func() bool { return engine.Turn() >= 1 }, 5*time.Second) {
+		t.Fatal("turns did not advance")
+	}
+	srv.StopGame()
+
+	files := listResultsFiles(t, filepath.Join(dir, DefaultResultsDir))
+	if len(files) != 1 {
+		t.Fatalf("expected one results file in %s/%s, got %v", dir, DefaultResultsDir, files)
+	}
+}

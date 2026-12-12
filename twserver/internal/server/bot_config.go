@@ -47,9 +47,19 @@ type GameConfig struct {
 // disagree (20 vs 30) — audit #65.
 const DefaultMaxPlayers = 30
 
+// DefaultResultsDir is the results directory used when the configuration does
+// not name one. Results are never optional: every match, including a stopped
+// one, has to leave a record (audit #103).
+const DefaultResultsDir = "results"
+
 // DefaultConfig returns the built-in defaults. LoadConfig starts from
 // these values; main.go uses it for the no-config startup path so that
 // production always runs through NewWithConfig.
+//
+// ResultsDir always has a value: every match has to leave a results record
+// (audit #103). Here it stays relative, so the no-config startup path writes
+// it next to the process working directory — there is no config file to
+// anchor it to.
 func DefaultConfig() *GameConfig {
 	return &GameConfig{
 		Port:                 8080,
@@ -58,6 +68,7 @@ func DefaultConfig() *GameConfig {
 		Width:                40,
 		Height:               40,
 		TurnDelay:            "15s",
+		ResultsDir:           DefaultResultsDir,
 		MarkRate:             10,
 		MarkThreshold:        5,
 		ViewerUpdateInterval: "5s",
@@ -101,8 +112,15 @@ func LoadConfig(path string) (*GameConfig, error) {
 	} else if d <= 0 {
 		return nil, fmt.Errorf("invalid turn_delay %q: must be > 0", cfg.TurnDelay)
 	}
-	// Resolve results_dir relative to the config file's directory.
-	if cfg.ResultsDir != "" && !filepath.IsAbs(cfg.ResultsDir) {
+	// results_dir is never empty: a config that omits it gets the default
+	// (audit #103). Like any other value, a relative path — the default
+	// included — is resolved against the config file's directory, so the
+	// working directory the server happens to be started from cannot decide
+	// where the match record lands.
+	if cfg.ResultsDir == "" {
+		cfg.ResultsDir = DefaultResultsDir
+	}
+	if !filepath.IsAbs(cfg.ResultsDir) {
 		cfg.ResultsDir = filepath.Join(filepath.Dir(path), cfg.ResultsDir)
 	}
 	// Resolve logs_dir relative to the config file's directory.

@@ -77,10 +77,11 @@ func main() {
 			mw.file = f
 			log.Printf("Logging to %s", logPath)
 		}
-		if cfg.ResultsDir != "" {
-			if err := os.MkdirAll(cfg.ResultsDir, 0755); err != nil {
-				log.Fatalf("Failed to create results dir %s: %v", cfg.ResultsDir, err)
-			}
+		// LoadConfig guarantees a results directory (DefaultResultsDir when
+		// the config omits results_dir), so the record location never depends
+		// on the working directory the launcher started the server from.
+		if err := os.MkdirAll(cfg.ResultsDir, 0755); err != nil {
+			log.Fatalf("Failed to create results dir %s: %v", cfg.ResultsDir, err)
 		}
 		log.SetOutput(mw)
 

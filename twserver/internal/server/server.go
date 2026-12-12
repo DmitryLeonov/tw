@@ -81,11 +81,13 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 
 	gameStarted := make(chan struct{})
 	rm := NewRoundManager(e, gameStarted)
-	resultsDir := "results"
+	// Both startup paths in main.go now always carry a results directory
+	// (LoadConfig / DefaultConfig), so the RoundManager default only remains
+	// as the floor for a hand-built config: results are never switched off
+	// by configuration (audit #103).
 	if rd := cfg.ResultsDir; rd != "" {
-		resultsDir = rd
+		rm.SetResultsDir(rd)
 	}
-	rm.SetResultsDir(resultsDir)
 
 	// Pre-build bot agents from config (but don't start them yet).
 	// LoadConfig already validated the config; a hand-built invalid one
