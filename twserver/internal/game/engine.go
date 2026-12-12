@@ -143,7 +143,7 @@ func (e *Engine) Join(name string) (*Player, error) {
 		e.roundStarted = time.Now()
 	}
 	positions := spawnPositions(e.cfg.Width, e.cfg.Height, e.cfg.MaxPlayers)
-	pos := positions[n]
+	pos := e.freeSpawnPositionLocked(positions, n)
 	p := &Player{ID: id, Name: name, Token: token, X: pos.X, Y: pos.Y, Energy: initialEnergy, Connected: false}
 	e.players[id] = p
 	e.tokenToPlayer[token] = id
@@ -183,6 +183,29 @@ func spawnPositions(w, h, count int) []Point {
 		out = append(out, Point{int(math.Round(cx + rx*math.Cos(a))), int(math.Round(cy + ry*math.Sin(a)))})
 	}
 	return out
+}
+
+// freeSpawnPositionLocked picks the start cell of the (n+1)-th participant:
+// the n-th point on the spawn ellipse, or the next free one when that base
+// is already owned. The index is len(players) (Join), and RemovePlayer
+// shrinks that count — a WS disconnect before the match started releases
+// the registration (server.go) — so a plain positions[n] would hand the
+// newcomer the base of a still-registered player: the assignment in Join
+// overwrites cell.Owner, the victim ends up owning nothing and is
+// eliminated at the first resolution while its actions keep being
+// accepted (audit #174).
+//
+// Falling back to the requested index when every listed position is taken
+// keeps the accepted behaviour on maps too small for max_players, where
+// spawnPositions itself repeats cells (audit #106).
+func (e *Engine) freeSpawnPositionLocked(positions []Point, n int) Point {
+	for i := range positions {
+		pos := positions[(n+i)%len(positions)]
+		if cell := e.cells[pos]; cell != nil && cell.Owner == "" {
+			return pos
+		}
+	}
+	return positions[n]
 }
 
 func (e *Engine) Authenticate(token string) (*Player, bool) {

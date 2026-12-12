@@ -920,6 +920,84 @@ func TestJoin_PlayerIDNeverReused(t *testing.T) {
 	}
 }
 
+// TestJoin_AfterRemovePlayerNeverTakesLiveBase: the spawn index is
+// len(players), so after RemovePlayer (a WS disconnect before the match
+// started, server.go) the next Join points at a base that is still owned —
+// on a 20×20 map with max_players=4 removing the second player makes the
+// third position the next one up, and that is the third player's base. Join
+// assigned cell.Owner unconditionally, so the live player lost its base,
+// owned zero cells and was eliminated at the first resolution, while its
+// connection and token stayed perfectly valid (audit #174).
+//
+// Distinct from the accepted tiny-map case (audit #106): there spawnPositions
+// itself repeats cells; here the map is roomy and the collision comes from
+// the index, not from the layout.
+func TestJoin_AfterRemovePlayerNeverTakesLiveBase(t *testing.T) {
+	// Same roomy map as newTestEngine, only the turn window is shortened so
+	// the resolution check does not sleep for the default 500 ms.
+	e := NewEngine(Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 10 * time.Millisecond, Width: 20, Height: 20})
+	players := make([]*Player, 0, 4)
+	for _, name := range []string{"Ann", "Bo", "Cy", "Di"} {
+		p, err := e.Join(name)
+		if err != nil {
+			t.Fatalf("join %s: %v", name, err)
+		}
+		players = append(players, p)
+	}
+
+	// The normal pre-start disconnect path releases one registration.
+	if !e.RemovePlayer(players[1].ID) {
+		t.Fatal("expected RemovePlayer to report the removal")
+	}
+
+	fresh, err := e.Join("Eve")
+	if err != nil {
+		t.Fatalf("join Eve: %v", err)
+	}
+
+	// No live player's base may be taken over.
+	for _, p := range []*Player{players[0], players[2], players[3]} {
+		if fresh.X == p.X && fresh.Y == p.Y {
+			t.Fatalf("new joiner %s spawned on live player %s base (%d,%d)", fresh.ID, p.ID, p.X, p.Y)
+		}
+	}
+	if cell := e.cells[Point{fresh.X, fresh.Y}]; cell.Owner != fresh.ID {
+		t.Errorf("new joiner does not own its spawn cell (%d,%d): owner=%q", fresh.X, fresh.Y, cell.Owner)
+	}
+
+	// Every remaining participant still owns exactly its own base.
+	for _, p := range []*Player{players[0], players[2], players[3], fresh} {
+		obs, err := e.Observation(p.ID)
+		if err != nil {
+			t.Fatalf("observation for %s: %v", p.ID, err)
+		}
+		owned := 0
+		for _, c := range obs.Cells {
+			if c.Owner == p.ID {
+				owned++
+			}
+		}
+		if owned == 0 {
+			t.Errorf("live player %s owns no cell after the re-spawn", p.ID)
+		}
+	}
+
+	// Resolution must not eliminate anybody over a stolen base.
+	e.Submit(players[0].ID, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
+	e.BeginRound()
+	time.Sleep(20 * time.Millisecond)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected the turn to resolve")
+	}
+	for _, p := range []*Player{players[0], players[2], players[3], fresh} {
+		for _, row := range e.Leaderboard() {
+			if row.ID == p.ID && row.Eliminated {
+				t.Errorf("live player %s was eliminated after the re-spawn", p.ID)
+			}
+		}
+	}
+}
+
 // --- Reset / ClearPlayers / RemovePlayer terrain restore ---
 
 // cellTypesSnapshot copies the current terrain types of every cell.
