@@ -97,11 +97,16 @@ public class GameLoop
 
                 if (response.Rejected)
                 {
-                    Logger.WriteLine($"[GAME] Action rejected: {response.Reason}. Re-deciding...");
-                    // Re-fetch observation to get fresh state
-                    observation = await _apiClient.GetObservationAsync(ct);
-                    // Continue loop to re-decide
-                    continue;
+                    // Audit #93: do NOT re-decide and re-submit the same
+                    // turn. Energy and board state are frozen until the
+                    // turn resolves, so the server's verdict cannot change
+                    // within the turn — an immediate resubmit is useless
+                    // and, on a response timeout, degenerates into a hot
+                    // submit→ERROR loop bounded only by the server's
+                    // per-player pending-action cap. Parity with the
+                    // Go/Python clients: exactly one submission per turn.
+                    Logger.WriteLine(
+                        $"[GAME] Action rejected: {response.Reason}. Waiting for turn {observation.Turn} to resolve...");
                 }
 
                 // Wait for turn resolution by polling observations.
@@ -191,6 +196,7 @@ public class GameLoop
 
         Logger.WriteLine("[GAME] Game loop finished.");
     }
+
     /// <summary>
     /// Fetches and prints the final leaderboard (audit #91, parity with
     /// the Go/Python clients — GetLeaderboardAsync used to be dead code).

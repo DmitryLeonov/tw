@@ -160,6 +160,8 @@ public class ActionResponseTests
             listener.Stop();
         }
     }
+
+
     /// <summary>
     /// Audit #92: GAME_OVER used to fall into default: in
     /// WaitForActionResponseAsync — the caller waited out the full 10s
@@ -181,4 +183,24 @@ public class ActionResponseTests
             $"GAME_OVER waited {sw.Elapsed.TotalSeconds:F1}s for the response deadline");
     }
 
+    /// <summary>
+    /// Audit #93: the server fills ERROR.Turn from the submitted
+    /// message/result, so an ERROR from another turn belongs to an earlier
+    /// submission. The old code attributed it to the awaited action and
+    /// reported a bogus rejection (the OBSERVATION branch already did
+    /// this turn check; the ERROR branch did not).
+    /// </summary>
+    [Fact]
+    public async Task WaitForActionResponseAsync_StaleErrorIsNotAttributedToAwaitedTurn()
+    {
+        using var api = new GameApiClient("http://127.0.0.1:9", "", 5, "TestBot");
+        var queue = GetQueue(api);
+        queue.Enqueue("""{"type":"ERROR","turn":0,"message":"stale rejection"}""");
+        queue.Enqueue("""{"type":"ACTION_ACCEPTED","turn":1}""");
+
+        var resp = await api.WaitForActionResponseAsync(1, CancellationToken.None);
+
+        Assert.True(resp.Accepted);
+        Assert.False(resp.Rejected);
+    }
 }

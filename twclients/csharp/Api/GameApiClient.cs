@@ -373,6 +373,18 @@ public class GameApiClient : IDisposable
                 switch (evt.Type)
                 {
                     case "ERROR":
+                        // The server fills ERROR.Turn from the submitted
+                        // message/result, so a mismatch means the event
+                        // belongs to an earlier turn. Attributing it to the
+                        // action being awaited reported bogus rejections
+                        // (audit #93; same check the OBSERVATION branch
+                        // already did).
+                        if (evt.Turn != turn)
+                        {
+                            Logger.WriteLine(
+                                $"[WS] Stale ERROR (turn {evt.Turn}, expected {turn}): {evt.Message}");
+                            break;
+                        }
                         Logger.WriteLine($"[WS] ERROR (turn {evt.Turn}): {evt.Message}");
                         return new ActionResponse
                         {
