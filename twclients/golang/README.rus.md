@@ -226,17 +226,21 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 3. **Зарегистрируйте стратегию** в `cmd/client/main.go`:
 
 ```go
-func createStrategy(strategyName string, logger *slog.Logger) strategy.Strategy {
+func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy, error) {
     switch strings.ToLower(strategyName) {
     case "simple":
-        return strategy.NewSimpleStrategy(logger)
+        return strategy.NewSimpleStrategy(logger), nil
     case "my_strategy":
-        return NewMyStrategy(logger)
+        return NewMyStrategy(logger), nil
     default:
-        return strategy.NewSimpleStrategy(logger)
+        return nil, fmt.Errorf("unknown strategy %q (available: \"simple\")", strategyName)
     }
 }
 ```
+
+Неизвестное имя стратегии — фатальная ошибка: `createStrategy` возвращает
+ошибку, клиент завершается с кодом 1. Отката на `simple` нет — клиент не должен
+играть алгоритм, который не был указан в конфигурации.
 
 4. **Обновите конфиг**:
 
@@ -303,10 +307,14 @@ stale turn: current turn is 5
 ### Strategy Not Found
 
 ```
-Warning: unknown strategy, falling back to simple
+level=ERROR msg="invalid configuration" error="unknown strategy \"my-strat\" (available: \"simple\")"
 ```
 
-**Решение:** Проверьте поле `strategy` в `config.json`. Сейчас поддерживается: `simple`.
+**Решение:** Проверьте поле `strategy` в `config.json`. Сейчас поддерживается:
+`simple`. Клиент не откатывается на другую стратегию — он пишет ошибку и
+завершается с кодом 1, потому что молчаливая игра чужим алгоритмом скрывает
+ошибку конфигурации (audit #94). Зарегистрируйте стратегию в `createStrategy`
+(см. «Добавление своей стратегии»).
 
 ### High Memory Usage
 

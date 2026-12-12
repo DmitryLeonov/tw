@@ -225,17 +225,21 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 3. **Register your strategy** in `cmd/client/main.go`:
 
 ```go
-func createStrategy(strategyName string, logger *slog.Logger) strategy.Strategy {
+func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy, error) {
     switch strings.ToLower(strategyName) {
     case "simple":
-        return strategy.NewSimpleStrategy(logger)
+        return strategy.NewSimpleStrategy(logger), nil
     case "my_strategy":
-        return NewMyStrategy(logger)
+        return NewMyStrategy(logger), nil
     default:
-        return strategy.NewSimpleStrategy(logger)
+        return nil, fmt.Errorf("unknown strategy %q (available: \"simple\")", strategyName)
     }
 }
 ```
+
+An unknown strategy name is fatal: `createStrategy` returns an error and the
+client exits with code 1. There is no fallback to `simple` — the client must
+not play an algorithm the configuration did not ask for.
 
 4. **Update config**:
 
@@ -302,10 +306,14 @@ current turn. This is normal under high latency.
 ### Strategy Not Found
 
 ```
-Warning: unknown strategy, falling back to simple
+level=ERROR msg="invalid configuration" error="unknown strategy \"my-strat\" (available: \"simple\")"
 ```
 
-**Fix**: Check your `config.json` strategy field. Currently supported: `simple` only.
+**Fix**: Check the `strategy` field of `config.json`. Currently supported: `simple`
+only. The client does not fall back to another strategy — it logs the error and
+exits with code 1, because silently playing an algorithm the student did not
+write hides the mistake (audit #94). Register the strategy in `createStrategy`
+(see “Adding a Custom Strategy”).
 
 ### High Memory Usage
 

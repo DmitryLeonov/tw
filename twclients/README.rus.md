@@ -271,17 +271,21 @@ func (s *MyStrategy) Decide(observation *models.Observation) *models.Action {
 
 Зарегистрируйте в `cmd/client/main.go`:
 ```go
-func createStrategy(strategyName string, logger *slog.Logger) strategy.Strategy {
+func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy, error) {
     switch strings.ToLower(strategyName) {
     case "simple":
-        return strategy.NewSimpleStrategy(logger)
+        return strategy.NewSimpleStrategy(logger), nil
     case "my_strategy":
-        return NewMyStrategy(logger)
+        return &MyStrategy{}, nil
     default:
-        return strategy.NewSimpleStrategy(logger)
+        return nil, fmt.Errorf("unknown strategy %q (available: \"simple\")", strategyName)
     }
 }
 ```
+
+Неизвестное имя стратегии — фатальная ошибка: `createStrategy` возвращает
+ошибку, клиент завершается с кодом 1. Отката на `simple` нет — клиент не должен
+играть алгоритм, который не был указан в конфигурации.
 
 ## Игровая механика
 

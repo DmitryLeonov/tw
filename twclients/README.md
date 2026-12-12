@@ -269,17 +269,21 @@ func (s *MyStrategy) Decide(observation *models.Observation) *models.Action {
 
 Register in `cmd/client/main.go`:
 ```go
-func createStrategy(strategyName string, logger *slog.Logger) strategy.Strategy {
+func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy, error) {
     switch strings.ToLower(strategyName) {
     case "simple":
-        return strategy.NewSimpleStrategy(logger)
+        return strategy.NewSimpleStrategy(logger), nil
     case "my_strategy":
-        return NewMyStrategy(logger)
+        return &MyStrategy{}, nil
     default:
-        return strategy.NewSimpleStrategy(logger)
+        return nil, fmt.Errorf("unknown strategy %q (available: \"simple\")", strategyName)
     }
 }
 ```
+
+An unknown strategy name is fatal: `createStrategy` returns an error and the
+client exits with code 1. There is no fallback to `simple` — the client must
+not play an algorithm the configuration did not ask for.
 
 ## Game Mechanics
 
