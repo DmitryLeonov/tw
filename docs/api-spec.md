@@ -851,7 +851,11 @@ GET /api/v1/viewer/history
 ```
 
 - `type` — тип действия.
-- `target` — координаты цели (null для `pass`).
+- `target` — координаты цели; обязателен для `expand`/`attack`/`fortify`.
+  Для `pass` поле отсутствует в JSON целиком (не `null`): сервер сериализует
+  его как `omitempty`, эталонные клиенты делают то же (Go `*Point + omitempty`,
+  Python опускает ключ, C# `JsonIgnore WhenWritingNull`). При приёме сервер
+  одинаково трактует отсутствие поля и `null` (audit #143, wire-shape — audit #159).
 
 ## 14. Результаты (Result)
 
