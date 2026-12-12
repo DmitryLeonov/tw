@@ -51,7 +51,7 @@ C#-клиент для игрового сервера Territory Wars, реал�
 ### Сборка
 
 ```bash
-cd /apps/tw/twclients/csharp
+cd twclients/csharp
 dotnet restore
 dotnet publish --configuration Release
 ```
@@ -77,22 +77,23 @@ dotnet run -- --strategy Simple
 ### Запуск всех клиентов (Go + Python + C#)
 
 ```bash
+# Пути относительно корня репозитория. Если uv/dotnet не в PATH,
+# добавьте их заранее (расположение зависит от окружения).
+
 # Go-клиенты
-cd /apps/tw/twclients/golang
+cd twclients/golang
 for i in 1 2 3 4 5; do
   nohup ./bin/client --name "GoClient$i" &
 done
 
 # Python-клиенты
-cd /apps/tw/twclients/python
-export PATH="/root/.local/bin:$PATH"
+cd ../python
 for i in 1 2 3 4 5; do
   nohup uv run python main.py --name "PythonClient$i" &
 done
 
 # C#-клиенты
-cd /apps/tw/twclients/csharp
-export PATH="/opt/dotnet:$PATH"
+cd ../csharp
 for i in 1 2 3 4 5; do
   nohup dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "CSharpClient$i" --strategy simple &
 done

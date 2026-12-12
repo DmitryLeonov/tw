@@ -64,7 +64,7 @@ This client demonstrates how to interact with the Territory Wars game server API
 
 ```bash
 # Clone or copy the client to your workspace
-cd /apps/tw/twclients/golang
+cd twclients/golang
 
 # Download dependencies
 go mod tidy
@@ -260,7 +260,7 @@ func createStrategy(strategyName string, logger *slog.Logger) strategy.Strategy 
 - **Cell Health**: Starts at 3 for normal cells, 5 for bases, max 7
 - **Adjacency**: Actions require the target to be adjacent (up/down/left/right) to your territory
 - **Turn Limit**: Default 200 turns
-- **Scoring**: +1 for expand, +3 for attack (conquest), -2 for attacked cell owner
+- **Scoring**: +1 for expand, +3 for attack (conquest), -2 for attacked cell owner (the victim's score is clamped at 0 and never goes negative)
 - **Toroidal Map**: Coordinates wrap around using `% Width` and `% Height`
 
 ## Troubleshooting
@@ -274,7 +274,7 @@ Error: join request failed: Post "http://localhost:8080/api/v1/join": dial tcp 1
 **Fix**: Make sure the game server is running:
 
 ```bash
-cd /apps/tw/twserver
+cd twserver
 go build -o bin/server ./cmd/server/
 ./bin/server -config config.json
 ```

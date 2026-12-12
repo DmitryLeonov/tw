@@ -64,7 +64,7 @@ Go-клиент для сервера игры Territory Wars. Этот клие
 
 ```bash
 # Клонируйте или скопируйте клиент в рабочую область
-cd /apps/tw/twclients/golang
+cd twclients/golang
 
 # Скачайте зависимости
 go mod tidy
@@ -261,7 +261,7 @@ func createStrategy(strategyName string, logger *slog.Logger) strategy.Strategy 
 - **Здоровье клеток**: старт 3 для обычных, 5 для баз, макс 7
 - **Соседство**: цель должна быть соседней (вверх/вниз/влево/вправо) к вашей территории
 - **Лимит ходов**: по умолчанию 200
-- **Очки**: +1 за expand, +3 за attack (завоевание), -2 за атакованного владельца клетки
+- **Очки**: +1 за expand, +3 за attack (завоевание), -2 за атакованного владельца клетки (счёт жертвы клампится на 0 и не уходит в минус)
 - **Тороидальная карта**: координаты wrap-around через `% Width` и `% Height`
 
 ## Диагностика
@@ -275,7 +275,7 @@ Error: join request failed: Post "http://localhost:8080/api/v1/join": dial tcp 1
 **Решение:** Убедитесь, что сервер запущен:
 
 ```bash
-cd /apps/tw/twserver
+cd twserver
 go build -o bin/server ./cmd/server/
 ./bin/server -config config.json
 ```
