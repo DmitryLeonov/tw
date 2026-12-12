@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,5 +174,90 @@ func TestRunLogsRejectedAction(t *testing.T) {
 	if !strings.Contains(logBuf.String(), "server rejected action") ||
 		!strings.Contains(logBuf.String(), "not enough energy") {
 		t.Errorf("rejected action was not logged:\n%s", logBuf.String())
+	}
+}
+
+// TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping (audit #90): the
+// reconnect counter was reset to 0 after every successful dial, so a
+// server that accepts the upgrade and immediately drops the socket made
+// max_reconnects unreachable — the loop ran forever. The counter now
+// resets only on turn progress.
+func TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":1,"game_over":false,"player_id":"p1"}`)
+		case "/ws":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			conn.Close() // accept, then drop immediately
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 2)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	err := l.Run(ctx)
+
+	if err == nil || err.Error() != "max reconnects reached" {
+		t.Fatalf("expected 'max reconnects reached', got %v", err)
+	}
+}
+
+// TestPollWindowExpiryDoesNotReconnect (audit #90): a paused game (or a
+// long pre-start wait) does not advance the turn. The old 30s poll
+// deadline treated that as fatal: it dropped a healthy WebSocket and
+// reconnected in a churn loop. With the fix the client keeps waiting on
+// the same connection; only ctx cancellation ends the run.
+func TestPollWindowExpiryDoesNotReconnect(t *testing.T) {
+	var upgrades int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":0,"game_over":false,"player_id":"p1"}`)
+		case "/ws":
+			atomic.AddInt32(&upgrades, 1)
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// Healthy but silent connection — turn never advances.
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, logger, 10)
+	l.pollTimeout = 200 * time.Millisecond // the old code hardcoded 30s and treated expiry as fatal
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := l.Run(ctx)
+
+	if got := atomic.LoadInt32(&upgrades); got != 1 {
+		t.Errorf("WebSocket churn: %d connections for a paused game, want 1", got)
+	}
+	if err != context.DeadlineExceeded {
+		t.Errorf("expected the run to end via context timeout, got %v", err)
 	}
 }

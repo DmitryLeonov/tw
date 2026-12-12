@@ -22,15 +22,20 @@ type Loop struct {
 	strategy   strategy.Strategy
 	logger     *slog.Logger
 	maxRetries int
+	// pollTimeout bounds one "waiting for the turn to resolve" window.
+	// Expiry is informational only (the game may be paused or waiting to
+	// start) — see runOnConnection, audit #90.
+	pollTimeout time.Duration
 }
 
 // New creates a new Loop.
 func New(apiClient *api.Client, strat strategy.Strategy) *Loop {
 	return &Loop{
-		api:        apiClient,
-		strategy:   strat,
-		logger:     slog.Default(),
-		maxRetries: 10,
+		api:         apiClient,
+		strategy:    strat,
+		logger:      slog.Default(),
+		maxRetries:  10,
+		pollTimeout: 30 * time.Second,
 	}
 }
 
@@ -57,6 +62,7 @@ func (l *Loop) Run(ctx context.Context) error {
 	// Main game loop with reconnect.
 	maxReconnects := l.maxRetries
 	reconnects := 0
+	lastProgressTurn := obs.Turn
 	for !obs.GameOver {
 		select {
 		case <-ctx.Done():
@@ -68,6 +74,9 @@ func (l *Loop) Run(ctx context.Context) error {
 		// Connect (or reconnect) via WebSocket.
 		conn, err := l.connectOrReconnect(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			l.logger.Error("failed to connect WebSocket", "error", err)
 			reconnects++
 			if reconnects >= maxReconnects {
@@ -77,11 +86,21 @@ func (l *Loop) Run(ctx context.Context) error {
 			time.Sleep(2 * time.Second)
 			continue
 		}
-		reconnects = 0
+		// Audit #90: the counter is NOT reset here. A server that accepts
+		// the upgrade and immediately drops the socket used to reset it on
+		// every dial, so max_reconnects was unreachable and the loop ran
+		// forever. Only real progress (the turn advanced) resets it.
 
 		// Run the game loop on this connection until it breaks.
 		obs, err = l.runOnConnection(ctx, conn, obs)
+		if obs.Turn > lastProgressTurn {
+			reconnects = 0
+			lastProgressTurn = obs.Turn
+		}
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			l.logger.Warn("connection lost, will reconnect", "error", err)
 
 			// Before reconnecting, check HTTP state — if game_over, exit.
@@ -97,6 +116,9 @@ func (l *Loop) Run(ctx context.Context) error {
 				l.logger.Info("max reconnects reached, stopping", "max_reconnects", maxReconnects)
 				return fmt.Errorf("max reconnects reached")
 			}
+			// Backoff parity with the connect-failure path (#90): the
+			// "connection lost" path used to hammer the server.
+			time.Sleep(2 * time.Second)
 			// Continue to reconnect on next iteration.
 			continue
 		}
@@ -252,18 +274,21 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *websocket.Conn, obs *m
 		l.logger.Info("action submitted", "turn", obs.Turn, "action", msg.Actions[0].Type)
 
 		// Wait for turn resolution by polling observations via HTTP.
+		// Audit #90: a poll-window expiry is NOT an error. A paused game
+		// or a long pre-start wait simply does not advance the turn; the
+		// old code treated 30s without progress as fatal, dropped a
+		// healthy WebSocket and reconnected in a churn loop. A genuinely
+		// dead connection is still detected — through the read loop (done)
+		// and ctx cancellation.
 		currentTurn := obs.Turn
-		pollCtx, pollCancel := context.WithTimeout(ctx, 30*time.Second)
+		pollDeadline := time.Now().Add(l.pollTimeout)
 
 		for obs.Turn == currentTurn && !obs.GameOver {
 			select {
-			case <-pollCtx.Done():
-				l.logger.Warn("turn resolution timed out")
-				pollCancel()
-				return obs, fmt.Errorf("turn resolution timed out at turn %d", currentTurn)
+			case <-ctx.Done():
+				return obs, ctx.Err()
 			case <-done:
 				// Read loop exited — check if it was GAME_OVER or connection error.
-				pollCancel()
 				if gameOverReceived {
 					l.logger.Info("GAME_OVER received via WebSocket")
 					return obs, nil
@@ -283,9 +308,12 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *websocket.Conn, obs *m
 
 			if obs.Turn != currentTurn {
 				l.logger.Info("turn resolved", "previous_turn", currentTurn, "new_turn", obs.Turn, "score", obs.Score)
+			} else if time.Now().After(pollDeadline) {
+				l.logger.Info("turn not resolved within poll window — game may be paused or waiting to start, continuing to wait",
+					"turn", currentTurn, "poll_timeout", l.pollTimeout.String())
+				pollDeadline = time.Now().Add(l.pollTimeout)
 			}
 		}
-		pollCancel()
 	}
 
 	<-done
