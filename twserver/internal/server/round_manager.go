@@ -94,6 +94,18 @@ type RoundManager struct {
 	actionOutcome func(playerID string, turn int, actionType string, accepted bool, reason string)
 
 	maxPending int // per-player inbound action cap (0 -> defaultMaxPendingActions)
+
+	// turnTimer is the current turn deadline timer. Only the run()
+	// goroutine arms/stops it (armTurnTimer/stopTurnTimer); every re-arm
+	// and the loop exit Stop() the previous timer — an unstopped timer
+	// stays armed in the runtime heap until it fires (audit #39).
+	turnTimer *time.Timer
+
+	// Test instrumentation: when recordTurnTimer is set (before the loop
+	// is started or before gameStarted is closed), each Stop() of a turn
+	// timer appends its result to turnTimerStops under rm.mu.
+	recordTurnTimer bool
+	turnTimerStops  []bool
 }
 
 type playerAction struct {
@@ -345,8 +357,41 @@ func (rm *RoundManager) enqueue(playerID string, event game.Event) {
 
 // run is the single event-loop goroutine. It processes actions, monitors
 // turn resolution, and broadcasts events.
+// armTurnTimer stops the previous turn deadline timer and arms a new one
+// for d. Every re-arm in the run loop goes through it so no turn timer is
+// ever left armed in the runtime heap after the loop has moved on
+// (audit #39). Only the run() goroutine calls it.
+func (rm *RoundManager) armTurnTimer(d time.Duration) <-chan time.Time {
+	rm.stopTurnTimer()
+	rm.turnTimer = time.NewTimer(d)
+	return rm.turnTimer.C
+}
+
+// stopTurnTimer stops the current turn deadline timer. The Stop() result
+// is recorded when instrumentation is enabled (tests): true means the
+// timer was still armed and got removed from the runtime heap.
+func (rm *RoundManager) stopTurnTimer() {
+	if rm.turnTimer == nil {
+		return
+	}
+	wasArmed := rm.turnTimer.Stop()
+	rm.turnTimer = nil
+	if rm.recordTurnTimer {
+		rm.mu.Lock()
+		rm.turnTimerStops = append(rm.turnTimerStops, wasArmed)
+		rm.mu.Unlock()
+	}
+}
+
 func (rm *RoundManager) run() {
+	// Defer order matters (LIFO): the turn timer must be stopped BEFORE
+	// wg.Done releases wg.Wait — Restart/Reset start the next run() right
+	// after that wait, and turnTimer is owned by exactly one run() at a
+	// time. Whatever exit path the loop takes, the last armed turn timer
+	// must be stopped — until Go 1.23 an unstopped timer stays in the
+	// runtime timer heap until it fires (audit #39).
 	defer rm.wg.Done()
+	defer rm.stopTurnTimer()
 
 	// Track the last resolved turn to avoid re-broadcasting.
 	lastResolvedTurn := -1
@@ -402,8 +447,7 @@ mainLoop:
 	// (idle players pass). Waiting for the first action before arming would
 	// deadlock a game whose clients never act (twserver AGENTS §5).
 	rm.engine.BeginRound()
-	firstTimer := time.NewTimer(rm.engine.Config().TurnDelay)
-	timeoutCh = firstTimer.C
+	timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
 
 	for {
 		rm.mu.Lock()
@@ -412,12 +456,14 @@ mainLoop:
 
 		if paused {
 			// Pause freezes the turn clock (twserver/AGENTS §4): the pending
-			// turn deadline is dropped and the engine round clock is shifted
-			// by the pause duration on resume, so the turn still gets its
-			// remaining window and actions queued during the pause stay
-			// valid for the still-current turn instead of arriving stale
-			// into an immediately resolved turn (audit #34). Heartbeats keep
-			// connected clients from timing out while paused.
+			// turn deadline is stopped and dropped, and the engine round
+			// clock is shifted by the pause duration on resume, so the turn
+			// still gets its remaining window and actions queued during
+			// the pause stay valid for the still-current turn instead of
+			// arriving stale into an immediately resolved turn (audit #34).
+			// Heartbeats keep connected clients from timing out while
+			// paused.
+			rm.stopTurnTimer() // audit #39: stop it, do not just forget it
 			timeoutCh = nil
 			pauseStart := time.Now()
 
@@ -439,8 +485,7 @@ mainLoop:
 					// Resumed: re-arm the deadline with the time the current
 					// turn had left when the pause began.
 					remaining := rm.engine.ResumeRoundClock(time.Since(pauseStart))
-					timer := time.NewTimer(remaining)
-					timeoutCh = timer.C
+					timeoutCh = rm.armTurnTimer(remaining)
 					break pauseWait
 				case <-heartbeat.C:
 					// Broadcast STILL_ALIVE so clients survive the pause.
@@ -540,9 +585,7 @@ mainLoop:
 				turnSignal = signalCh
 
 				// Start timeout for the new turn.
-				timeoutCh = nil
-				timer := time.NewTimer(rm.engine.Config().TurnDelay)
-				timeoutCh = timer.C
+				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
 			}
 
 		case _, ok := <-turnSignal:
@@ -578,9 +621,7 @@ mainLoop:
 			turnSignal = signalCh
 
 			// Start timeout for the new turn.
-			timeoutCh = nil
-			timer := time.NewTimer(rm.engine.Config().TurnDelay)
-			timeoutCh = timer.C
+			timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
 
 		case <-timeoutCh:
 			// Timeout expired — resolve the turn.
@@ -603,14 +644,10 @@ mainLoop:
 				turnSignal = signalCh
 
 				// Start timeout for the new turn.
-				timeoutCh = nil
-				timer := time.NewTimer(rm.engine.Config().TurnDelay)
-				timeoutCh = timer.C
+				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
 			} else {
 				// Not resolved — re-arm the timer.
-				timeoutCh = nil
-				timer := time.NewTimer(rm.engine.Config().TurnDelay)
-				timeoutCh = timer.C
+				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
 			}
 
 		case <-heartbeat.C:
