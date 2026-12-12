@@ -425,7 +425,9 @@ twclients/
 │       ├── GameLoopTests.cs
 │       ├── ActionResponseTests.cs
 │       ├── WebSocketConnectionTests.cs
-│       └── ActionSerializationTests.cs
+│       ├── ActionSerializationTests.cs
+│       ├── SignalTests.cs
+│       └── ProjectHygieneTests.cs
 └── golang/
     ├── README.md
     ├── go.mod

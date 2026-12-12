@@ -347,5 +347,7 @@ twclients/csharp/
     ├── ActionResponseTests.cs    # Результат действия, mock WS (xUnit)
     ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, endpoint из join (xUnit)
     ├── ActionSerializationTests.cs  # Wire-формат ACTION (xUnit)
+    ├── SignalTests.cs            # Корректное завершение по SIGTERM (xUnit)
+    ├── ProjectHygieneTests.cs    # В csproj нет неиспользуемых пакетов (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Тестовый проект
 ```
