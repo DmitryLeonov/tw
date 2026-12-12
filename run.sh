@@ -119,7 +119,7 @@ fi
 echo "=== Starting server ==="
 cd "$SERVER_DIR"
 if [ "$RUN_BOTS" = true ]; then
-  nohup "$SERVER_BIN" -config config.json &
+  nohup "$SERVER_BIN" -config config.json >/dev/null 2>&1 &
   SERVER_PIDS[$SERVER_IDX]=$!
   disown $!
   echo "Server PID: ${SERVER_PIDS[$SERVER_IDX]} (bots enabled)"
@@ -141,12 +141,26 @@ else
   "bots_enabled": false
 }
 EOF
-  nohup "$SERVER_BIN" -config "$SERVER_DIR/server_nobots.json" &
+  nohup "$SERVER_BIN" -config "$SERVER_DIR/server_nobots.json" >/dev/null 2>&1 &
   SERVER_PIDS[$SERVER_IDX]=$!
   disown $!
   echo "Server PID: ${SERVER_PIDS[$SERVER_IDX]} (no bots — clients play)"
   SERVER_IDX=$((SERVER_IDX + 1))
 fi
+
+# The nohup'd processes are fully redirected: every one of them writes its own
+# log file (twserver/logs/server.log, twclients/*/logs/<name>.log), and without
+# an explicit redirect nohup prints "ignoring input and appending output to
+# 'nohup.out'" — asynchronously, so those notices landed in the console AFTER
+# the menu (audit #132). The redirect hides an immediate startup failure too,
+# so verify the server is actually alive before going on.
+sleep 1
+for pid in "${SERVER_PIDS[@]}"; do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "ERROR: server (PID $pid) exited immediately — see twserver/logs/server.log" >&2
+    exit 1
+  fi
+done
 
 # Wait for server to be ready
 echo "Waiting for server to be ready..."
@@ -179,7 +193,7 @@ if [ "$RUN_GO" = true ]; then
   echo "=== Starting $NUM_GO Go clients ==="
   cd "$CLIENTS_DIR/golang"
   for i in $(seq 1 $NUM_GO); do
-    nohup ./bin/client --name "GoClient$i" --config config.json &
+    nohup ./bin/client --name "GoClient$i" --config config.json >/dev/null 2>&1 &
     GO_PIDS[$GO_IDX]=$!
     disown $!
     echo "  GoClient$i PID: ${GO_PIDS[$GO_IDX]}"
@@ -193,7 +207,7 @@ if [ "$RUN_PYTHON" = true ]; then
   cd "$CLIENTS_DIR/python"
   if [ -n "$UV_BIN" ]; then
     for i in $(seq 1 $NUM_PYTHON); do
-      PATH="$HOME/.local/bin:$PATH" nohup $UV_BIN run python main.py --name "PythonClient$i" --config config.json &
+      PATH="$HOME/.local/bin:$PATH" nohup $UV_BIN run python main.py --name "PythonClient$i" --config config.json >/dev/null 2>&1 &
       PYTHON_PIDS[$PYTHON_IDX]=$!
       disown $!
       echo "  PythonClient$i PID: ${PYTHON_PIDS[$PYTHON_IDX]}"
@@ -215,7 +229,7 @@ if [ "$RUN_CSHARP" = true ]; then
         --config config.json \
         --name "CSharpClient$i" \
         --strategy simple \
-        &
+        >/dev/null 2>&1 &
       CSHARP_PIDS[$CSHARP_IDX]=$!
       disown $!
       echo "  CSharpClient$i PID: ${CSHARP_PIDS[$CSHARP_IDX]}"
@@ -248,7 +262,6 @@ fi
 echo ""
 echo "Viewer: http://localhost:8080/viewer"
 echo "Logs:   twserver/logs/server.log, twclients/{golang,python,csharp}/logs/<client_name>.log"
-echo "Press Ctrl+C to stop all"
 
 # Interactive console — sends commands to the server via REST API.
 # Mirrors the built-in console commands: start, stop, pause, resume.
