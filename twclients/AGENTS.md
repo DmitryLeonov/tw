@@ -416,6 +416,11 @@ Log file: `logs_dir/player_name.log`.
    делает `Abort()` + `Dispose()` предыдущего `ClientWebSocket` в
    `ConnectWebSocketAsync`, иначе каждый реконнект оставляет незакрытый
    TCP-дескриптор до финализатора GC (audit #126).
+7. **Коды выхода:** SIGINT/SIGTERM (Ctrl+C) — штатный способ остановить
+   клиента, поэтому он даёт код выхода 0 («Interrupted by user» в Python,
+   `run(ctx) int` с `errors.Is(err, context.Canceled)` в Go). Реальная
+   ошибка цикла/конфигурации — код 1. Разных кодов выхода при одинаковом
+   сценарии в трёх клиентах быть не должно (audit #129).
 
 ### 13.2 Re-join
 
@@ -516,6 +521,9 @@ cd twclients/csharp && dotnet run -- --config config.json
 ### 14.3 Go
 
 Тесты Go-клиента:
+- `cmd/client/main_test.go` — коды выхода `run(ctx, args)`: 0 при отмене
+  контекста (Ctrl+C — штатная остановка, паритет с Python/C#, audit #129),
+  1 при отказе join, неизвестной стратегии и битом config.json (mock-сервер).
 - `internal/config/config_test.go` — загрузка конфигурации (значения по
   умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
 - `internal/strategy/simple_test.go` — стратегия `SimpleStrategy`

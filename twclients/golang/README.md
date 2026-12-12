@@ -10,7 +10,7 @@ This client demonstrates how to interact with the Territory Wars game server API
 - **State polling** via HTTP GET to `/api/v1/state`
 - **Action submission** via WebSocket to `/ws`
 - **Leaderboard queries** via HTTP GET to `/api/v1/leaderboard`
-- **Graceful shutdown** on SIGINT/SIGTERM
+- **Graceful shutdown** on SIGINT/SIGTERM (exit code 0; real errors exit 1)
 
 ## Architecture
 

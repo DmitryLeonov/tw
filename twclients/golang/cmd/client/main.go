@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -40,18 +41,34 @@ func (w *multiWriter) Write(p []byte) (n int, err error) {
 }
 
 func main() {
+	// Signal handling stays in main; run() only sees the context, which
+	// keeps its exit-code decisions unit-testable (audit #129).
+	ctx, cancel := signalContext()
+	defer cancel()
+	os.Exit(run(ctx, os.Args[1:]))
+}
+
+// run executes the client and returns the process exit code. The exit code
+// is a return value instead of a direct os.Exit so tests can pin its
+// semantics (audit #129): SIGINT/SIGTERM (Ctrl+C) cancels the context and
+// is the intended way to stop the client, so it must exit 0 like the
+// Python client ("Interrupted by user"), not 1 like a real failure.
+func run(ctx context.Context, args []string) int {
 	// Command-line flags override config file values.
-	server := flag.String("server", "", "Game server URL (e.g. http://localhost:8080)")
-	name := flag.String("name", "", "Player name")
-	configPath := flag.String("config", "config.json", "Path to config JSON file")
-	logLevel := flag.String("log-level", "", "Log level: DEBUG, INFO, WARN, ERROR")
-	flag.Parse()
+	fs := flag.NewFlagSet("client", flag.ContinueOnError)
+	server := fs.String("server", "", "Game server URL (e.g. http://localhost:8080)")
+	name := fs.String("name", "", "Player name")
+	configPath := fs.String("config", "config.json", "Path to config JSON file")
+	logLevel := fs.String("log-level", "", "Log level: DEBUG, INFO, WARN, ERROR")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
 
 	// Load configuration from JSON file.
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Apply command-line overrides.
@@ -78,10 +95,6 @@ func main() {
 		"strategy", cfg.Strategy,
 	)
 
-	// Create context with signal handling for graceful shutdown.
-	ctx, cancel := signalContext()
-	defer cancel()
-
 	// Join the game. The returned client is used for the whole process:
 	// the game loop's re-join reads the player name from this very
 	// instance (l.api.PlayerName()), and Join() records the name on the
@@ -94,8 +107,14 @@ func main() {
 	logger.Info("registering player", "name", cfg.PlayerName, "http_timeout", httpTimeout)
 	client, joinResp, err := joinServer(ctx, cfg, logger)
 	if err != nil {
+		// Ctrl+C during registration is still a graceful stop, not a
+		// failure (audit #129).
+		if errors.Is(err, context.Canceled) {
+			logger.Info("interrupted before the game loop started")
+			return 0
+		}
 		logger.Error("failed to join game", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	logger.Info("joined game", "player_id", joinResp.PlayerID, "websocket_url", joinResp.WebsocketURL)
 	defer client.Close()
@@ -107,8 +126,7 @@ func main() {
 	strat, err := createStrategy(cfg.Strategy, logger)
 	if err != nil {
 		logger.Error("invalid configuration", "error", err)
-		client.Close()
-		os.Exit(1)
+		return 1
 	}
 
 	// Create and run game loop.
@@ -116,11 +134,20 @@ func main() {
 
 	logger.Info("entering game loop", "max_retries", cfg.MaxRetries)
 	if err := loop.Run(ctx); err != nil {
+		// SIGINT/SIGTERM cancels the context and Run reports ctx.Err().
+		// That is the intended way to stop the client: exit 0, like the
+		// Python client on KeyboardInterrupt, not 1 as if the game loop
+		// had failed (audit #129).
+		if errors.Is(err, context.Canceled) {
+			logger.Info("interrupted by user")
+			return 0
+		}
 		logger.Error("game loop error", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	logger.Info("client exiting successfully")
+	return 0
 }
 
 // joinServer registers the player and returns the single API client the
