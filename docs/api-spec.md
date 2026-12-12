@@ -3,6 +3,8 @@
 ## 1. Общие правила
 
 - Все маршруты префиксированы `/api/v1/` (кроме `/health` и `/ws`).
+- Неизвестный путь с префиксом `/api/v1/` — `404` с телом
+  `{"error": "unknown endpoint"}` (`application/json`), а не HTML вьюера.
 - Все JSON-поля используют `snake_case`.
 - Ответы сервера — `application/json`.
 - Токен передаётся через `Authorization: Bearer <token>` header или query parameter `?token=`.

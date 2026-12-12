@@ -137,27 +137,9 @@ func main() {
 		srv = server.NewWithConfig(engine, cfg)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", srv.Health)
-	mux.HandleFunc("/api/v1/join", srv.Join)
-	mux.HandleFunc("/api/v1/state", srv.State)
-	mux.HandleFunc("/api/v1/leaderboard", srv.Leaderboard)
-	mux.HandleFunc("/api/v1/results", srv.Results)
-	mux.HandleFunc("/api/v1/start", srv.Start)
-	mux.HandleFunc("/api/v1/stop", srv.Stop)
-	mux.HandleFunc("/api/v1/pause", srv.PauseHTTP)
-	mux.HandleFunc("/api/v1/resume", srv.ResumeHTTP)
-	mux.HandleFunc("/ws", srv.WebSocket)
-
-	// Viewer routes.
-	if srv != nil {
-		viewer := srv.GetViewer()
-		if viewer != nil {
-			mux.HandleFunc("/", viewer.ServeViewerHandler)
-			mux.HandleFunc("/viewer", viewer.ServeViewerHandler)
-			mux.HandleFunc("/api/v1/viewer/", viewer.ServeViewerHandler)
-		}
-	}
+	// Routing table (API + viewer + JSON 404 for unknown /api/v1/* paths)
+	// is owned by the server package so it is testable (audit #43).
+	handler := srv.Handler()
 
 	addr := ":" + port
 	log.Printf("Territory Wars server listening on %s", addr)
@@ -166,7 +148,7 @@ func main() {
 		log.Printf("Viewer: http://localhost:%s/viewer", port)
 	}
 
-	httpServer := newHTTPServer(addr, withCORS(mux), viewerInterval)
+	httpServer := newHTTPServer(addr, withCORS(handler), viewerInterval)
 
 	// Ignore SIGINT/SIGTERM so the server survives harness process-group kills.
 	// The server can still be stopped via /api/v1/stop or console "quit" command.
