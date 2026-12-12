@@ -194,7 +194,8 @@ done
 3. **Выбирает действие** по приоритету:
    - **Attack** — если есть энергия (≥2) и соседние вражеские клетки
    - **Expand** — если есть энергия (≥1) и соседние нейтральные клетки
-   - **Fortify** — если есть энергия (≥2) и свои клетки с низким здоровьем (≤3)
+   - **Fortify** — если есть энергия (≥2) и свои клетки (укрепляется
+     слабейшая своя клетка, без порога здоровья в обычной ветке)
    - **Pass** — если нет допустимых действий
 
    Оборонительный режим: когда здоровье слабойшей своей клетки ≤ 3, все три клиента
@@ -397,6 +398,7 @@ twclients/
 │   ├── config.json
 │   ├── Program.cs
 │   ├── Logger.cs
+│   ├── Config.cs
 │   ├── Models/
 │   │   ├── Observation.cs
 │   │   ├── Cell.cs
@@ -414,7 +416,12 @@ twclients/
 │   ├── Game/
 │   │   └── GameLoop.cs
 │   └── Tests/
-│       └── StrategyTests.cs
+│       ├── TerritoryWars.Client.Tests.csproj
+│       ├── StrategyTests.cs
+│       ├── ConfigTests.cs
+│       ├── JoinTests.cs
+│       ├── GameLoopTests.cs
+│       └── ActionResponseTests.cs
 └── golang/
     ├── README.md
     ├── go.mod
