@@ -33,6 +33,31 @@ class TestUrlConstruction:
         client = GameApiClient(base_url="http://localhost:9090", token="token1")
         ws_url = client._build_ws_url()
         assert ws_url == "ws://localhost:9090/ws?token=token1"
+    def test_websocket_url_from_join_response_is_used(self):
+        """Audit #88: the WS path must come from the join response (as in
+        the Go client), not from a hardcoded /ws."""
+        client = GameApiClient(base_url="http://localhost:8080", token="abc",
+                               websocket_url="/ws/v2")
+        assert client._build_ws_url() == "ws://localhost:8080/ws/v2?token=abc"
+
+    def test_join_updates_websocket_url(self):
+        from client.models import JoinResponse  # noqa: F401
+
+        class FakeResp:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"player_id": "p1", "token": "fresh",
+                        "websocket_url": "/ws/v2"}
+
+        client = GameApiClient(base_url="http://localhost:8080", token="old")
+        client._http_client.post = lambda *a, **k: FakeResp()  # type: ignore[assignment]
+        try:
+            client.join("Bot")
+            assert client._build_ws_url() == "ws://localhost:8080/ws/v2?token=fresh"
+        finally:
+            client._http_client.close()
 
 
 class TestWsUrlLogging:

@@ -50,11 +50,13 @@ class GameLoop:
         max_reconnects = self.max_retries
         reconnects = 0
 
-        # --- Connect ---
-        self._ws = await self.api_client.connect()
-        logger.info("WebSocket connected")
-
+        # Everything from the first connect on must run inside the
+        # try/finally: a failing initial connect() used to skip the
+        # finally and leak the HTTP client / sockets (audit #88).
         try:
+            # --- Connect ---
+            self._ws = await self.api_client.connect()
+            logger.info("WebSocket connected")
             # --- Receive initial events until we get an OBSERVATION ---
             observation = await self._wait_for_observation()
             if observation is DISCONNECTED:
@@ -171,7 +173,8 @@ class GameLoop:
         Only when the token was invalidated (StopGame) does the client
         re-join for a fresh one.
         Returns the next Observation, the DISCONNECTED sentinel when the
-        fresh connection was lost again, or None to stop the loop.
+        fresh connection was lost again (also on retryable join/connect
+        errors), or None to stop the loop.
         """
         token_valid = False
         try:
@@ -196,9 +199,21 @@ class GameLoop:
                         or "already registered" in message):
                     logger.info("Cannot re-join: %s", exc)
                     return None
-                raise
+                # Anything else (network error, timeout, transient 5xx)
+                # is retryable per §13.2: raising out of _reconnect let it
+                # escape run() and bypassed max_reconnects (audit #88).
+                # Return the sentinel so _recover counts the attempt and
+                # retries.
+                logger.warning("Re-join failed: %s", exc)
+                return DISCONNECTED
 
-        self._ws = await self.api_client.connect()
+        try:
+            self._ws = await self.api_client.connect()
+        except Exception as exc:
+            # Same rule as above: a failed WS handshake is recoverable and
+            # must count against max_reconnects, not crash run() (#88).
+            logger.warning("WebSocket connect failed: %s", exc)
+            return DISCONNECTED
         if rejoined:
             logger.info("Re-joined and reconnected to WebSocket")
         else:

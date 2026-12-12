@@ -38,6 +38,7 @@ class FakeApi:
         self.ws_error = ws_error
         self.joined_names = []
         self.connects = 0
+        self.closed = False
 
     def get_observation(self):
         if self.state_raises:
@@ -57,7 +58,7 @@ class FakeApi:
         return object()  # dummy ws
 
     async def close(self):
-        pass
+        self.closed = True
 
 
 class DeadLoop(GameLoop):
@@ -101,12 +102,31 @@ def test_reconnect_exits_when_join_reports_game_stopped():
     assert api.connects == 0
 
 
-def test_reconnect_raises_on_unexpected_join_error():
+def test_reconnect_retries_on_unexpected_join_error():
+    """AGENTS §13.2: only the listed join rejections are fatal; anything
+    else (5xx, network) is retryable. The old bare raise escaped run()
+    and bypassed max_reconnects (audit #88) — the previous version of
+    this test pinned that wrong behaviour."""
     api = FakeApi(state_raises=True, join_error="join failed with status 500: boom")
     loop = DeadLoop(api_client=api, strategy=None)
 
-    with pytest.raises(RuntimeError):
-        asyncio.run(loop._reconnect())
+    result = asyncio.run(loop._reconnect())
+
+    assert result is DISCONNECTED
+    assert api.connects == 0
+
+
+def test_reconnect_returns_sentinel_on_connect_failure():
+    """A failed WebSocket handshake during recovery is recoverable: it
+    must become the DISCONNECTED sentinel (counted, retried), not an
+    exception out of run() (audit #88)."""
+    api = FakeApi(ws_error=OSError("connection refused"))
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert result is DISCONNECTED
+    assert api.connects == 1
 
 
 def test_game_over_event_returns_final_observation():
@@ -365,3 +385,42 @@ def test_event_timeout_keeps_previous_observation():
     asyncio.run(loop.run())  # must not raise
 
     assert api.submits == 2  # one per turn, timeout only re-decides turn 1
+
+
+def test_run_closes_client_when_initial_connect_fails():
+    """Audit #88: the initial connect() ran before the try/finally, so a
+    failing connect skipped api_client.close() (leaked HTTP client)."""
+    api = FakeApi(ws_error=OSError("connection refused"))
+    loop = GameLoop(api_client=api, strategy=PassStrategy())
+
+    with pytest.raises(OSError):
+        asyncio.run(loop.run())
+
+    assert api.closed
+
+
+def test_run_game_closes_client_on_unknown_strategy(monkeypatch):
+    """Audit #88: main.run_game created the API client before building
+    the strategy and leaked it when the strategy name was invalid."""
+    import main as main_mod
+
+    created = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.closed = False
+            created["client"] = self
+
+        @staticmethod
+        def register(base_url, name, timeout):
+            return JoinResponse(player_id="p1", token="t", websocket_url="/ws")
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(main_mod, "GameApiClient", FakeClient)
+
+    code = asyncio.run(main_mod.run_game("http://x", "Bot", 5, "no-such-strategy"))
+
+    assert code == 1
+    assert created["client"].closed

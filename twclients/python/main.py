@@ -140,19 +140,23 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
         logger.error("Registration failed: %s", exc)
         return 1
 
-    # Create API client
+    # Create API client (the join response carries the WebSocket path —
+    # the client must use it, not a hardcoded one, audit #88).
     api_client = GameApiClient(
         base_url=server_url,
         token=join.token,
         timeout=http_timeout,
         player_name=player_name,
+        websocket_url=join.websocket_url,
     )
 
-    # Build strategy
+    # Build strategy — the API client exists already, so it must be
+    # closed on this error path too (audit #88).
     try:
         strategy = build_strategy(strategy_name)
     except ValueError as exc:
         logger.error("%s", exc)
+        await api_client.close()
         return 1
 
     # Run game loop

@@ -45,13 +45,16 @@ class GameApiClient:
     """
 
     def __init__(self, base_url: str, token: str, timeout: float = 10.0,
-                 player_name: str = "") -> None:
+                 player_name: str = "", websocket_url: str = "/ws") -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
         # Player name is kept for re-joining with a fresh token after the
         # server invalidated the old one (StopGame, elimination).
         self.player_name = player_name
+        # WebSocket path comes from the join response; hardcoding "/ws"
+        # ignored a server-provided path (audit #88, parity with Go).
+        self.websocket_url = websocket_url or "/ws"
         self._http_client = httpx.Client(timeout=timeout)
         self._ws = None
 
@@ -87,6 +90,7 @@ class GameApiClient:
             # Keep the client usable with the fresh token straight away
             # (re-join after StopGame invalidates the old one).
             self.token = result.token
+            self.websocket_url = result.websocket_url or "/ws"
             return result
         raise RuntimeError(f"join failed with status {resp.status_code}: {resp.text}")
 
@@ -189,9 +193,12 @@ class GameApiClient:
     # ------------------------------------------------------------------
 
     def _build_ws_url(self) -> str:
-        """Convert http://host:port to ws://host:port and append websocket path."""
+        """Convert http://host:port to ws://host:port and append the
+        websocket path reported by the server at join time."""
         scheme = self.base_url.split("://")[0]
         ws_scheme = "ws" if scheme == "http" else "wss"
         host_port = self.base_url.split("://", 1)[1]
-        ws_path = "/ws"
+        ws_path = self.websocket_url or "/ws"
+        if not ws_path.startswith("/"):
+            ws_path = "/" + ws_path
         return f"{ws_scheme}://{host_port}{ws_path}?token={self.token}"
