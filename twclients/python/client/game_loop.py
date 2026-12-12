@@ -122,30 +122,43 @@ class GameLoop:
         """Recover after a lost WebSocket connection.
 
         Flow required by twclients/AGENTS.md §13: on WS loss check
-        game_over via HTTP, then Join again for a fresh token (the server
-        invalidates all tokens on StopGame, so reconnecting with the old
-        token would be rejected), then reconnect the WebSocket.
+        game_over via HTTP first. During a match the server keeps a
+        disconnected player registered with its token alive
+        (twserver/AGENTS §15), so when the state check succeeds the
+        WebSocket is reconnected with the SAME token — an unconditional
+        re-join would hit "player name ... already registered" and kill
+        the client after a single recoverable disconnect (audit #47).
+        Only when the token was invalidated (StopGame) does the client
+        re-join for a fresh one.
         Returns the next Observation, or None to stop the loop.
         """
+        token_valid = False
         try:
             obs = self.api_client.get_observation()
             if obs.game_over:
                 logger.info("Game is over — stopping")
                 return obs
+            token_valid = True
         except Exception as exc:
             logger.info("State check failed (token invalidated?) %s", exc)
 
-        try:
-            self.api_client.join(self.api_client.player_name)
-        except Exception as exc:
-            message = str(exc).lower()
-            if "game stopped" in message or "match is full" in message:
-                logger.info("Cannot re-join: %s", exc)
-                return None
-            raise
+        rejoined = False
+        if not token_valid:
+            try:
+                self.api_client.join(self.api_client.player_name)
+                rejoined = True
+            except Exception as exc:
+                message = str(exc).lower()
+                if "game stopped" in message or "match is full" in message:
+                    logger.info("Cannot re-join: %s", exc)
+                    return None
+                raise
 
         self._ws = await self.api_client.connect()
-        logger.info("Re-joined and reconnected to WebSocket")
+        if rejoined:
+            logger.info("Re-joined and reconnected to WebSocket")
+        else:
+            logger.info("Reconnected to WebSocket with the existing token")
         return await self._wait_for_observation()
 
     async def _wait_for_observation(self) -> Optional[Observation]:

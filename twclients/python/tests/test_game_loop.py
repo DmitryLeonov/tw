@@ -109,6 +109,37 @@ def test_reconnect_raises_on_unexpected_join_error():
         asyncio.run(loop._reconnect())
 
 
+def test_reconnect_keeps_live_token_without_rejoin():
+    """Mid-match the server keeps a disconnected player registered with a
+    live token (twserver/AGENTS §15): when the HTTP state check succeeds
+    the WS must reconnect with the SAME token — no re-join (audit #47)."""
+    api = FakeApi()  # state check succeeds: token is still valid
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert api.joined_names == []  # token alive → no re-join
+    assert api.connects == 1
+    assert result is not None
+
+
+def test_reconnect_survives_disconnect_with_live_token():
+    """Live-server behaviour: re-joining while still registered answers
+    409 "already registered". The old unconditional re-join raised out of
+    _reconnect and exited the client with code 1 after one recoverable
+    disconnect (audit #47)."""
+    api = FakeApi(join_error=(
+        'join failed with status 409: {"error":"player name \\"StudentBot\\" '
+        'already registered as p1"}'
+    ))
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    result = asyncio.run(loop._reconnect())
+
+    assert api.connects == 1
+    assert result is not None
+
+
 def test_wait_for_observation_reports_disconnected():
     loop = GameLoop(api_client=FakeApi(), strategy=None)
     loop._ws = None
