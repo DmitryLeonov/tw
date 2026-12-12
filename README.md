@@ -196,8 +196,9 @@ Action format:
 ./run.sh --no-browser  # Do not open the viewer in the default browser
 ```
 
-At game start the server fills the remaining slots with built-in bots:
-`bot_count = max_players − registered_clients`. With the default
+At game start the server fills the remaining player slots with built-in
+bots — one bot per free slot (`max_players − registered_clients`; the bot
+count is not a separate config parameter). With the default
 `max_players: 30` and 15 clients, that is 15 bots.
 
 ### Manual (5 copies each)

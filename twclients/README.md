@@ -155,8 +155,9 @@ Run it from the repository root (`run.sh` / `run.cmd` live there, not in `twclie
 ./run.sh --no-go --no-python
 ```
 
-When the game starts, the server fills the remaining slots with built-in bots:
-`bot_count = max_players − registered_clients`. With the default
+When the game starts, the server fills the remaining slots with built-in
+bots — one bot per free slot (`max_players − registered_clients`; the bot
+count is not a separate config parameter). With the default
 `max_players: 30` and 15 clients, that is 15 bots.
 
 ### Running 5 Copies of Each Client
