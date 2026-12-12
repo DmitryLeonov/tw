@@ -159,7 +159,11 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
         await api_client.close()
         return 1
 
-    # Run game loop
+    # Run game loop. The KeyboardInterrupt branch only fires when the
+    # signal lands while a synchronous call is running (the HTTP client is
+    # sync — §19.9); when it lands during an await, asyncio.run cancels the
+    # task instead and re-raises the signal itself — main() catches that
+    # half (audit #137).
     loop = GameLoop(api_client=api_client, strategy=strategy, max_retries=max_retries)
     try:
         await loop.run()
@@ -192,7 +196,17 @@ def main() -> int:
     strategy_name = config.get("strategy", "simple")
     max_retries = config.get("max_retries", 10)
 
-    return asyncio.run(run_game(server_url, player_name, http_timeout, strategy_name, max_retries))
+    # Ctrl+C parity (twclients/AGENTS §13.1.7, audit #137): when the signal
+    # lands during an await, asyncio.run cancels the coroutine — the loop
+    # body sees CancelledError, not KeyboardInterrupt — and runners.py then
+    # re-raises KeyboardInterrupt itself. Without this handler the process
+    # died from the signal with a traceback (exit != 0) and the exit-0 path
+    # documented for Python was unreachable.
+    try:
+        return asyncio.run(run_game(server_url, player_name, http_timeout, strategy_name, max_retries))
+    except KeyboardInterrupt:
+        logger.info("Interrupted by user")
+        return 0
 
 
 if __name__ == "__main__":
