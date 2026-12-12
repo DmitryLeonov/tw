@@ -26,8 +26,9 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 	srv := New(engine)
 	// Game over writes a results file; keep test artifacts out of the repo.
 	srv.rounds.SetResultsDir(t.TempDir())
-	// Manually start the game so the round manager's run loop can proceed.
-	srv.StartGame()
+	// The match is NOT started here: registration closes when StartGame
+	// runs (audit #79), so tests join first and call mustStart() when they
+	// need the round loop running.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", srv.WebSocket)
 	mux.HandleFunc("/join", srv.Join)
@@ -45,6 +46,20 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 		ts.Close()
 	}
 	return srv, ts, cleanup
+}
+
+// startGame starts the match through the local HTTP API. Registration is
+// closed once this succeeds (audit #79), so tests join before calling it.
+func startGame(t *testing.T, ts *httptest.Server) {
+	t.Helper()
+	resp, err := http.Post(ts.URL+"/start", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start: expected 200, got %d", resp.StatusCode)
+	}
 }
 
 // dialWS connects to the WebSocket endpoint with the given token.
@@ -189,6 +204,9 @@ func TestIntegration_ActionFlow(t *testing.T) {
 	defer conn2.Close()
 	ch2 := readLoop(conn2)
 
+	// Start the match: actions are processed only while it runs.
+	startGame(t, ts)
+
 	// Drain initial events.
 	drainEvents(ch1, 100*time.Millisecond)
 	drainEvents(ch2, 100*time.Millisecond)
@@ -257,6 +275,9 @@ func TestIntegration_TimeoutResolution(t *testing.T) {
 	// Drain initial events.
 	drainEvents(ch, 100*time.Millisecond)
 
+	// Start the match (registration closed behind us, audit #79).
+	startGame(t, ts)
+
 	// Submit one action to start the turn.
 	action := `{"type":"ACTION","turn":0,"actions":[{"type":"pass"}]}`
 	conn.WriteMessage(websocket.TextMessage, []byte(action))
@@ -289,6 +310,10 @@ func TestIntegration_Reconnect(t *testing.T) {
 	}
 	json.NewDecoder(resp.Body).Decode(&p)
 	resp.Body.Close()
+
+	// Start the match first: a disconnect BEFORE the start removes the
+	// registration (audit #80), and this test needs the token to survive.
+	startGame(t, ts)
 
 	// First connection.
 	conn1 := dialWS(t, ts, p.Token)
@@ -372,6 +397,9 @@ func TestIntegration_EventOrdering(t *testing.T) {
 	drainEvents(ch1, 100*time.Millisecond)
 	drainEvents(ch2, 100*time.Millisecond)
 
+	// Start the match before submitting.
+	startGame(t, ts)
+
 	// Both submit actions.
 	action1 := `{"type":"ACTION","turn":0,"actions":[{"type":"pass"}]}`
 	action2 := `{"type":"ACTION","turn":0,"actions":[{"type":"pass"}]}`
@@ -425,7 +453,7 @@ func TestIntegration_ResultsNoPlayers(t *testing.T) {
 // scores 0 while idle turns advance — "turn" must grow and must match the
 // engine status, proving it is the turn number, not the score.
 func TestIntegration_ResultsTurnNumber(t *testing.T) {
-	_, ts, cleanup := newTestServer(t) // started, TurnDelay 500ms
+	_, ts, cleanup := newTestServer(t) // TurnDelay 500ms, started below
 	defer cleanup()
 
 	resp, err := http.Post(ts.URL+"/join", "application/json",
@@ -434,6 +462,7 @@ func TestIntegration_ResultsTurnNumber(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+	startGame(t, ts)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -527,7 +556,7 @@ func TestIntegration_StartGuardNoPlayers(t *testing.T) {
 // --- Integration: idle turns keep advancing without client actions ---
 
 func TestIntegration_IdleTurnsAdvance(t *testing.T) {
-	_, ts, cleanup := newTestServer(t) // game already started, TurnDelay 500ms
+	_, ts, cleanup := newTestServer(t) // TurnDelay 500ms, started below
 	defer cleanup()
 
 	// Join one player but never connect or act — turns must still advance.
@@ -537,6 +566,7 @@ func TestIntegration_IdleTurnsAdvance(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+	startGame(t, ts)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -605,5 +635,65 @@ func TestIntegration_PostBodySizeLimit(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("POST %s with empty body: expected 200, got %d", path, resp.StatusCode)
 		}
+	}
+}
+
+// --- Integration: registration window (audit #79) ---
+
+// TestIntegration_JoinClosedAfterStart: new participants are admitted only
+// before the match starts. While the match runs, /join must answer 409; the
+// window reopens after the match is stopped (a finished match must be
+// stopped first — audit #32), which recreates the registration state.
+func TestIntegration_JoinClosedAfterStart(t *testing.T) {
+	_, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	// Before the start, joining works.
+	resp, err := http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Alice"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("join before start: expected 201, got %d", resp.StatusCode)
+	}
+
+	startGame(t, ts)
+
+	// While the match runs, a new client is refused.
+	resp, err = http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Late"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]string
+	json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("join during match: expected 409, got %d: %v", resp.StatusCode, body)
+	}
+	if !strings.Contains(body["error"], "already started") {
+		t.Errorf("join during match: expected 'already started' error, got %q", body["error"])
+	}
+
+	// Stopping the match reopens the registration window.
+	sresp, err := http.Post(ts.URL+"/stop", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("stop: expected 200, got %d", sresp.StatusCode)
+	}
+
+	resp, err = http.Post(ts.URL+"/join", "application/json",
+		strings.NewReader(`{"name":"Late"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("join after stop: expected 201, got %d", resp.StatusCode)
 	}
 }

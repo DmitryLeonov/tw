@@ -319,6 +319,20 @@ func (s *Server) canStartGame() error {
 	return errors.New("cannot start: no players registered")
 }
 
+// gameHasStarted reports whether StartGame already closed the gameStarted
+// channel. The check runs under s.mu because StartGame/StopGame replace or
+// close the channel under the same lock.
+func (s *Server) gameHasStarted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.gameStarted:
+		return true
+	default:
+		return false
+	}
+}
+
 // StartGame manually starts the game (unblocks the registration delay).
 // Results:
 //   - (true, nil)  — this call started the match;
@@ -394,6 +408,18 @@ func (s *Server) Health(w http.ResponseWriter, r *http.Request) {
 func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// Registration window (twserver/AGENTS §15): new participants are
+	// admitted only before the match starts. Once StartGame closed
+	// gameStarted, /join stays closed until the match is stopped (a
+	// finished match must be stopped before a new one starts, audit #32),
+	// which recreates the channel. Bots spawned by StartGame register
+	// through engine.Join directly and are not affected (audit #79).
+	if s.gameHasStarted() {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "game already started — new players can join only before the start",
+		})
 		return
 	}
 	var req struct {
