@@ -115,55 +115,63 @@ public class GameLoop
                 Logger.WriteLine($"[GAME] Error in game loop: {ex.Message}");
                 reconnects++;
 
-                // Check if it's a WebSocket connection error — try reconnecting
-                if (ex.Message.Contains("WebSocket is not connected") ||
-                    ex.Message.Contains("connection") ||
-                    ex.Message.Contains("Connection"))
+                // Every failure goes through the same recovery and the same
+                // cap. The old code only recovered for messages containing
+                // "connection", and after StopGame GetObservationAsync throws
+                // 401 (token invalidated) — no match, so the error fell
+                // through to the retry delay and the client looped forever
+                // without ever checking maxReconnects (audit #48).
+                if (reconnects >= maxReconnects)
                 {
-                    Logger.WriteLine("[GAME] WebSocket disconnected, reconnecting...");
-                    if (reconnects >= maxReconnects)
-                    {
-                        Logger.WriteLine($"[GAME] Max reconnects reached ({maxReconnects}), stopping.");
-                        break;
-                    }
+                    Logger.WriteLine($"[GAME] Max reconnects reached ({maxReconnects}), stopping.");
+                    break;
+                }
+
+                Logger.WriteLine("[GAME] Connection problem — attempting recovery...");
+                try
+                {
+                    await _apiClient.ConnectWebSocketAsync(ct);
+                    // Re-fetch observation to get current state
+                    var observation = await _apiClient.GetObservationAsync(ct);
+                    Logger.WriteLine($"[GAME] Reconnected at turn {observation.Turn}");
+                    continue;
+                }
+                catch (OperationCanceledException)
+                {
+                    Logger.WriteLine("[GAME] Game loop cancelled.");
+                    break;
+                }
+                catch (Exception reconnectEx)
+                {
+                    Logger.WriteLine($"[GAME] Reconnect failed ({reconnectEx.Message}), trying re-join...");
+                    // Re-join with a fresh token (happens after game reset).
                     try
                     {
+                        var joinResp = await _apiClient.JoinAsync(_apiClient.PlayerName, ct);
+                        _apiClient.UpdateToken(joinResp.Token);
+                        Logger.WriteLine($"[GAME] Re-joined game, player_id={joinResp.PlayerId}");
                         await _apiClient.ConnectWebSocketAsync(ct);
-                        // Re-fetch observation to get current state
                         var observation = await _apiClient.GetObservationAsync(ct);
                         Logger.WriteLine($"[GAME] Reconnected at turn {observation.Turn}");
                         continue;
                     }
-                    catch (Exception reconnectEx)
+                    catch (OperationCanceledException)
                     {
-                        Logger.WriteLine($"[GAME] Reconnect failed ({reconnectEx.Message}), trying re-join...");
-                        // Re-join with a fresh token (happens after game reset).
-                        try
+                        Logger.WriteLine("[GAME] Game loop cancelled.");
+                        break;
+                    }
+                    catch (Exception joinEx)
+                    {
+                        if (GameApiClient.IsFatalJoinError(joinEx.Message))
                         {
-                            var joinResp = await _apiClient.JoinAsync(_apiClient.PlayerName, ct);
-                            _apiClient.UpdateToken(joinResp.Token);
-                            Logger.WriteLine($"[GAME] Re-joined game, player_id={joinResp.PlayerId}");
-                            await _apiClient.ConnectWebSocketAsync(ct);
-                            var observation = await _apiClient.GetObservationAsync(ct);
-                            Logger.WriteLine($"[GAME] Reconnected at turn {observation.Turn}");
-                            continue;
+                            Logger.WriteLine("[GAME] Registration closed — game cannot continue, exiting");
+                            break;
                         }
-                        catch (Exception joinEx)
-                        {
-                            if (GameApiClient.IsFatalJoinError(joinEx.Message))
-                            {
-                                Logger.WriteLine("[GAME] Registration closed — game cannot continue, exiting");
-                                break;
-                            }
-                            Logger.WriteLine($"[GAME] Re-join also failed: {joinEx.Message}");
-                            await Task.Delay(5000, ct);
-                            continue;
-                        }
+                        Logger.WriteLine($"[GAME] Re-join also failed: {joinEx.Message}");
+                        await Task.Delay(5000, ct);
+                        continue;
                     }
                 }
-
-                // Wait before retrying
-                await Task.Delay(3000, ct);
             }
         }
 

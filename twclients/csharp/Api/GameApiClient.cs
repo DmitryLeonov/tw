@@ -402,8 +402,29 @@ public class GameApiClient : IDisposable
     {
         if (_disposed) return;
 
-        _webSocket?.CloseAsync(WebSocketCloseStatus.NormalClosure,
-            "Client shutting down", CancellationToken.None).Wait();
+        // Stop the background read loop before dropping the socket.
+        if (_readLoopCts != null)
+        {
+            _readLoopCts.Cancel();
+            _readLoopCts.Dispose();
+            _readLoopCts = null;
+        }
+
+        // CloseAsync throws on a socket that never completed the handshake
+        // (Created/Aborted states) — only run it on an open connection and
+        // treat the close handshake as best-effort.
+        if (_webSocket != null && _webSocket.State == System.Net.WebSockets.WebSocketState.Open)
+        {
+            try
+            {
+                _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure,
+                    "Client shutting down", CancellationToken.None).Wait();
+            }
+            catch
+            {
+                // Server already gone — nothing to shut down cleanly.
+            }
+        }
         _webSocket?.Dispose();
         _httpClient.Dispose();
 
