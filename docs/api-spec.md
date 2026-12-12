@@ -13,7 +13,7 @@
   на эндпоинтах с JSON-телом превышение проявляется как ошибка парсинга — `400`.
 - Управляющие (консольные) эндпоинты `POST /api/v1/start`, `POST /api/v1/stop`,
   `POST /api/v1/pause`, `POST /api/v1/resume` доступны только с localhost
-  (`127.0.0.1`, `::1`). Запрос с любого другого адреса получает `403` с телом
+  (`127.0.0.1`, `::1`, `localhost`). Запрос с любого другого адреса получает `403` с телом
   `forbidden — console commands allowed from localhost only` (у `start`/`stop`
   — plain text, у `pause`/`resume` — JSON `{"error": "..."}`).
 
@@ -164,9 +164,7 @@ Authorization: Bearer <token>
     }
   ],
   "available_actions": ["expand", "attack", "fortify", "pass"],
-  "expand_targets": [{"x": 1, "y": 0}],
-  "attack_targets": [],
-  "fortify_targets": []
+  "expand_targets": [{"x": 1, "y": 0}]
 }
 ```
 
@@ -265,8 +263,7 @@ GET /api/v1/leaderboard
         "type": "expand",
         "target": {"x": 1, "y": 0}
       },
-      "accepted": true,
-      "reason": ""
+      "accepted": true
     }
   ]
 }
@@ -496,11 +493,8 @@ POST /api/v1/resume
 ws://localhost:8080/ws?token=<token>
 ```
 
-или
-
-```
-wss://localhost:8080/ws?token=<token>
-```
+Сервер работает без TLS — только схема `ws://` (при внешнем доступе TLS
+обеспечивается внешним прокси, если он разворачивается).
 
 Токен передаётся через query parameter `?token=` или `Authorization: Bearer` header.
 
@@ -739,8 +733,7 @@ GET /api/v1/viewer/history
     "player_id": "p01",
     "player_name": "Bot-aggressive-1",
     "action_type": "expand",
-    "accepted": true,
-    "reason": ""
+    "accepted": true
   }
 ]
 ```
@@ -868,7 +861,7 @@ simple), выбором из конфига не управляются.
 | Переменная | По умолчанию | Описание |
 |------------|-------------|----------|
 | `PORT` | 8080 | HTTP порт |
-| `MAX_PLAYERS` | 20 | Максимум игроков |
+| `MAX_PLAYERS` | 30 | Максимум игроков |
 | `MAX_TURNS` | 200 | Максимум ходов |
 | `TURN_TIMEOUT_SECONDS` | 15 | Таймаут хода в секундах; если задан — переопределяет `turn_delay` из config.json |
 
