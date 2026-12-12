@@ -424,9 +424,11 @@ Log file: `logs_dir/player_name.log`.
    TCP-дескриптор до финализатора GC (audit #126).
 7. **Коды выхода:** SIGINT/SIGTERM (Ctrl+C) — штатный способ остановить
    клиента, поэтому он даёт код выхода 0 («Interrupted by user» в Python,
-   `run(ctx) int` с `errors.Is(err, context.Canceled)` в Go). Реальная
-   ошибка цикла/конфигурации — код 1. Разных кодов выхода при одинаковом
-   сценарии в трёх клиентах быть не должно (audit #129).
+   `run(ctx) int` с `errors.Is(err, context.Canceled)` в Go,
+   `Console.CancelKeyPress` + `PosixSignalRegistration` для SIGTERM в C#).
+   Реальная ошибка цикла/конфигурации — код 1. Разных кодов выхода при
+   одинаковом сценарии в трёх клиентах быть не должно (audit #129,
+   audit #139 — SIGTERM).
 
 ### 13.2 Re-join
 
@@ -493,6 +495,8 @@ cd twclients/python && uv run pytest tests/ -v
 - `test_api.py` — URL construction (http→ws, https→wss, trailing slash, port).
 - `test_models.py` — serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event).
 - `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback).
+- `test_main_interrupt.py` — коды выхода `main()` при Ctrl+C и SIGTERM
+  (§13.1.7, audit #137, audit #139).
 - `test_game_loop.py` — игровой цикл на mock-API: reconnect с re-join под новым
   токеном, выход при game over и при `join` с ошибкой «game stopped», бросок на
   неожиданной ошибке re-join, потеря соединения при ожидании OBSERVATION,
@@ -528,6 +532,9 @@ cd twclients/python && uv run pytest tests/ -v
 - `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
   пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
   `Logger.cs`, audit #130).
+- `Tests/SignalTests.cs` — SIGTERM отменяет `CancellationTokenSource`
+  вместо убийства процесса дефолтной диспозицией (143) — штатный стоп с
+  кодом 0 (§13.1.7, audit #139).
 
 ```bash
 cd twclients/csharp && dotnet build && dotnet test Tests/

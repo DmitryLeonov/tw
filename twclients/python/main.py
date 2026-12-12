@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import logging
+import signal
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -24,6 +25,18 @@ from client.models import JoinResponse
 from client.strategy import build_strategy
 
 logger = logging.getLogger("territory_wars")
+
+
+def _sigterm_as_keyboard_interrupt(signum, frame):
+    """Turn SIGTERM into the Ctrl+C path.
+
+    twclients/AGENTS §13.1.7 pins SIGTERM as a documented stop with exit
+    code 0 (run.sh stops clients with `kill` = SIGTERM). The default
+    disposition killed the process with status 143 and no cleanup
+    (audit #139). Raising KeyboardInterrupt here unwinds the running
+    coroutine; main() catches it and exits 0 like for Ctrl+C.
+    """
+    raise KeyboardInterrupt
 
 
 def load_config(path: str) -> Dict[str, Any]:
@@ -195,6 +208,10 @@ def main() -> int:
     http_timeout = config.get("http_timeout", 10)
     strategy_name = config.get("strategy", "simple")
     max_retries = config.get("max_retries", 10)
+
+    # SIGTERM parity (twclients/AGENTS §13.1.7, audit #139): see
+    # _sigterm_as_keyboard_interrupt.
+    signal.signal(signal.SIGTERM, _sigterm_as_keyboard_interrupt)
 
     # Ctrl+C parity (twclients/AGENTS §13.1.7, audit #137): when the signal
     # lands during an await, asyncio.run cancels the coroutine — the loop

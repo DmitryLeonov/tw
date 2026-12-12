@@ -10,6 +10,8 @@ the handler inside run_game never fired.
 """
 
 import asyncio
+import os
+import signal
 import sys
 
 import main as client_main
@@ -66,3 +68,28 @@ def test_ctrl_c_during_sync_call_exits_zero(monkeypatch):
         client_main.run_game("http://127.0.0.1:1", "bot", 1, "simple", 10)
     )
     assert rc == 0
+
+
+def test_sigterm_exits_zero(monkeypatch):
+    """SIGTERM (the launcher's `kill`) must take the same exit-0 path as
+    Ctrl+C (AGENTS §13.1.7, audit #139). main() registers a handler that
+    raises KeyboardInterrupt; the fake asyncio.run delivers the signal
+    while the loop is running, and the handler unwinds through it.
+
+    On the old code no SIGTERM handler existed: the default disposition
+    killed the process (exit 143) — pytest itself died mid-run.
+    """
+
+    def fake_run(coro, *args, **kwargs):
+        coro.close()
+        # The handler installed by main() raises KeyboardInterrupt right
+        # here, between bytecodes.
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise AssertionError("SIGTERM handler did not fire")
+
+    monkeypatch.setattr(client_main.asyncio, "run", fake_run)
+    monkeypatch.setattr(
+        sys, "argv", ["main.py", "--server", "http://127.0.0.1:1", "--name", "bot"]
+    )
+
+    assert client_main.main() == 0

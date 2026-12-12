@@ -69,6 +69,10 @@ Console.CancelKeyPress += (sender, e) =>
     e.Cancel = true; // Prevent immediate termination to allow graceful shutdown
 };
 
+// SIGTERM = the launcher's stop path (`kill`): same graceful shutdown as
+// Ctrl+C, exit code 0 (AGENTS §13.1.7, audit #139).
+using var sigTerm = ShutdownSignals.RegisterTer(cts);
+
 // Register strategy (a config mistake must exit gracefully, not crash)
 IGameStrategy strategy;
 try
