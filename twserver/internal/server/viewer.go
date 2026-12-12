@@ -264,11 +264,6 @@ func (v *Viewer) ServeIndex(w http.ResponseWriter, r *http.Request) {
 	v.writeViewerHTML(w)
 }
 
-// ServeViewer serves the viewer page at /viewer.
-func (v *Viewer) ServeViewer(w http.ResponseWriter, r *http.Request) {
-	v.ServeIndex(w, r)
-}
-
 // ServeState serves the current game state as JSON.
 func (v *Viewer) ServeState(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -363,33 +358,8 @@ func (v *Viewer) ServeStatic(w http.ResponseWriter, r *http.Request) {
 	v.writeViewerHTML(w)
 }
 
-// ServeViewerAssets serves the viewer HTML as a template with data injection.
-func (v *Viewer) ServeViewerAssets(w http.ResponseWriter, r *http.Request) {
-	v.ServeIndex(w, r)
-}
-
-// ServeViewerAPI serves viewer API endpoints.
-func (v *Viewer) ServeViewerAPI(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
-	switch {
-	case path == "/api/v1/viewer/state" || path == "/api/v1/viewer/state/":
-		v.ServeState(w, r)
-	case path == "/api/v1/viewer/events" || path == "/api/v1/viewer/events/":
-		v.ServeEvents(w, r)
-	case path == "/api/v1/viewer/history" || path == "/api/v1/viewer/history/":
-		v.ServeHistory(w, r)
-	default:
-		http.NotFound(w, r)
-	}
-}
-
 // ServeViewerPage serves the viewer HTML page.
 func (v *Viewer) ServeViewerPage(w http.ResponseWriter, r *http.Request) {
-	v.ServeIndex(w, r)
-}
-
-// ServeViewerRoot serves the viewer at /.
-func (v *Viewer) ServeViewerRoot(w http.ResponseWriter, r *http.Request) {
 	v.ServeIndex(w, r)
 }
 
