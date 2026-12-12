@@ -7,7 +7,9 @@
   `{"error": "unknown endpoint"}` (`application/json`), а не HTML вьюера.
 - Все JSON-поля используют `snake_case`.
 - Ответы сервера — `application/json`.
-- Токен передаётся через `Authorization: Bearer <token>` header или query parameter `?token=`.
+- Для REST-эндпоинтов токен передаётся только через `Authorization: Bearer
+  <token>` header; query parameter `?token=` поддерживается исключительно для
+  подключения по WebSocket (раздел с `/ws`) — приоритет у кода (audit #116).
 - Размер тела запроса ограничен 4096 байт (`http.MaxBytesReader`) для всех
   POST-эндпоинтов. Превышение объявленного размера (`Content-Length`) — `413`;
   на эндпоинтах с JSON-телом превышение проявляется как ошибка парсинга — `400`.
