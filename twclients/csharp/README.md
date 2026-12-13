@@ -197,7 +197,9 @@ of falling back to IPv4. The built-in default is also `http://127.0.0.1:8080`.
 Note: the C# client has no log level setting — every message is written to the console and to the log file.
 
 The config file is optional: if the path given by `--config` does not exist, the
-client keeps the defaults above and writes a `[CONFIG] Warning` line to the log
+client keeps the defaults above and writes a `[CONFIG] Warning` line to the log.
+A file that is not valid JSON is a startup error: `[CONFIG] Error loading
+config: ...` goes to stderr and the client exits with code 1, as in the Go client.
 
 A relative `--config` path is resolved against the current directory — the same
 anchor the Go and Python clients use. The path is resolved once, so the settings
@@ -385,6 +387,7 @@ twclients/csharp/
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file
 ├── Config.cs                     # Settings resolution (CLI > config/env > defaults)
+├── Wire.cs                       # Two shared JsonSerializerOptions: send and receive
 ├── ShutdownSignals.cs            # SIGTERM routes to the same cancellation as Ctrl+C
 ├── Api/
 │   ├── GameApiClient.cs          # HTTP client: join / state / leaderboard
@@ -414,6 +417,9 @@ twclients/csharp/
     ├── WebSocketConnectionTests.cs # WS handshake deadline, endpoint (xUnit)
     ├── ActionSerializationTests.cs  # ACTION wire format (xUnit)
     ├── ModelSerializationTests.cs   # Server payloads decode into models (xUnit)
+    ├── CliArgumentTests.cs          # Unknown/missing CLI option: usage + exit 1 (xUnit)
+    ├── LoggerTests.cs               # Logger, unwritable logs_dir degradation (xUnit)
+    ├── ClientProcess.cs             # Helper that runs the client binary as a process
     ├── SignalTests.cs            # SIGTERM graceful shutdown (xUnit)
     ├── ProjectHygieneTests.cs    # csproj carries no unused package references (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Test project

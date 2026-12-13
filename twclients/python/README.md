@@ -145,7 +145,10 @@ built-in default is also `http://127.0.0.1:8080`.
 | `logs_dir` | `""` (no file) | Directory for `logs_dir/player_name.log` |
 
 A missing config file (for example a mistyped `--config` path) is not an
-error: the client keeps the defaults above and logs a warning naming the file
+error: the client keeps the defaults above and logs a warning naming the file.
+A file that is not valid JSON is handled the same way — warning and defaults.
+This differs from the Go and C# clients on purpose: there a broken config is a
+startup error with exit code 1.
 
 Output goes to stdout and, when `logs_dir` is set, to `logs_dir/<player_name>.log`.
 

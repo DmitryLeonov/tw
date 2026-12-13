@@ -192,7 +192,9 @@ built-in default is also `http://127.0.0.1:8080`.
 | `max_retries` | int | `10` | Maximum WebSocket reconnects before the client exits |
 
 A missing config file is not an error: the client starts with the defaults
-above and logs a warning naming the path.
+above and logs a warning naming the path. A file that is not valid JSON is a
+startup error: `Error loading config: ...` goes to stderr and the client exits
+with code 1.
 
 ### CLI Flag Precedence
 

@@ -107,6 +107,9 @@ twclients/csharp/
 │   ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, адрес из join-ответа (xUnit)
 │   ├── ActionSerializationTests.cs # Wire-формат ACTION (xUnit)
 │   ├── ModelSerializationTests.cs # Разбор ответов сервера моделями (xUnit)
+│   ├── CliArgumentTests.cs      # Разбор CLI-аргументов, unknown/missing value (xUnit)
+│   ├── LoggerTests.cs           # Логгер, деградация logs_dir (xUnit)
+│   ├── ClientProcess.cs         # Хелпер запуска бинарника клиента процессом
 │   ├── SignalTests.cs           # Отмена по SIGTERM (xUnit)
 │   ├── ProjectHygieneTests.cs   # Чистота csproj (xUnit)
 │   └── TerritoryWars.Client.Tests.csproj # Тестовый проект (ProjectReference на основной)
@@ -866,7 +869,7 @@ cd twclients/python && uv run pytest tests/ -v
   молчаливый пир превращается дедлайном чтения в ошибку соединения (иначе
   полутяжёлое соединение — TCP жив, кадров нет — не замечается никогда);
   heartbeat пира держит соединение живым дольше дедлайна чтения; read-pump декодирует
-  числа теми же опциями, что и отправка (без `WireOptions` `turn`/`score`
+  числа приёмными опциями `Wire.ReceiveOptions` (с опциями по умолчанию `turn`/`score`
   читались нулём и цикл видел ход 0 вечно); переполнение буфера событий
   сбрасывает старейшие и не рвёт соединение; реконнект закрывает сокет
   предыдущего соединения — mock-сервер считает расторгнутые TCP-соединения;
@@ -1168,15 +1171,21 @@ picks the first available target», Python и C# возвращают перво
 
 ## 19. Известные ограничения
 
-1. C#-клиент применяет `JsonNamingPolicy.CamelCase` (`WireOptions`) и к
-   сериализации, и к десериализации, а сервер говорит в `snake_case`. Это
-   безопасно, потому что все ключи, которые клиент отправляет, односложные
-   (`type`, `turn`, `actions`, `target`, `x`, `y`), а все многословные ключи
-   сервера закреплены в моделях явным `[JsonPropertyName]`
+1. C#-клиент сериализует исходящие кадры опциями `Wire.SendOptions`
+   (`JsonNamingPolicy.CamelCase`), а весь входящий JSON (HTTP и WS read-pump)
+   читает опциями `Wire.ReceiveOptions` (`PropertyNameCaseInsensitive = true`),
+   хотя сервер говорит в `snake_case`. Это безопасно, потому что все ключи,
+   которые клиент отправляет, односложные (`type`, `turn`, `actions`, `target`,
+   `x`, `y`) и закреплены в моделях явным `[JsonPropertyName]`, а все
+   многословные ключи сервера закреплены в моделях явным `[JsonPropertyName]`
    (`match_id`, `player_id`, `game_over`, `available_actions`,
-   `websocket_url`, `eliminated`, `reason`). Опции отправки и чтения одни и те
-   же: разные опции на чтение молча обнуляли бы `turn`/`score`/`energy`
-   (пин `ReadPump_DecodesNumbersWithTheWireOptions`).
+   `websocket_url`, `eliminated`, `reason`); односложные свойства без атрибутов
+   (`Turn`, `Cells`, `Token`, `Health`) матчатся case-insensitive-опцией —
+   она надмножество camelCase-матчинга, поэтому read-pump и HTTP-клиент могут
+   делить её. Опции — два общих статических экземпляра `Wire.cs`: опции кэшируют
+   метаданные по экземпляру, поэтому новый экземпляр на запрос лишь платит за
+   перекэширование. Десериализация без case-insensitivity молча обнуляла бы
+   `turn`/`score`/`energy` (пин `ReadPump_DecodesNumbersWithTheWireOptions`).
 2. Go-клиент использует `gorilla/websocket`, Python — `websockets`, C# —
    `System.Net.WebSockets.ClientWebSocket`. Разные библиотеки, разные API,
    поэтому транспортная обвязка §6.1 в них выглядит по-разному: Go и C#

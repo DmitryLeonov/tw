@@ -197,7 +197,8 @@ localhost) `localhost` резолвится сначала в `::1`, и попы
 
 Файл конфигурации необязателен: если путь из `--config` не существует, клиент
 остаётся на значениях по умолчанию из таблицы и пишет строку `[CONFIG] Warning`
-в журнал.
+в журнал. Файл, который не является корректным JSON, — ошибка запуска:
+`[CONFIG] Error loading config: ...` в stderr и код выхода 1, как в Go-клиенте.
 
 Относительный путь из `--config` разрешается относительно текущего каталога —
 того же, что у Go и Python-клиентов. Путь разрешается один раз, поэтому
@@ -385,6 +386,7 @@ twclients/csharp/
 ├── Program.cs                    # Точка входа
 ├── Logger.cs                     # Двойной вывод: консоль + файл журнала
 ├── Config.cs                     # Разрешение настроек (CLI > config/env > defaults)
+├── Wire.cs                       # Два общих JsonSerializerOptions: отправка и приём
 ├── ShutdownSignals.cs            # SIGTERM → та же отмена, что и Ctrl+C
 ├── Api/
 │   ├── GameApiClient.cs          # HTTP-клиент: join / state / leaderboard
@@ -414,6 +416,9 @@ twclients/csharp/
     ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, endpoint из join (xUnit)
     ├── ActionSerializationTests.cs  # Wire-формат ACTION (xUnit)
     ├── ModelSerializationTests.cs   # Разбор ответов сервера моделями (xUnit)
+    ├── CliArgumentTests.cs          # Неизвестная опция/без значения: usage + exit 1 (xUnit)
+    ├── LoggerTests.cs               # Логгер, деградация недоступного logs_dir (xUnit)
+    ├── ClientProcess.cs             # Хелпер запуска бинарника клиента процессом
     ├── SignalTests.cs            # Корректное завершение по SIGTERM (xUnit)
     ├── ProjectHygieneTests.cs    # В csproj нет неиспользуемых пакетов (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Тестовый проект
