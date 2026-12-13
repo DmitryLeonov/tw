@@ -89,6 +89,7 @@ twclients/csharp/
 ├── TerritoryWars.Client.csproj
 ├── Logger.cs                    # Dual writer (Console + file)
 ├── Config.cs                    # Разрешение настроек (CLI > config.json/env > defaults)
+├── Wire.cs                      # Два общих JsonSerializerOptions: отправка и приём
 ├── ShutdownSignals.cs           # SIGTERM → тот же CancellationTokenSource, что Ctrl+C
 ├── Api/GameApiClient.cs         # HTTP API (join / state / leaderboard)
 ├── Api/WebSocketConnection.cs   # WebSocket: read-pump событий + отправка действий
