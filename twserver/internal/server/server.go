@@ -319,6 +319,81 @@ func (s *Server) ResumeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "game resumed"})
 }
 
+// RemoveHTTP handles POST /api/v1/remove — the operator drops a registered
+// participant while the registration window is open: its connection is closed
+// and the registration itself is undone (slot, token and spawn cell released).
+// That is the same policy a WebSocket disconnect applies in that window
+// (twserver/AGENTS §15.7, audit #80) triggered from the outside, so no second
+// removal mechanism appears: DropConnection and Engine.RemovePlayer are the
+// very calls the WS handler already makes.
+//
+// A match that has started is never touched: during a match a participant is
+// kept on purpose — territory, score and the chance to reconnect survive — so
+// removing one there would break the reconnect contract the clients rely on
+// (audit #237).
+func (s *Server) RemoveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	if !isLocalhost(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden — console commands allowed from localhost only"})
+		return
+	}
+	if !limitBody(w, r) {
+		return
+	}
+	var req struct {
+		PlayerID string `json:"player_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	id := strings.TrimSpace(req.PlayerID)
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "player_id is required"})
+		return
+	}
+
+	// The window check and the removal are atomic under s.mu: StartGame counts
+	// human players and spawns bots under the same lock, so a participant
+	// cannot be removed halfway through the start (same rule as the WS
+	// handler's deferred cleanup).
+	s.mu.Lock()
+	if s.gameHasStartedLocked() {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "game already started — players can be removed only before the start",
+		})
+		return
+	}
+	p := s.engine.Players()[id]
+	if p == nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown player " + id})
+		return
+	}
+	// DropConnection first: closing the outbound queue makes the WS writer
+	// send the close frame, and the handler's deferred cleanup then finds no
+	// clientState entry, so DisconnectAndForget returns false and the player
+	// is not removed a second time.
+	connected := s.rounds.DropConnection(id)
+	s.engine.RemovePlayer(id)
+	s.mu.Unlock()
+
+	// The removal resolves no turn, so without this the client would stay on
+	// the viewer page until the next viewer_update_interval tick (audit #232).
+	s.viewer.NotifyChange()
+
+	log.Printf("Player %s (%s) removed by the operator before the game started — registration removed", p.ID, p.Name)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       "player removed",
+		"player_id":    p.ID,
+		"disconnected": connected,
+	})
+}
+
 // Pause stops the event loop from processing actions and advancing turns.
 func (s *Server) Pause() {
 	s.rounds.Pause()

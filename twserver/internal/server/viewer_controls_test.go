@@ -205,11 +205,12 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 	s := viewerPage(t)
 
 	for _, want := range []string{
-		"if (phase === 'waiting') return { path: '/api/v1/start', glyph: '▶', label: 'Start' };",
-		"if (phase === 'playing') return { path: '/api/v1/pause', glyph: '⏸', label: 'Pause' };",
-		"if (phase === 'paused') return { path: '/api/v1/resume', glyph: '⏯', label: 'Resume' };",
+		"if (phase === 'waiting') return { path: '/api/v1/start', glyph: '▶', title: 'Start match' };",
+		"if (phase === 'playing') return { path: '/api/v1/pause', glyph: '⏸', title: 'Pause match' };",
+		"if (phase === 'paused') return { path: '/api/v1/resume', glyph: '⏯', title: 'Resume match' };",
 		"actionBtn.disabled = commandInFlight || !action;",
 		"actionBtn.textContent = shownAction.glyph;",
+		"actionBtn.title = shownAction.title;",
 		"const shownAction = action || ACTION_DEFAULT;",
 		"stopBtn.disabled = commandInFlight || !stop;",
 		"const shownStop = stop || STOP_DEFAULT;",
@@ -220,11 +221,21 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 		}
 	}
 
-	// In "stopped" the merged button has no command: the match is over and
-	// must be closed, which is what the stop button does.
+	// The tooltip text comes from the same field the button applies
+	// (audit #237): phaseAction used to hand out "label" while the button
+	// read "title", so the hover text rendered as "undefined".
 	start := strings.Index(s, "function phaseAction(phase) {")
 	if start < 0 {
 		t.Fatal("viewer.html has no phaseAction mapping")
+	}
+	if strings.Contains(s[start:start+600], "label:") {
+		t.Error("phaseAction must describe its command in the field the button reads (title), not label")
+	}
+
+	// In "stopped" the merged button has no command: the match is over and
+	// must be closed, which is what the stop button does.
+	if !strings.Contains(s[start:start+600], "return null;") {
+		t.Error("phaseAction must return no command for the phases the action button cannot handle")
 	}
 	if !strings.Contains(s[start:start+600], "return null;") {
 		t.Error("phaseAction must return no command for the phases the action button cannot handle")
@@ -302,6 +313,96 @@ func TestViewerHTML_StopButtonGlyphFollowsPhase(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("updateMatchControls is missing the neutral glyph fallback %q", want)
 		}
+	}
+}
+
+// TestViewerHTML_ClientRemoveButtons (audit #237): every connected human
+// client in the plain legend list gets a ✕ that removes it, but only while
+// the match has not started and only on a live loopback page. The crosses
+// belong to the legend, not to the results table, and the id reaches the
+// server through a handler, not through markup.
+func TestViewerHTML_ClientRemoveButtons(t *testing.T) {
+	s := viewerPage(t)
+
+	// The cross exists and is styled.
+	if !strings.Contains(s, "btn.className = 'client-remove';") {
+		t.Error("viewer.html does not render the client-remove button")
+	}
+	if !strings.Contains(s, "btn.textContent = '✕';") {
+		t.Error("the client-remove button must show a cross")
+	}
+	if !strings.Contains(s, "#legend .client-remove {") {
+		t.Error("the client-remove button has no CSS rule under #legend")
+	}
+
+	// It is built as an element inside the legend loop, so the player id
+	// never passes through innerHTML, and it sends the remove command.
+	legend := strings.Index(s, "// Update legend")
+	if legend < 0 {
+		t.Fatal("viewer.html has no legend update block")
+	}
+	legendEnd := strings.Index(s[legend:], "\n  }")
+	if legendEnd < 0 {
+		t.Fatal("could not find the end of the legend update block")
+	}
+	legendBlock := s[legend : legend+legendEnd]
+	for _, want := range []string{
+		"document.createElement('button')",
+		"btn.addEventListener('click', () => removeClient(id));",
+		"if (!isBot && controlsEnabled && currentPhase() === 'waiting') {",
+	} {
+		if !strings.Contains(legendBlock, want) {
+			t.Errorf("the legend block is missing %q", want)
+		}
+	}
+	if strings.Contains(legendBlock, "${id}") || strings.Contains(legendBlock, "${p.id}") {
+		t.Error("the player id must not be interpolated into legend markup")
+	}
+
+	// The crosses belong to the legend only: the results table rows must
+	// not grow a remove control (audit #237 — the list, not the table).
+	// The legend update lives inside updatePlayersTable, so the table part
+	// is everything before it.
+	table := strings.Index(s, "function updatePlayersTable() {")
+	tableEnd := strings.Index(s[table:], "// Update legend")
+	if table < 0 || tableEnd < 0 {
+		t.Fatal("could not isolate the results table rows")
+	}
+	if strings.Contains(s[table:table+tableEnd], "client-remove") {
+		t.Error("the results table must not carry the client-remove control")
+	}
+
+	// The command: POST /api/v1/remove with the player id as JSON — the
+	// console contract the server-side tests pin down.
+	remove := strings.Index(s, "function removeClient(playerID) {")
+	if remove < 0 {
+		t.Fatal("viewer.html has no removeClient handler")
+	}
+	removeEnd := strings.Index(s[remove:], "\n  }")
+	removeBlock := s[remove : remove+removeEnd]
+	for _, want := range []string{
+		"fetch('/api/v1/remove', {",
+		"method: 'POST'",
+		"body: JSON.stringify({ player_id: playerID })",
+	} {
+		if !strings.Contains(removeBlock, want) {
+			t.Errorf("removeClient is missing %q", want)
+		}
+	}
+
+	// The gate flag is set only in the live branch — the snapshot branch
+	// never enables the crosses, because a recorded match has no server to
+	// command.
+	initIdx := strings.Index(s, "if (window.SNAPSHOT) {")
+	elseIdx := strings.Index(s[initIdx:], "} else {")
+	if initIdx < 0 || elseIdx < 0 {
+		t.Fatal("viewer.html has no snapshot/live init split")
+	}
+	if strings.Contains(s[initIdx:initIdx+elseIdx], "controlsEnabled =") {
+		t.Error("the snapshot branch must not enable the client-remove crosses")
+	}
+	if !strings.Contains(s[initIdx+elseIdx:], "controlsEnabled = pageIsLoopback();") {
+		t.Error("the live branch must set controlsEnabled from pageIsLoopback()")
 	}
 }
 

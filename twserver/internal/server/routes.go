@@ -17,6 +17,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/stop", s.Stop)
 	mux.HandleFunc("/api/v1/pause", s.PauseHTTP)
 	mux.HandleFunc("/api/v1/resume", s.ResumeHTTP)
+	mux.HandleFunc("/api/v1/remove", s.RemoveHTTP)
 	mux.HandleFunc("/ws", s.WebSocket)
 
 	// Viewer routes.

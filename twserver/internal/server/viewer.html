@@ -108,6 +108,19 @@
   #legend .swatch {
     width: 14px; height: 14px; border-radius: 2px; border: 1px solid #555;
   }
+  /* Remove-client button (audit #237) */
+  #legend .client-remove {
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    color: var(--accent);
+    cursor: pointer;
+    font-size: 10px;
+    line-height: 1.2;
+    padding: 0 4px;
+    margin-left: 4px;
+  }
+  #legend .client-remove:hover { border-color: var(--accent); }
 
   /* Zoom controls */
   #zoom-controls {
@@ -541,6 +554,11 @@
 
   let commandInFlight = false;
   let lastPhase = null;
+  // Set once at init: a live page loaded from a loopback host. The console
+  // commands (start/pause/resume/stop/remove) are answered from localhost
+  // only, so every control that sends one — buttons and client-remove
+  // crosses alike — is offered only when this flag is set (audit #233/#237).
+  let controlsEnabled = false;
 
   function pageIsLoopback() {
     // location.hostname is bracketed for an IPv6 literal URL ("[::1]").
@@ -553,9 +571,9 @@
   // phase shows ⏯ rather than ▶ so "resume" is not confused with "start"
   // (audit #235).
   function phaseAction(phase) {
-    if (phase === 'waiting') return { path: '/api/v1/start', glyph: '▶', label: 'Start' };
-    if (phase === 'playing') return { path: '/api/v1/pause', glyph: '⏸', label: 'Pause' };
-    if (phase === 'paused') return { path: '/api/v1/resume', glyph: '⏯', label: 'Resume' };
+    if (phase === 'waiting') return { path: '/api/v1/start', glyph: '▶', title: 'Start match' };
+    if (phase === 'playing') return { path: '/api/v1/pause', glyph: '⏸', title: 'Pause match' };
+    if (phase === 'paused') return { path: '/api/v1/resume', glyph: '⏯', title: 'Resume match' };
     return null;
   }
 
@@ -629,6 +647,34 @@
   });
   stopBtn.addEventListener('click', () => sendCommand('/api/v1/stop'));
 
+  // Remove a registered client before the match starts (audit #237): the
+  // server closes its connection and undoes the registration. Same console
+  // contract as the other commands — POST from localhost only — so the
+  // crosses are rendered only when controlsEnabled and the phase is waiting.
+  // The page does not remove the row itself: the server pushes a fresh SSE
+  // frame on the removal, and the next render drops the client.
+  function removeClient(playerID) {
+    if (commandInFlight) return;
+    commandInFlight = true;
+    controlMsg.textContent = '';
+    updateMatchControls();
+    fetch('/api/v1/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player_id: playerID }),
+    })
+      .then(r => r.json().catch(() => ({})).then(body => ({ ok: r.ok, body: body || {} })))
+      .then(res => {
+        const text = res.body.error || res.body.status || '';
+        if (!res.ok || res.body.error) controlMsg.textContent = text || 'remove rejected';
+      })
+      .catch(() => { controlMsg.textContent = 'remove failed'; })
+      .finally(() => {
+        commandInFlight = false;
+        updateMatchControls();
+      });
+  }
+
   function updatePlayersTable() {
     if (!gameState) return;
     const players = gameState.players || [];
@@ -679,6 +725,21 @@
       const div = document.createElement('div');
       div.className = 'player-color';
       div.innerHTML = `<span class="swatch" style="background:${color}"></span>${escapeHtml(p.name || id)} (${isBot ? 'Bot' : 'Human'})`;
+      // Remove-client cross (audit #237): only for human clients, only while
+      // the match has not started, and only on a live loopback page — the
+      // endpoint refuses everyone else. Built as an element rather than
+      // markup so the id goes through the handler, never through innerHTML.
+      if (!isBot && controlsEnabled && currentPhase() === 'waiting') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'client-remove';
+        btn.textContent = '✕';
+        const label = 'Disconnect and remove ' + (p.name || id);
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+        btn.addEventListener('click', () => removeClient(id));
+        div.appendChild(btn);
+      }
       legendPlayers.appendChild(div);
     }
   }
@@ -914,6 +975,7 @@
     // localhost only (audit #233). The results snapshot above keeps them
     // hidden — there is no live server to command.
     if (pageIsLoopback()) controlsEl.className = 'visible';
+    controlsEnabled = pageIsLoopback();
     connectSSE();
   }
 })();

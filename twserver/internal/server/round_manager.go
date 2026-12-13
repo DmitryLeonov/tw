@@ -962,6 +962,35 @@ func (rm *RoundManager) DisconnectAndForget(playerID string, gen int64) bool {
 	return true
 }
 
+// DropConnection closes the current connection of a participant and removes
+// its clientState entry, without requiring the connection generation.
+// DisconnectAndForget needs the generation the WS handler captured at Connect;
+// the operator-facing removal endpoint has no such handle, so it fences rm.gen
+// instead. The consequence is the same fence in the other direction: the
+// closing handler's deferred cleanup finds no entry, DisconnectAndForget
+// returns false and the player is not removed twice (audit #237). Player IDs
+// are never reused (§3 rule 7), so the deleted entry cannot be picked up by a
+// later participant either. Returns false when the player has no connection
+// registered (registered through /join but never opened a WebSocket).
+func (rm *RoundManager) DropConnection(playerID string) bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	cs := rm.clients[playerID]
+	if cs == nil {
+		return false
+	}
+	if !cs.closed {
+		cs.closed = true
+		// The writer goroutine drains this queue, sends the close frame and
+		// closes the socket (§4 rule 5) — the reader in the WS handler wakes
+		// up and the handler finishes normally.
+		close(cs.outbound)
+	}
+	rm.gen++
+	delete(rm.clients, playerID)
+	return true
+}
+
 // SubmitAction sends an action to the event loop for processing.
 // The WS handler calls this instead of engine.Submit() directly. The action
 // is stamped with the player's current connection generation; run() drops it

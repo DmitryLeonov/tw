@@ -210,6 +210,65 @@ func TestConnect_GenerationIsAtomicWithRegistration(t *testing.T) {
 	_ = outbound1
 }
 
+// TestDropConnection_FencesHandlerCleanup (audit #237): the operator's
+// removal endpoint closes a connection without holding the generation the
+// WS handler captured at Connect, so it fences rm.gen instead. The handler's
+// deferred cleanup must then find no entry — DisconnectAndForget and
+// Disconnect stay false — so the player is never torn down twice. A later
+// Connect for the same id starts clean behind the bumped generation.
+func TestDropConnection_FencesHandlerCleanup(t *testing.T) {
+	rm, _ := newTestRoundManager(t)
+	defer rm.Shutdown()
+
+	if rm.DropConnection("p01") {
+		t.Fatal("DropConnection for an unconnected player must report false")
+	}
+
+	outbound, gen := rm.Connect("p01")
+	if !rm.DropConnection("p01") {
+		t.Fatal("DropConnection for a connected player must report true")
+	}
+
+	// The queue is closed, not merely drained: the writer goroutine will
+	// send the close frame and exit.
+	deadline := time.After(time.Second)
+	var closed bool
+	for !closed {
+		select {
+		case _, open := <-outbound:
+			closed = !open
+		case <-deadline:
+			t.Fatal("DropConnection must close the outbound queue")
+		}
+	}
+
+	// The handler finishes and cleans up with its own generation: the
+	// removal fence holds — DisconnectAndForget finds no entry and stays
+	// false, so the player is not torn down twice.
+	if rm.DisconnectAndForget("p01", gen) {
+		t.Error("DisconnectAndForget after DropConnection must stay false")
+	}
+	// Disconnect keeps its audit #165 semantics: a server-deleted entry is
+	// still owned by its generation (the handler may clear the engine
+	// connected flag), only a superseded handler gets false.
+	if !rm.Disconnect("p01", gen) {
+		t.Error("Disconnect after a server-side drop stays true (audit #165)")
+	}
+	if rm.DropConnection("p01") {
+		t.Error("second DropConnection must report false")
+	}
+
+	// A reconnect after the removal gets a newer generation, and the
+	// superseded handler must not evict it.
+	_, gen2 := rm.Connect("p01")
+	if gen2 <= gen {
+		t.Fatalf("reconnect after DropConnection must get a newer generation: %d -> %d", gen, gen2)
+	}
+	if rm.DisconnectAndForget("p01", gen) {
+		t.Error("the superseded handler must not evict the new connection")
+	}
+}
+
 // --- SubmitAction ---
 
 func TestSubmitAction_SendsEvent(t *testing.T) {
