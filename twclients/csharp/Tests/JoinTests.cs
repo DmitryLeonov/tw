@@ -75,6 +75,9 @@ public class JoinTests
     [InlineData("join failed with status 409: {\"error\":\"match is full\"}", true)]
     [InlineData("join failed with status 409: {\"error\":\"player name \\\"Alice\\\" already registered as p01\"}", true)]
     [InlineData("join failed with status 409: {\"error\":\"game already started — new players can join only before the start\"}", true)]
+    // Audit #238: the operator's console removal reserves the name until
+    // the match is restarted (twserver/AGENTS §15.7).
+    [InlineData("join failed with status 409: {\"error\":\"player name \\\"S\\\" was removed by the operator — re-registration is closed until the match is restarted\"}", true)]
     // ...and the documented legacy one (kept for older servers).
     [InlineData("join failed with status 409: {\"error\":\"registration is closed\"}", true)]
     // Transient/other failures are NOT fatal — re-join may be retried.

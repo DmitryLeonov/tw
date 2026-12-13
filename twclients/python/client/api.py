@@ -188,23 +188,41 @@ class GameApiClient:
 
         The timeout is mandatory in effect: an unbounded wait would keep the
         loop parked on a connection that stopped delivering events (§6.1).
+        It bounds the whole call, not each frame read — a peer that keeps
+        sending undecodable frames must not postpone the HTTP state slice of
+        §6.1 forever.
 
         Returns an Event dataclass, or None on timeout. A None return after
         the connection itself died also clears self._ws, which is how the
         game loop tells "no event this window" from "the peer is gone".
+        A frame the models cannot decode is logged and skipped: one broken
+        frame is not a reason to kill the client, and the socket stays
+        usable (audit #210 — an unhandled ValueError/KeyError here escaped
+        run() and ended the process on the server's first odd payload).
         """
-        if self._ws is None:
-            logger.error("WebSocket not connected")
-            return None
-        try:
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=timeout)
-            return Event.from_json(raw)
-        except asyncio.TimeoutError:
-            return None
-        except websockets.exceptions.ConnectionClosed as exc:
-            logger.warning("WebSocket closed: %s", exc)
-            self._ws = None
-            return None
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            if self._ws is None:
+                logger.error("WebSocket not connected")
+                return None
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return None
+            try:
+                raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return None
+            except websockets.exceptions.ConnectionClosed as exc:
+                logger.warning("WebSocket closed: %s", exc)
+                self._ws = None
+                return None
+            try:
+                return Event.from_json(raw)
+            except (ValueError, KeyError, TypeError) as exc:
+                # json.JSONDecodeError is a ValueError; a payload shaped
+                # like [] or {"turn": 1} raises KeyError/TypeError.
+                logger.warning("Ignoring undecodable WebSocket frame (%s): %.200s",
+                               exc, raw)
 
     async def close(self) -> None:
         """Close the HTTP client and WebSocket connection."""

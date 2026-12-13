@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
-from .models import Action, ActionMessage, Cell, Observation, Point
+from .models import Action, Cell, Observation, Point
 
 logger = logging.getLogger(__name__)
 

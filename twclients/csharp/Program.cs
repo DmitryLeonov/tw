@@ -1,6 +1,5 @@
 using System.Net.WebSockets;
 using System.Text;
-using Microsoft.Extensions.Configuration;
 using TerritoryWars;
 using TerritoryWars.Api;
 using TerritoryWars.Game;
@@ -37,11 +36,15 @@ for (var i = 0; i < commandArgs.Length; i++)
     }
 }
 
-// Build configuration
-var configuration = new ConfigurationBuilder()
-    .AddJsonFile(configPath, optional: true, reloadOnChange: true)
-    .AddEnvironmentVariables(prefix: "TERRITORYWARS_")
-    .Build();
+// Build configuration. The --config path is resolved once, against the
+// current directory, and the same resolved path feeds the JSON source and
+// the "file not found" notice below: the JSON provider anchors a relative
+// path at the executable's directory (where the project copies config.json)
+// while File.Exists anchors it at the current directory, so the two used to
+// disagree and a relative --config was applied without any warning
+// (AGENTS §11.4, audit #231).
+var sources = ConfigLoader.LoadSources(configPath);
+var configuration = sources.Configuration;
 
 // Resolve settings: CLI args > config file > defaults (see Config.cs, AGENTS §11.4)
 var cfg = ConfigLoader.Load(configuration, serverUrl, playerName, strategyName);
@@ -58,8 +61,9 @@ Logger.Init(cfg.LogFilePath);
 // the defaults apply (AGENTS §11.4, same rule as the Go client). Reported
 // after the dual writer opens so the notice reaches the log file as well:
 // a mistyped --config path used to change server, name and timeouts
-// without any trace (audit #187).
-if (!System.IO.File.Exists(configPath))
+// without any trace (audit #187). The answer comes from the same resolved
+// path the JSON source was registered with (audit #231).
+if (!sources.ConfigFileFound)
     Logger.WriteLine($"[CONFIG] Warning: config file {configPath} not found — using defaults.");
 
 Logger.WriteLine($"[CONFIG] Server: {baseUrl}");
@@ -130,7 +134,6 @@ catch (OperationCanceledException) when (!cts.IsCancellationRequested)
     // HttpClient timeout: TaskCanceledException derives from
     // OperationCanceledException but is NOT a user interrupt.
     Logger.WriteLine($"[AUTH] Registration failed: no response within {timeoutSeconds}s");
-    Logger.WriteLine("[EXIT] Client shut down gracefully.");
     return 1;
 }
 catch (OperationCanceledException)
@@ -145,7 +148,6 @@ catch (Exception ex)
     {
         Logger.WriteLine("[AUTH] Registration closed — cannot play this game.");
     }
-    Logger.WriteLine("[EXIT] Client shut down gracefully.");
     return 1;
 }
 
@@ -168,7 +170,12 @@ try
     // observation arrives on it exactly like every later one (§6.1). Dialing
     // it here as well used to leave the loop's first state read on HTTP.
     var gameLoop = new GameLoop(apiClient, strategy, maxRetries);
-    await gameLoop.RunAsync(cts.Token);
+    var outcome = await gameLoop.RunAsync(cts.Token);
+    // A fatal join verdict (§13.2) is a failure the operator has to see in the
+    // exit code; a clean stop — Ctrl+C or an exhausted reconnect budget — is
+    // not (AGENTS §13.1.7, audit #206: all three clients agree on 1).
+    if (outcome == GameLoop.GameOutcome.Fatal)
+        exitCode = 1;
 }
 catch (OperationCanceledException) when (!cts.IsCancellationRequested)
 {

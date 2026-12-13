@@ -62,12 +62,13 @@ public class GameLoop
     }
 
     /// <summary>
-    /// Outcome of one match: it either ended with a game over (the client
-    /// then waits for the next game, §13.4) or the client must stop —
-    /// cancellation, a fatal join rejection or an exhausted reconnect
-    /// budget (§13.1.5).
+    /// Outcome of one pass of the loop: the match ended with a game over (the
+    /// client then waits for the next game, §13.4), the client stopped by
+    /// design (cancellation or an exhausted reconnect budget, §13.1.5 — exit
+    /// code 0), or the server returned a fatal join verdict (§13.2 — exit
+    /// code 1, the same verdict in all three clients, audit #206).
     /// </summary>
-    private enum GameOutcome { Over, Stop }
+    public enum GameOutcome { Over, Stop, Fatal }
 
     /// <summary>
     /// How one pass over a single WebSocket connection ended: the match is
@@ -76,35 +77,54 @@ public class GameLoop
     /// </summary>
     private enum RunOutcome { Over, ConnectionLost, Cancelled }
 
+    /// <summary>
+    /// How the §13.4 wait for the next game ended: resume playing, stop the
+    /// client cleanly (cancellation or an exhausted failure budget), or stop
+    /// it on a fatal join verdict (§13.2).
+    /// </summary>
+    private enum WaitOutcome { Resume, Stop, Fatal }
+
     private sealed record RunResult(RunOutcome Outcome, Observation? Observation);
 
     /// <summary>
     /// Runs the game loop across games until the cancellation token is
     /// triggered, a join is rejected fatally, or the reconnect budget is
     /// exhausted (the designed ~20 s stop after the server disappears).
+    /// The outcome decides the process exit code (see <see cref="GameOutcome"/>).
     /// </summary>
-    public async Task RunAsync(CancellationToken ct)
+    public async Task<GameOutcome> RunAsync(CancellationToken ct)
     {
         Logger.WriteLine("[GAME] Starting game loop...");
 
+        var outcome = GameOutcome.Stop;
         while (!ct.IsCancellationRequested)
         {
-            if (await PlayGameAsync(ct) == GameOutcome.Stop)
+            outcome = await PlayGameAsync(ct);
+            if (outcome != GameOutcome.Over)
                 break;
 
             // Game over — the final state was printed by PlayGameAsync.
             // Stay alive and wait for the server to reset the match.
-            if (!await WaitForNextGameAsync(ct))
+            outcome = await WaitForNextGameAsync(ct) switch
+            {
+                WaitOutcome.Resume => GameOutcome.Over,
+                WaitOutcome.Fatal => GameOutcome.Fatal,
+                _ => GameOutcome.Stop,
+            };
+            if (outcome != GameOutcome.Over)
                 break;
         }
 
         Logger.WriteLine("[GAME] Game loop finished.");
+        return outcome;
     }
 
     /// <summary>
     /// Plays one match: dial the state channel, then
     /// observe → decide → submit until the match ends. Returns Over when the
-    /// match ended, Stop when the client itself must finish. The reconnect
+    /// match ended, Stop when the client itself must finish by design
+    /// (cancellation or an exhausted reconnect budget) and Fatal when the
+    /// server rejected the re-join (§13.2). The reconnect
     /// budget is per game — a fresh game starts with a fresh connection and a
     /// fresh budget (§13.4).
     /// </summary>
@@ -145,10 +165,11 @@ public class GameLoop
             {
                 // §13.2: the server will not lift this verdict during the
                 // match, so the whole loop stops — retrying it with backoff
-                // only repeats the same rejection (audit #127).
+                // only repeats the same rejection (audit #127). It is a fatal
+                // verdict, not a clean stop: the process exits with 1 (#206).
                 Logger.WriteLine(
                     $"[GAME] Registration closed — game cannot continue, exiting: {fatalEx.Message}");
-                return GameOutcome.Stop;
+                return GameOutcome.Fatal;
             }
             catch (Exception ex)
             {
@@ -694,14 +715,15 @@ public class GameLoop
     ///     budget is untouched;
     ///   - state check fails (token invalidated) → re-join for a fresh
     ///     token per §13.2; success means the next game window is open;
-    ///   - a fatal join rejection or an exhausted failure budget stops
-    ///     the client — a server process that disappears is still fatal
-    ///     within max_retries×2 s ≈ 20 s (§13.1.5, audit #102).
-    /// Returns true when the client may resume playing with the current token.
+    ///   - a fatal join rejection stops the client with a fatal verdict; an
+    ///     exhausted failure budget stops it cleanly — a server process that
+    ///     disappears is still fatal within max_retries×2 s ≈ 20 s (§13.1.5,
+    ///     audit #102, audit #206 for the exit code).
+    /// Returns Resume when the client may resume playing with the current token.
     /// The next match then dials its own WebSocket in PlayGameAsync: the state
     /// channel is always established by the loop, never by the caller.
     /// </summary>
-    private async Task<bool> WaitForNextGameAsync(CancellationToken ct)
+    private async Task<WaitOutcome> WaitForNextGameAsync(CancellationToken ct)
     {
         Logger.WriteLine("[GAME] Waiting for the server to start the next game...");
         int failures = 0;
@@ -715,7 +737,7 @@ public class GameLoop
             catch (OperationCanceledException)
             {
                 Logger.WriteLine("[GAME] Game loop cancelled.");
-                return false;
+                return WaitOutcome.Stop;
             }
 
             Observation observation;
@@ -726,7 +748,7 @@ public class GameLoop
             catch (OperationCanceledException)
             {
                 Logger.WriteLine("[GAME] Game loop cancelled.");
-                return false;
+                return WaitOutcome.Stop;
             }
             catch (Exception ex)
             {
@@ -737,19 +759,19 @@ public class GameLoop
                 {
                     var joinResp = await _apiClient.JoinAsync(_apiClient.PlayerName, ct);
                     Logger.WriteLine($"[GAME] Re-joined game, player_id={joinResp.PlayerId}");
-                    return true;
+                    return WaitOutcome.Resume;
                 }
                 catch (OperationCanceledException)
                 {
                     Logger.WriteLine("[GAME] Game loop cancelled.");
-                    return false;
+                    return WaitOutcome.Stop;
                 }
                 catch (Exception joinEx)
                 {
                     if (GameApiClient.IsFatalJoinError(joinEx.Message))
                     {
                         Logger.WriteLine("[GAME] Registration closed — game cannot continue, exiting");
-                        return false;
+                        return WaitOutcome.Fatal;
                     }
                     Logger.WriteLine($"[GAME] Re-join also failed: {joinEx.Message}");
                     failures++;
@@ -757,7 +779,7 @@ public class GameLoop
                     {
                         Logger.WriteLine(
                             "[GAME] Max reconnects reached while waiting for the next game, stopping.");
-                        return false;
+                        return WaitOutcome.Stop;
                     }
                     continue;
                 }
@@ -767,12 +789,12 @@ public class GameLoop
             {
                 // Engine reset while our token stayed valid — resume.
                 Logger.WriteLine($"[GAME] Match reset, resuming at turn {observation.Turn}");
-                return true;
+                return WaitOutcome.Resume;
             }
             failures = 0; // the server is alive: waiting here is by design
         }
 
-        return false;
+        return WaitOutcome.Stop;
     }
 
     /// <summary>

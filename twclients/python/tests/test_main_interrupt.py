@@ -7,6 +7,10 @@ coroutine (the loop body sees CancelledError, not KeyboardInterrupt) and
 asyncio/runners.py re-raises KeyboardInterrupt itself. main() did not
 catch it, so the process died with a traceback and a non-zero status —
 the handler inside run_game never fired.
+
+The same file pins the rest of the §13.1.7 exit-code contract (audit #206):
+SIGINT/SIGTERM and an exhausted reconnect budget stop with 0, a fatal re-join
+verdict (§13.2) stops with 1 — the same codes the Go and C# clients produce.
 """
 
 import asyncio
@@ -16,7 +20,7 @@ import sys
 
 import main as client_main
 from client.api import GameApiClient
-from client.game_loop import GameLoop
+from client.game_loop import FatalRejoinError, GameLoop
 from client.models import JoinResponse
 
 
@@ -63,6 +67,64 @@ def test_ctrl_c_during_sync_call_exits_zero(monkeypatch):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(GameLoop, "run", interrupted_run)
+
+    rc = asyncio.run(
+        client_main.run_game("http://127.0.0.1:1", "bot", 1, "simple", 10)
+    )
+    assert rc == 0
+
+
+def test_fatal_rejoin_exits_one(monkeypatch, caplog):
+    """AGENTS §13.1.7/§13.2 (audit #206): a re-join the server will not lift is
+    a failure, so it must leave with code 1 — the Go client returns
+    errFatalJoin and the C# client reports GameOutcome.Fatal. It was reported
+    as the clean stop of an exhausted budget before, which §13.1.5 pins to 0."""
+
+    monkeypatch.setattr(
+        GameApiClient,
+        "register",
+        staticmethod(
+            lambda base_url, name, timeout: JoinResponse(
+                player_id="p1", token="t", websocket_url="/ws"
+            )
+        ),
+    )
+
+    async def fatal_run(self):
+        raise FatalRejoinError(
+            'join failed with status 409: {"error":"player name \\"bot\\" '
+            'already registered as p1"}'
+        )
+
+    monkeypatch.setattr(GameLoop, "run", fatal_run)
+
+    with caplog.at_level("INFO"):
+        rc = asyncio.run(
+            client_main.run_game("http://127.0.0.1:1", "bot", 1, "simple", 10)
+        )
+    assert rc == 1
+    assert "Join rejected by the server" in caplog.text
+
+
+def test_exhausted_reconnect_budget_exits_zero(monkeypatch):
+    """The other side of §13.1.5/§13.1.7: running out of reconnects while the
+    server process is gone is the designed stop and gives 0 in all three
+    clients (audit #138 pinned the Go half)."""
+
+    monkeypatch.setattr(
+        GameApiClient,
+        "register",
+        staticmethod(
+            lambda base_url, name, timeout: JoinResponse(
+                player_id="p1", token="t", websocket_url="/ws"
+            )
+        ),
+    )
+
+    async def budget_exhausted_run(self):
+        return None
+
+    monkeypatch.setattr(GameLoop, "run", budget_exhausted_run)
 
     rc = asyncio.run(
         client_main.run_game("http://127.0.0.1:1", "bot", 1, "simple", 10)

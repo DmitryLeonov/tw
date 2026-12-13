@@ -1,7 +1,5 @@
 """Tests for SimpleStrategy."""
 
-import pytest
-
 from client.models import Action, Cell, Observation, Point, PublicPlayer
 from client.strategy import SimpleStrategy
 

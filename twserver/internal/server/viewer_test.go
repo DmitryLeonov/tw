@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -25,7 +27,7 @@ func newTestViewerServer(t *testing.T) (*Viewer, *httptest.Server, func()) {
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
-	v := NewViewer(engine, bm)
+	v := NewViewer(engine, bm, rm)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", v.ServeViewerHandler)
@@ -266,7 +268,7 @@ func TestBuildViewerState(t *testing.T) {
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
-	v := NewViewer(engine, bm)
+	v := NewViewer(engine, bm, rm)
 
 	// Join a player so leaderboard is non-empty.
 	_, err := engine.Join("TestPlayer")
@@ -305,7 +307,7 @@ func TestBuildViewerState_NoPlayersUsesEngineDimensions(t *testing.T) {
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
-	v := NewViewer(engine, bm)
+	v := NewViewer(engine, bm, rm)
 
 	// No players registered (before first join / after stop): the snapshot
 	// must still report the real engine dimensions, not hardcoded defaults.
@@ -332,7 +334,7 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
-	v := NewViewer(engine, bm)
+	v := NewViewer(engine, bm, rm)
 
 	p1, _ := engine.Join("P1")
 	p2, _ := engine.Join("P2")
@@ -353,6 +355,11 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 	state := v.viewerState()
 	if state["game_over"] != true {
 		t.Errorf("expected game_over true, got %v", state["game_over"])
+	}
+	// A match that finished on its own but has not been stopped by the
+	// operator yet is the "stopped" window (audit #232).
+	if state["phase"] != "stopped" {
+		t.Errorf("expected phase stopped after game over, got %v", state["phase"])
 	}
 }
 
@@ -375,7 +382,7 @@ func TestViewerWithBots(t *testing.T) {
 		t.Fatalf("BuildBotList: %v", err)
 	}
 	bm := NewBotManager(engine, rm, agents)
-	v := NewViewer(engine, bm)
+	v := NewViewer(engine, bm, rm)
 
 	// Start bots.
 	err = bm.StartBotsOnDemand(2)
@@ -555,12 +562,17 @@ func TestMinimalState_Shape(t *testing.T) {
 
 	// The fallback snapshot must carry real engine dimensions and empty
 	// players/cells — the shape the SSE frontend can always render.
-	state := minimalState(engine, engine.Status())
+	state := minimalState(engine, engine.Status(), PhaseWaiting)
 	if state["width"] != 14 || state["height"] != 13 {
 		t.Errorf("expected engine dimensions 14x13, got %vx%v", state["width"], state["height"])
 	}
 	if state["max_turns"] != 7 {
 		t.Errorf("expected max_turns 7, got %v", state["max_turns"])
+	}
+	// The phase survives the fallback: this is the frame the viewer shows
+	// before the first player joins, so the Status label must not go blank.
+	if state["phase"] != "waiting" {
+		t.Errorf("expected phase waiting, got %v", state["phase"])
 	}
 	if cells, ok := state["cells"].([]map[string]interface{}); !ok || len(cells) != 0 {
 		t.Errorf("expected empty cells slice, got %v", state["cells"])
@@ -586,7 +598,7 @@ func TestBuildViewerState_ConcurrentWithClearPlayers(t *testing.T) {
 	defer rm.Shutdown()
 	rm.SetResultsDir(t.TempDir())
 	bm := NewBotManager(engine, rm, nil)
-	v := NewViewer(engine, bm)
+	v := NewViewer(engine, bm, rm)
 
 	// Churn goroutine: continuously clear players while the main loop
 	// re-registers one and takes snapshots — maximizes the window where
@@ -651,5 +663,254 @@ func TestViewerSPAFallbackCarriesNoCacheHeaders(t *testing.T) {
 				t.Errorf("GET %s: %s = %q, want %q (audit #160)", path, h, got, want)
 			}
 		}
+	}
+}
+
+// --- Match phase (audit #232) ---
+
+// TestViewerMatchPhaseLifecycle walks the phases the way an operator drives
+// them: registration window → running match → pause → resume → the match
+// reaches max_turns → operator stops it. The Status field of the page comes
+// from state["phase"], so the server has to classify every one of those
+// windows correctly.
+func TestViewerMatchPhaseLifecycle(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   3,
+		TurnDelay:  20 * time.Millisecond,
+		Width:      8,
+		Height:     8,
+	})
+	s := New(engine)
+	s.rounds.SetResultsDir(t.TempDir())
+	defer s.Shutdown()
+
+	v := s.GetViewer()
+	phase := func() string {
+		p, _ := v.viewerState()["phase"].(string)
+		return p
+	}
+
+	// Registration window: the match never entered the turn loop.
+	if got := phase(); got != "waiting" {
+		t.Fatalf("before start: phase = %q, want waiting", got)
+	}
+
+	if _, err := engine.Join("Alice"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := s.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	// StartGame waits for the loop to enter the match, so the phase flip is
+	// not a race here.
+	if got := phase(); got != "playing" {
+		t.Fatalf("after start: phase = %q, want playing", got)
+	}
+
+	s.Pause()
+	if got := phase(); got != "paused" {
+		t.Fatalf("after pause: phase = %q, want paused", got)
+	}
+	s.Resume()
+	if got := phase(); got != "playing" {
+		t.Fatalf("after resume: phase = %q, want playing", got)
+	}
+
+	// max_turns reached, operator has not stopped the match yet.
+	deadline := time.Now().Add(3 * time.Second)
+	for !engine.IsGameOver() {
+		if time.Now().After(deadline) {
+			t.Fatal("match did not reach max_turns")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := phase(); got != "stopped" {
+		t.Fatalf("after game over: phase = %q, want stopped", got)
+	}
+
+	// StopGame tears the match down and reopens registration.
+	s.StopGame()
+	if got := phase(); got != "waiting" {
+		t.Fatalf("after stop: phase = %q, want waiting", got)
+	}
+}
+
+// TestResolveMatchPhase_NilLifecycle: a viewer built without a coordinator
+// (hand-built in tests) has no running/paused flags to ask, so only the
+// engine-side verdict survives.
+func TestResolveMatchPhase_NilLifecycle(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 1,
+		MaxTurns:   1,
+		TurnDelay:  time.Millisecond,
+		Width:      5,
+		Height:     5,
+	})
+	if got := resolveMatchPhase(engine, nil); got != PhaseWaiting {
+		t.Errorf("no coordinator, match not finished: phase = %q, want waiting", got)
+	}
+
+	if _, err := engine.Join("Solo"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	engine.BeginRound()
+	time.Sleep(5 * time.Millisecond)
+	if !engine.ResolveExpiredTurn() {
+		t.Fatal("expected the turn to resolve")
+	}
+	if got := resolveMatchPhase(engine, nil); got != PhaseStopped {
+		t.Errorf("no coordinator, match finished: phase = %q, want stopped", got)
+	}
+}
+
+// TestServeState_CarriesPhase: phase is part of the §12.2 payload contract —
+// the page renders the label straight from it.
+func TestServeState_CarriesPhase(t *testing.T) {
+	_, ts, cleanup := newTestViewerServer(t)
+	defer cleanup()
+
+	resp, err := http.Get(ts.URL + "/api/v1/viewer/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var state map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
+		t.Fatalf("decode state: %v", err)
+	}
+	raw, ok := state["phase"].(string)
+	if !ok || raw == "" {
+		t.Fatalf("phase missing from the state payload: %v", state["phase"])
+	}
+	switch raw {
+	case "waiting", "playing", "paused", "stopped":
+	default:
+		t.Errorf("phase %q is not one of the documented values", raw)
+	}
+}
+
+// TestNotifyChange_BroadcastsWithoutTick: pause, resume, start and stop
+// resolve no turn, so without an explicit nudge the new phase sits on the
+// page until the next viewer_update_interval tick. The tick is set to an hour
+// here — only NotifyChange can produce the frame.
+func TestNotifyChange_BroadcastsWithoutTick(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   100,
+		TurnDelay:  20 * time.Millisecond,
+		Width:      8,
+		Height:     8,
+	})
+	// Registration window: gameStarted stays open, so the loop never starts
+	// a match and the phase is stable.
+	rm := NewRoundManager(engine, make(chan struct{}))
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+	bm := NewBotManager(engine, rm, nil)
+	v := NewViewer(engine, bm, rm)
+	v.SetUpdateInterval(time.Hour)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	v.StartMonitoring(ctx)
+
+	client := &viewerClient{events: make(chan viewerEvent, 32), done: make(chan struct{})}
+	v.mu.Lock()
+	v.clients[client] = true
+	v.mu.Unlock()
+
+	v.NotifyChange()
+	select {
+	case ev := <-client.events:
+		if ev.Type != "state" {
+			t.Fatalf("event type = %q, want state", ev.Type)
+		}
+		payload, ok := ev.Payload.(string)
+		if !ok {
+			t.Fatalf("state payload is %T, want a JSON string", ev.Payload)
+		}
+		if !strings.Contains(payload, `"phase":"waiting"`) {
+			t.Errorf("broadcast payload carries no waiting phase: %s", payload)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("NotifyChange did not broadcast a state frame")
+	}
+}
+
+// TestPausePushesPhaseToSSE: the operator-facing bug — pressing pause had to
+// reach an open viewer page at once. The turn signal cannot carry it (a
+// pause resolves no turn) and the periodic tick is set to an hour here, so
+// only the Server.Pause → NotifyChange wiring can deliver the frame.
+func TestPausePushesPhaseToSSE(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   5,
+		// Long enough that no turn resolves during the test: every frame
+		// after the initial one must come from the lifecycle nudge.
+		TurnDelay: 30 * time.Second,
+		Width:     8,
+		Height:    8,
+	})
+	s := New(engine)
+	s.rounds.SetResultsDir(t.TempDir())
+	v := s.GetViewer()
+	v.SetUpdateInterval(time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	v.StartMonitoring(ctx)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/viewer/", v.ServeViewerHandler)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	defer s.Shutdown()
+
+	if _, err := engine.Join("Alice"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := s.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+
+	resp, err := http.Get(ts.URL + "/api/v1/viewer/events")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer resp.Body.Close()
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	// The handler sends the current state on connect; consume it first so
+	// the frame waited for below can only come from Pause.
+	if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), "event: state") {
+		t.Fatalf("expected the initial state frame, got %q", scanner.Text())
+	}
+	if !scanner.Scan() || !strings.Contains(scanner.Text(), `"phase":"playing"`) {
+		t.Fatalf("expected a playing state frame, got %q", scanner.Text())
+	}
+
+	s.Pause()
+
+	deadline := time.After(3 * time.Second)
+	done := make(chan string, 1)
+	go func() {
+		for scanner.Scan() {
+			if line := scanner.Text(); strings.Contains(line, `"phase":"paused"`) {
+				done <- line
+				return
+			}
+		}
+		done <- ""
+	}()
+	select {
+	case line := <-done:
+		if line == "" {
+			t.Fatal("SSE stream ended without a paused frame")
+		}
+	case <-deadline:
+		t.Fatal("pause did not reach the SSE stream — the page would keep the old phase until the next tick")
 	}
 }

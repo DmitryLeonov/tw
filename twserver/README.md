@@ -80,7 +80,7 @@ The server sends `CONNECTED`, then one `OBSERVATION` for the current turn. Submi
 After submitting an action, the server replies with `ACTION_ACCEPTED`. When the round
 resolves, every connected client receives `TURN_RESOLVED` (including the round results),
 followed by exactly one `OBSERVATION` for the next turn. A missing action becomes `pass`
-when the round timeout expires. Reconnecting clients receive the current observation.
+when the turn window (`turn_delay`) closes. Reconnecting clients receive the current observation.
 
 Supported actions:
 
@@ -102,10 +102,11 @@ Supported actions:
 | `POST` | `/api/v1/stop` | Stop the game, reset state, disconnect all clients |
 | `POST` | `/api/v1/pause` | Pause the game (stop turn processing) |
 | `POST` | `/api/v1/resume` | Resume the game (restart turn processing) |
+| `POST` | `/api/v1/remove` | Disconnect a registered client and undo its registration (`{"player_id":"pNN"}`, only while the game has not started; `409` afterwards; its name stays reserved until `stop`) |
 
-The control endpoints (`start`/`stop`/`pause`/`resume`) are restricted to
-localhost: requests from any other host get `403 forbidden — console commands
-allowed from localhost only`.
+The control endpoints (`start`/`stop`/`pause`/`resume`/`remove`) are restricted
+to localhost: requests from any other host get `403 forbidden — console
+commands allowed from localhost only`.
 
 ## Viewer
 
@@ -117,6 +118,28 @@ http://localhost:8080/viewer
 
 It uses Server-Sent Events (SSE) at `/api/v1/viewer/events` to stream game state updates.
 
+The `Status` field shows the match phase supplied by the server:
+`Waiting` (registration window, match not started), `Playing`, `Paused`
+(operator paused the running match) and `Stopped` (the match reached its end
+but the operator has not stopped it yet; after `stop` the phase is `Waiting`
+again).
+
+When the page is opened from `localhost`, `127.0.0.1` or `[::1]`, it also
+shows match-control buttons: one action button — `▶` (start), `⏸` (pause) or
+`⏯` (resume), depending on the current match phase — and a stop button, `⏹`
+while the match runs and `↻` once the match has finished but the operator has
+not closed it yet (pressing it returns the server to the waiting state).
+They send `POST` requests to the existing console endpoints `/api/v1/start`,
+`/api/v1/pause`, `/api/v1/resume` and `/api/v1/stop`, which accept requests
+from localhost only; the server's refusal is printed next to the buttons. In
+the saved match record (`results.YYMMDD.HHMMSS.html`) the buttons are hidden.
+While the match waits to start, each connected human client in the player
+legend also gets a `✕` button — `POST /api/v1/remove` for that client: the
+server closes its connection and undoes the registration (the same policy as
+a disconnect before the start). After the match has started the server
+refuses removal with `409`. The removal reserves the client's name until the
+match is fully restarted (`stop`): re-registering under it gets a fatal `409`.
+
 ## Game rules in this prototype
 
 - Map: 40 × 40, toroidal (coordinates wrap around)
@@ -124,7 +147,7 @@ It uses Server-Sent Events (SSE) at `/api/v1/viewer/events` to stream game state
 - Each player starts with 5 energy and a base
 - One action per player per turn
 - All submitted actions are resolved together at the round boundary
-- A missing action becomes `pass` when the turn timeout expires
+- A missing action becomes `pass` when the turn window (`turn_delay`) closes
 - A match ends after `MAX_TURNS`
 
 ## Bots
@@ -185,8 +208,8 @@ everyone else. This prevents data races and eliminates double-resolution bugs.
 Every turn follows a strict ordering:
 
 1. **ACTION_ACCEPTED** — sent to the player who submitted, immediately after acceptance.
-2. **TURN_RESOLVED** — broadcast to all connected clients when all players have submitted
-   (or the timeout expires). Includes per-player results.
+2. **TURN_RESOLVED** — broadcast to all connected clients when the turn window
+   (`turn_delay`) closes. Includes per-player results.
 3. **OBSERVATION** — sent to each client after TURN_RESOLVED, showing the board state for
    the next turn.
 

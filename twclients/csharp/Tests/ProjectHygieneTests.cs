@@ -37,4 +37,15 @@ public class ProjectHygieneTests
         // stack does not.
         Assert.DoesNotContain("Microsoft.Extensions.Logging", csproj);
     }
+
+    [Fact]
+    public void ClientProject_HasNoUnusedConfigurationBinderPackage()
+    {
+        // Audit #216: ConfigLoader reads settings through the IConfiguration
+        // indexer, never through Bind/GetValue, so the Binder package only
+        // added a download for students.
+        var csproj = File.ReadAllText(FindClientProjectFile());
+
+        Assert.DoesNotContain("Microsoft.Extensions.Configuration.Binder", csproj);
+    }
 }

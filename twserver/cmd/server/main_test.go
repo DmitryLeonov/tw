@@ -68,6 +68,30 @@ func TestResolveTurnDelay(t *testing.T) {
 		t.Errorf("TURN_TIMEOUT_SECONDS is still read: got %v, want the configured 7s", got)
 	}
 }
+
+// TestResolvePort pins the single PORT reading (audit #221): PORT overrides
+// the configured port, and an unset, unparsable or non-positive PORT keeps it.
+// The config-less startup used to read PORT as a string, so PORT=abc produced
+// the listen address ":abc" and PORT=0 bound a random port, while the
+// config-file path fell back to the configured port for the same values.
+func TestResolvePort(t *testing.T) {
+	t.Setenv("PORT", "9090")
+	if got := resolvePort(8080); got != 9090 {
+		t.Errorf("PORT=9090: got %d, want 9090", got)
+	}
+
+	t.Setenv("PORT", "")
+	if got := resolvePort(8080); got != 8080 {
+		t.Errorf("unset PORT: got %d, want the configured 8080", got)
+	}
+
+	for _, bad := range []string{"0", "-1", "abc", "8080x"} {
+		t.Setenv("PORT", bad)
+		if got := resolvePort(8080); got != 8080 {
+			t.Errorf("PORT=%s: got %d, want the configured 8080", bad, got)
+		}
+	}
+}
 func startTestServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

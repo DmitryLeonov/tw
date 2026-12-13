@@ -195,6 +195,13 @@ The config file is optional: if the path given by `--config` does not exist, the
 client keeps the defaults above and writes a `[CONFIG] Warning` line to the log
 (audit #187).
 
+A relative `--config` path is resolved against the current directory — the same
+anchor the Go and Python clients use. The path is resolved once, so the settings
+and the warning about a missing file always describe the same file: previously
+the JSON provider looked next to the executable (where the project keeps a copy
+of `config.json`) while the warning looked in the current directory, and a
+relative path was applied silently (audit #231).
+
 ### Environment Variables
 
 Configuration values can also be overridden via environment variables. The

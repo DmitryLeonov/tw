@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -30,6 +31,61 @@ type viewerEvent struct {
 	Payload interface{}
 }
 
+// MatchPhase is the lifecycle phase of the match, reported to the viewer as
+// the "phase" field so the page can show more than "Playing". The server
+// classifies the phase — the browser only renders the label, it never
+// derives game state itself (twserver/AGENTS §7).
+type MatchPhase string
+
+const (
+	// PhaseWaiting — the match has not entered the turn loop: the server is
+	// in the registration window before StartGame, or back in it after
+	// StopGame reset the match.
+	PhaseWaiting MatchPhase = "waiting"
+	// PhasePlaying — the match is running and turns are being processed.
+	PhasePlaying MatchPhase = "playing"
+	// PhasePaused — the operator paused the running match (console `pause`
+	// or POST /api/v1/pause). Pause is match-scoped (audit #82).
+	PhasePaused MatchPhase = "paused"
+	// PhaseStopped — the match has reached its end (max_turns) and the
+	// operator has not stopped it yet: this is the window where the console
+	// waits for Enter (twserver/AGENTS §15.5). StopGame resets the match and
+	// reopens registration, so the phase goes back to waiting.
+	PhaseStopped MatchPhase = "stopped"
+)
+
+// matchLifecycle is the narrow view of the round coordinator the viewer
+// needs to tell the phases apart: whether the match entered the turn loop
+// and whether it is paused. Both flags belong to the coordinator, not to the
+// engine (twserver/AGENTS §4), so the viewer asks for them instead of
+// reaching into RoundManager.
+type matchLifecycle interface {
+	// MatchStarted reports whether the event loop has entered the main
+	// processing loop, i.e. the match is really running.
+	MatchStarted() bool
+	// MatchPaused reports whether the operator paused the match.
+	MatchPaused() bool
+}
+
+// resolveMatchPhase classifies the match for the viewer. The order matters:
+// a finished match is "stopped" even though its event loop has already
+// exited, and a match that never entered the loop is "waiting" even if
+// pause was pressed during the registration window (audit #176). A nil
+// lifecycle means there is no coordinator to ask, which leaves only the
+// engine-side verdicts.
+func resolveMatchPhase(engine *game.Engine, lc matchLifecycle) MatchPhase {
+	if engine.Status().GameOver {
+		return PhaseStopped
+	}
+	if lc == nil || !lc.MatchStarted() {
+		return PhaseWaiting
+	}
+	if lc.MatchPaused() {
+		return PhasePaused
+	}
+	return PhasePlaying
+}
+
 // Viewer provides HTTP endpoints for the game visualization interface.
 // It broadcasts game state updates to connected SSE clients.
 type Viewer struct {
@@ -37,16 +93,26 @@ type Viewer struct {
 	clients        map[*viewerClient]bool
 	engine         *game.Engine
 	botManager     *BotManager
+	lifecycle      matchLifecycle
 	updateInterval time.Duration
+	// refreshCh asks the monitoring loop to broadcast a snapshot outside of
+	// its normal triggers (turn resolution and the updateInterval tick).
+	// Buffered size 1, created once and never replaced, so NotifyChange is
+	// safe while StartMonitoring is being restarted by StopGame.
+	refreshCh chan struct{}
 }
 
-// NewViewer creates a new Viewer.
-func NewViewer(engine *game.Engine, botManager *BotManager) *Viewer {
+// NewViewer creates a new Viewer. lifecycle supplies the running/paused
+// flags the Status field needs; nil is accepted and pins the phase to the
+// engine-side verdicts (used by tests that have no coordinator).
+func NewViewer(engine *game.Engine, botManager *BotManager, lifecycle matchLifecycle) *Viewer {
 	return &Viewer{
 		clients:        make(map[*viewerClient]bool),
 		engine:         engine,
 		botManager:     botManager,
+		lifecycle:      lifecycle,
 		updateInterval: 5 * time.Second,
+		refreshCh:      make(chan struct{}, 1),
 	}
 }
 
@@ -61,7 +127,8 @@ func (v *Viewer) SetUpdateInterval(d time.Duration) {
 // StartMonitoring begins watching for turn resolution events and broadcasting
 // state updates to all connected SSE clients. Also sends periodic state
 // broadcasts (every updateInterval, default 5s) so the viewer stays current
-// during idle periods (e.g. while clients are connecting before game start).
+// during idle periods (e.g. while clients are connecting before game start),
+// and reacts to NotifyChange so lifecycle changes reach the page at once.
 func (v *Viewer) StartMonitoring(ctx context.Context) {
 	if v == nil || ctx == nil {
 		return
@@ -79,6 +146,12 @@ func (v *Viewer) StartMonitoring(ctx context.Context) {
 			case <-signalCh:
 				v.broadcastState()
 				v.broadcastHistory()
+			case <-v.refreshCh:
+				// Lifecycle change (start/pause/resume/stop): the turn
+				// signal will not fire for it, so push a fresh snapshot now
+				// instead of leaving the old phase on the page until the
+				// next tick.
+				v.broadcastState()
 			case <-stateTicker.C:
 				v.broadcastState()
 			case <-ctx.Done():
@@ -86,6 +159,22 @@ func (v *Viewer) StartMonitoring(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// NotifyChange asks the monitoring loop to broadcast a fresh snapshot right
+// away. Its normal triggers are turn resolution and the updateInterval tick,
+// so a lifecycle change that resolves no turn — start, pause, resume, stop —
+// would otherwise keep the previous phase on the page for up to
+// viewer_update_interval (5 s by default). Non-blocking: one pending refresh
+// is enough, the snapshot is rebuilt from live state when it is handled.
+func (v *Viewer) NotifyChange() {
+	if v == nil {
+		return
+	}
+	select {
+	case v.refreshCh <- struct{}{}:
+	default:
+	}
 }
 
 // broadcastState sends the current game state to all connected viewers.
@@ -134,22 +223,27 @@ func (v *Viewer) broadcastHistory() {
 }
 
 // viewerState is the Viewer-side adapter of the shared state builder: it
-// feeds the bot bookkeeping and returns the payload for SSE/JSON responses.
+// feeds the bot bookkeeping and the lifecycle phase and returns the payload
+// for SSE/JSON responses.
 func (v *Viewer) viewerState() map[string]interface{} {
-	return buildViewerState(v.engine, v.botManager.BotIDs(), v.botManager.LogEntries())
+	return buildViewerState(v.engine, v.botManager.BotIDs(), v.botManager.LogEntries(),
+		resolveMatchPhase(v.engine, v.lifecycle))
 }
 
 // minimalState returns a cell-less snapshot for the moments when no
 // per-player Observation is available (no players registered yet, or every
 // candidate disappeared between Leaderboard() and Observation()).
 // Dimensions come from the engine, not constants (twserver/AGENTS §7, §10).
-func minimalState(engine *game.Engine, status game.Status) map[string]interface{} {
+// The phase is carried here too: this is exactly the frame the viewer shows
+// before the first player joins, so "Waiting" must survive it.
+func minimalState(engine *game.Engine, status game.Status, phase MatchPhase) map[string]interface{} {
 	cfg := engine.Config()
 	return map[string]interface{}{
 		"match_id":  status.MatchID,
 		"turn":      status.Turn,
 		"max_turns": status.MaxTurns,
 		"game_over": status.GameOver,
+		"phase":     string(phase),
 		"width":     cfg.Width,
 		"height":    cfg.Height,
 		"players":   []map[string]interface{}{},
@@ -158,17 +252,17 @@ func minimalState(engine *game.Engine, status game.Status) map[string]interface{
 }
 
 // buildViewerState assembles the viewer snapshot payload (state + history)
-// from the engine and the bot bookkeeping. It is a function rather than a
-// Viewer method because the results writer (RoundManager) needs the very
-// same payload for the HTML results snapshot — one implementation, no
-// second state builder (twserver/AGENTS §9).
-func buildViewerState(engine *game.Engine, botIDs map[string]bool, entries []BotLogEntry) map[string]interface{} {
+// from the engine, the bot bookkeeping and the match phase. It is a function
+// rather than a Viewer method because the results writer (RoundManager) needs
+// the very same payload for the HTML results snapshot — one implementation,
+// no second state builder (twserver/AGENTS §9).
+func buildViewerState(engine *game.Engine, botIDs map[string]bool, entries []BotLogEntry, phase MatchPhase) map[string]interface{} {
 	status := engine.Status()
 	leaderboard := engine.Leaderboard()
 
 	// Build minimal state when no players exist.
 	if len(leaderboard) == 0 {
-		return minimalState(engine, status)
+		return minimalState(engine, status, phase)
 	}
 
 	// Players can vanish between Leaderboard() and Observation() (a
@@ -183,7 +277,7 @@ func buildViewerState(engine *game.Engine, botIDs map[string]bool, entries []Bot
 		}
 	}
 	if obs == nil {
-		return minimalState(engine, status)
+		return minimalState(engine, status, phase)
 	}
 
 	// Build player list with bot info.
@@ -225,6 +319,7 @@ func buildViewerState(engine *game.Engine, botIDs map[string]bool, entries []Bot
 		"turn":        status.Turn,
 		"max_turns":   status.MaxTurns,
 		"game_over":   status.GameOver,
+		"phase":       string(phase),
 		"width":       obs.Width,
 		"height":      obs.Height,
 		"players":     players,
@@ -287,6 +382,20 @@ func (v *Viewer) ServeEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
+	}
+
+	// Audit #239: net/http arms the write deadline once per request and
+	// does NOT re-arm it on every flush, so the server-wide WriteTimeout
+	// (>= 60 s, main.go) cut every SSE stream on a schedule — the page
+	// showed "Disconnected" for the EventSource retry window once a
+	// minute, in any phase. The stream is long-lived by design: clear the
+	// deadline for this response only. The other timeouts keep guarding
+	// every ordinary request, and client death is still detected — the
+	// browser closes the stream itself and r.Context() cancels.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+		// A wrapper without deadline support keeps the ordinary timeout:
+		// degraded (periodic reconnect), not broken.
+		log.Printf("viewer SSE: write deadline could not be cleared: %v", err)
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")

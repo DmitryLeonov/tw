@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from client.api import GameApiClient
-from client.game_loop import GameLoop
+from client.game_loop import FatalRejoinError, GameLoop
 from client.models import JoinResponse
 from client.strategy import build_strategy
 
@@ -97,9 +97,30 @@ examples:
     return parser.parse_args()
 
 
+def _positive_number(key: str, value: Any, default: float, integer: bool = False) -> float:
+    """Keep only usable numbers from the config file (§11.4, audit #211).
+
+    Go's config.Load replaces `<= 0` with the default and C#'s ConfigLoader
+    uses ParsePositiveInt, so a malformed or non-positive number falls back
+    to the default in both. Python passed the raw JSON value straight to
+    httpx/websockets and the comparison in _recover, so `"http_timeout": "10"`
+    died deep inside a request with a TypeError instead of starting on the
+    defaults.
+    """
+    try:
+        parsed = int(value) if integer else float(value)
+    except (TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed <= 0:
+        logger.warning("config %s = %r is not a positive number — using default %r",
+                       key, value, default)
+        return default
+    return parsed
+
+
 def build_config(args: argparse.Namespace) -> Dict[str, Any]:
     """Merge CLI args with config file defaults."""
-    config: Dict[str, Any] = {
+    defaults: Dict[str, Any] = {
         "server": "http://localhost:8080",
         "player_name": "StudentBot",
         "http_timeout": 10,
@@ -108,6 +129,7 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
         "strategy": "simple",
         "max_retries": 10,
     }
+    config: Dict[str, Any] = dict(defaults)
 
     if args.config:
         file_config = load_config(args.config)
@@ -119,6 +141,14 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
         config["player_name"] = args.name
     if args.log_level:
         config["log_level"] = args.log_level
+
+    # Numbers are validated after the merge so the CLI cannot smuggle a bad
+    # value in either (§11.4). max_retries stays an int: it is compared with
+    # the reconnect counter.
+    config["http_timeout"] = _positive_number("http_timeout", config["http_timeout"],
+                                              defaults["http_timeout"])
+    config["max_retries"] = int(_positive_number("max_retries", config["max_retries"],
+                                                 defaults["max_retries"], integer=True))
 
     return config
 
@@ -212,6 +242,13 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
         await loop.run()
     except KeyboardInterrupt:
         logger.info("Interrupted by user")
+    except FatalRejoinError as exc:
+        # §13.2: the server refused a re-join with a verdict it will not lift.
+        # Exit code 1, like the Go client's errFatalJoin and the C#
+        # GameOutcome.Fatal (§13.1.7, audit #206). Logged without a traceback:
+        # the server's own message is the diagnosis.
+        logger.error("Join rejected by the server, stopping: %s", exc)
+        return 1
     except Exception as exc:
         logger.error("Game loop error: %s", exc, exc_info=True)
         return 1

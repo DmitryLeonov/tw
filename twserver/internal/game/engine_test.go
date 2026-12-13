@@ -41,6 +41,28 @@ func TestNewEngine_ClampsMaxPlayersToLowerBound(t *testing.T) {
 	}
 }
 
+// TestNewEngine_ClampsSmallMapToLowerBound pins the lower bound for the map
+// size: anything below the 10×10 the engine needs for starting positions is
+// clamped to 10×10, not replaced by the default 40×40. Silently growing a
+// deliberately small map hid the misconfiguration and made the match many
+// times larger than the operator asked for (audit #222).
+func TestNewEngine_ClampsSmallMapToLowerBound(t *testing.T) {
+	for _, v := range []int{0, -7, 9} {
+		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: v, Height: v})
+		if e.cfg.Width != 10 || e.cfg.Height != 10 {
+			t.Fatalf("Width/Height=%d: expected 10x10, got %dx%d", v, e.cfg.Width, e.cfg.Height)
+		}
+		if len(e.cells) != 100 {
+			t.Fatalf("Width/Height=%d: expected a 100-cell map, got %d cells", v, len(e.cells))
+		}
+	}
+	// A size at or above the bound is honoured as given.
+	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 12, Height: 11})
+	if e.cfg.Width != 12 || e.cfg.Height != 11 {
+		t.Fatalf("expected 12x11, got %dx%d", e.cfg.Width, e.cfg.Height)
+	}
+}
+
 func TestJoin_ReturnsPlayerWithToken(t *testing.T) {
 	e := newTestEngine(t)
 	p, err := e.Join("Alice")

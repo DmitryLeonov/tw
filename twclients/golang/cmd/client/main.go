@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -21,24 +20,6 @@ import (
 	"twclient/internal/models"
 	"twclient/internal/strategy"
 )
-
-// multiWriter writes slog output to both stdout and a log file.
-type multiWriter struct {
-	mu   sync.Mutex
-	out  io.Writer
-	file io.Writer
-}
-
-func (w *multiWriter) Write(p []byte) (n int, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.file != nil {
-		if _, ferr := w.file.Write(p); ferr != nil {
-			return 0, ferr
-		}
-	}
-	return w.out.Write(p)
-}
 
 func main() {
 	// Signal handling stays in main; run() only sees the context, which
@@ -198,21 +179,27 @@ func setupLogger(level string, logFile string) *slog.Logger {
 		known = false
 	}
 
-	mw := &multiWriter{out: os.Stdout}
+	// io.MultiWriter instead of a hand-rolled dual writer: the mutex it
+	// carried is one the standard logger already provides (audit #213).
+	writers := []io.Writer{os.Stdout}
 	if logFile != "" {
 		dir := filepath.Dir(logFile)
 		if dir != "" && dir != "." {
-			os.MkdirAll(dir, 0755)
+			// Checked: silently skipping the directory made the log file
+			// failure look like a permissions problem (audit #214).
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: cannot create log directory %s: %v\n", dir, err)
+			}
 		}
 		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: cannot open log file %s: %v\n", logFile, err)
 		} else {
-			mw.file = f
+			writers = append(writers, f)
 		}
 	}
 
-	logger := slog.New(slog.NewTextHandler(mw, &slog.HandlerOptions{
+	logger := slog.New(slog.NewTextHandler(io.MultiWriter(writers...), &slog.HandlerOptions{
 		Level: logLevel,
 	}))
 	if !known {

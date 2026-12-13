@@ -30,6 +30,13 @@ type Engine struct {
 	results       []Result
 	roundStarted  time.Time
 
+	// reservedNames holds names the operator removed from the match
+	// (POST /api/v1/remove, audit #238). A reserved name cannot register
+	// again until the match is fully restarted — Reset clears the set —
+	// so a student who launched several client copies and had the extras
+	// dropped cannot sneak back in through a reconnect re-join.
+	reservedNames map[string]bool
+
 	// playerIDSeq counts every player ever registered in this process.
 	// Player IDs are taken from it instead of len(players)+1: RemovePlayer
 	// shrinks the roster, and deriving the next ID from its size handed a
@@ -63,11 +70,16 @@ func NewEngine(cfg Config) *Engine {
 	if cfg.TurnDelay <= 0 {
 		cfg.TurnDelay = 15 * time.Second
 	}
+	// Lower bound, not a substitution: a map smaller than 10×10 is clamped to
+	// 10×10 — the smallest size the engine can place starting positions on —
+	// instead of being replaced by the default 40. Silently growing a
+	// deliberately small test map to 40×40 hid the misconfiguration
+	// (audit #222, docs/api-spec.md §Configuration defaults).
 	if cfg.Width < 10 {
-		cfg.Width = 40
+		cfg.Width = 10
 	}
 	if cfg.Height < 10 {
-		cfg.Height = 40
+		cfg.Height = 10
 	}
 	id := randomHex(8)
 	e := &Engine{
@@ -134,6 +146,13 @@ func (e *Engine) Join(name string) (*Player, error) {
 		if existing.Name == name {
 			return nil, fmt.Errorf("player name %q already registered as %s", name, existing.ID)
 		}
+	}
+	// A name the operator removed from this match stays closed until the
+	// match is fully restarted (Reset). The wording carries the marker the
+	// reference clients treat as a fatal join verdict (twclients/AGENTS
+	// §13.2) — retrying is pointless while the reservation stands.
+	if e.reservedNames[name] {
+		return nil, fmt.Errorf("player name %q was removed by the operator — re-registration is closed until the match is restarted", name)
 	}
 	e.playerIDSeq++
 	id := fmt.Sprintf("p%02d", e.playerIDSeq)
@@ -569,13 +588,9 @@ func (e *Engine) adjacentToOwnedLocked(playerID string, target Point) bool {
 	return false
 }
 
-// ExpandTargets returns neutral cells adjacent to the player's territory.
-func (e *Engine) ExpandTargets(playerID string) []Point {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.expandTargets(playerID)
-}
-
+// expandTargets returns neutral cells adjacent to the player's territory.
+// They are published to the player through ObservationDTO.ExpandTargets; the
+// engine itself never needs an exported form (audit #220).
 func (e *Engine) expandTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -586,13 +601,8 @@ func (e *Engine) expandTargets(playerID string) []Point {
 	return targets
 }
 
-// AttackTargets returns enemy cells adjacent to the player's territory.
-func (e *Engine) AttackTargets(playerID string) []Point {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.attackTargets(playerID)
-}
-
+// attackTargets returns enemy cells adjacent to the player's territory
+// (published through ObservationDTO.AttackTargets, audit #220).
 func (e *Engine) attackTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -603,13 +613,8 @@ func (e *Engine) attackTargets(playerID string) []Point {
 	return targets
 }
 
-// FortifyTargets returns the player's own cells.
-func (e *Engine) FortifyTargets(playerID string) []Point {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.fortifyTargets(playerID)
-}
-
+// fortifyTargets returns the player's own cells (published through
+// ObservationDTO.FortifyTargets, audit #220).
 func (e *Engine) fortifyTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -786,6 +791,10 @@ func (e *Engine) Reset() {
 	e.pending = make(map[string]Action)
 	e.results = nil
 	e.roundStarted = time.Now()
+	// The full restart behind StopGame is the end of the operator removal
+	// window: names dropped from the previous match may register again
+	// (audit #238).
+	e.reservedNames = nil
 
 	// Recreate turnChanged channel (under e.mu, like every other access
 	// to it — audit #40). Waiters on the old channel get their close.
@@ -829,13 +838,6 @@ func (e *Engine) ResetStopped() {
 	e.stopped = false
 }
 
-// SetStopped sets the stopped flag.
-func (e *Engine) SetStopped(v bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.stopped = v
-}
-
 // ClearTokens invalidates all player tokens. Reconnecting clients will get
 // "unauthorized" on both HTTP state and WebSocket endpoints.
 func (e *Engine) ClearTokens() {
@@ -852,6 +854,24 @@ func (e *Engine) ClearTokens() {
 func (e *Engine) RemovePlayer(playerID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.removePlayerLocked(playerID, false)
+}
+
+// RemovePlayerReserved removes a participant like RemovePlayer and reserves
+// their name for the rest of the match: while the reservation stands, Join
+// rejects that name (audit #238). Only the operator's console removal uses
+// this — a WebSocket disconnect before the start (twserver/AGENTS §15.7)
+// must leave the name free, because there the student left on their own.
+// Reset (the full match restart behind StopGame) lifts every reservation.
+func (e *Engine) RemovePlayerReserved(playerID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.removePlayerLocked(playerID, true)
+}
+
+// removePlayerLocked is the single removal body shared by RemovePlayer and
+// RemovePlayerReserved; the caller holds e.mu.
+func (e *Engine) removePlayerLocked(playerID string, reserveName bool) bool {
 	p := e.players[playerID]
 	if p == nil {
 		return false
@@ -861,6 +881,12 @@ func (e *Engine) RemovePlayer(playerID string) bool {
 		delete(e.tokenToPlayer, p.Token)
 	}
 	delete(e.pending, playerID)
+	if reserveName {
+		if e.reservedNames == nil {
+			e.reservedNames = make(map[string]bool)
+		}
+		e.reservedNames[p.Name] = true
+	}
 	for _, c := range e.cells {
 		if c.Owner == playerID {
 			c.Owner = ""

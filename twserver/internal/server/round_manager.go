@@ -843,7 +843,11 @@ func (rm *RoundManager) PrintResults() error {
 	// HTML snapshot: the viewer page with the state frozen at save time, so
 	// the finished match can be reviewed later without a running server.
 	// A snapshot failure never invalidates the text record above.
-	state, entries := snapshotStateAndHistory(rm.engine, bots)
+	// The phase is fixed to "stopped" rather than derived: this record only
+	// ever describes a match that has ended — naturally, or because the
+	// operator stopped it — while the coordinator's live flags describe
+	// whatever loop happens to be running at save time.
+	state, entries := snapshotStateAndHistory(rm.engine, bots, PhaseStopped)
 	page, err := renderSnapshotHTML(state, entries)
 	if err != nil {
 		log.Printf("Warning: failed to render results snapshot: %v", err)
@@ -953,6 +957,35 @@ func (rm *RoundManager) DisconnectAndForget(playerID string, gen int64) bool {
 	}
 	cs.closed = true
 	close(cs.outbound)
+	rm.gen++
+	delete(rm.clients, playerID)
+	return true
+}
+
+// DropConnection closes the current connection of a participant and removes
+// its clientState entry, without requiring the connection generation.
+// DisconnectAndForget needs the generation the WS handler captured at Connect;
+// the operator-facing removal endpoint has no such handle, so it fences rm.gen
+// instead. The consequence is the same fence in the other direction: the
+// closing handler's deferred cleanup finds no entry, DisconnectAndForget
+// returns false and the player is not removed twice (audit #237). Player IDs
+// are never reused (§3 rule 7), so the deleted entry cannot be picked up by a
+// later participant either. Returns false when the player has no connection
+// registered (registered through /join but never opened a WebSocket).
+func (rm *RoundManager) DropConnection(playerID string) bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	cs := rm.clients[playerID]
+	if cs == nil {
+		return false
+	}
+	if !cs.closed {
+		cs.closed = true
+		// The writer goroutine drains this queue, sends the close frame and
+		// closes the socket (§4 rule 5) — the reader in the WS handler wakes
+		// up and the handler finishes normally.
+		close(cs.outbound)
+	}
 	rm.gen++
 	delete(rm.clients, playerID)
 	return true
@@ -1140,6 +1173,31 @@ func (rm *RoundManager) Ready() <-chan struct{} {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	return rm.ready
+}
+
+// MatchStarted reports whether the event loop has entered the main
+// processing loop, i.e. the match is really running rather than waiting in
+// the registration window. It is the viewer's "Waiting" vs "Playing"
+// discriminator (twserver/AGENTS §9) — a read-only peek at `ready` under
+// mu, the same way SaveResultsOnStop reads it.
+func (rm *RoundManager) MatchStarted() bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	select {
+	case <-rm.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+// MatchPaused reports whether the operator paused the match. Read-only part
+// of the same viewer-facing lifecycle contract; pause stays match-scoped,
+// so this is false again after Restart (audit #82).
+func (rm *RoundManager) MatchPaused() bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	return rm.paused
 }
 
 // Reset stops the event loop and restarts it with a fresh context.

@@ -161,8 +161,9 @@ tw/
 | `POST` | `/api/v1/stop` | Stop the game, reset state, disconnect all clients |
 | `POST` | `/api/v1/pause` | Pause the game (stop turn processing) |
 | `POST` | `/api/v1/resume` | Resume the game (restart turn processing) |
+| `POST` | `/api/v1/remove` | Disconnect a registered client and undo its registration (`{"player_id":"pNN"}`, only before the game starts; its name stays reserved until `stop`) |
 
-Control endpoints (`start`/`stop`/`pause`/`resume`) are restricted to
+Control endpoints (`start`/`stop`/`pause`/`resume`/`remove`) are restricted to
 localhost: requests from any other host get `403 forbidden — console commands
 allowed from localhost only`.
 
@@ -247,6 +248,22 @@ Commands are sent via REST API to the server.
 Real-time map viewer: `http://localhost:8080/viewer`
 
 Uses Server-Sent Events (SSE) at `/api/v1/viewer/events`.
+
+The `Status` field of the page shows the match phase from the server:
+`Waiting`, `Playing`, `Paused`, `Stopped`.
+
+Opened from `localhost` / `127.0.0.1` / `[::1]`, the page also shows match
+control buttons: one action button (`▶` start, `⏸` pause, `⏯` resume — the
+command follows the match phase) and a stop button (`⏹`, shown as `↻` once the
+match has finished but has not been closed yet — pressing it returns the server
+to the waiting state). They call the localhost-only console endpoints
+`/api/v1/start`, `/api/v1/pause`, `/api/v1/resume`, `/api/v1/stop`. In the
+waiting phase each connected human client in the player legend also gets a
+`✕` button that sends `POST /api/v1/remove` for that client — it disconnects
+the client and undoes its registration; once the match has started the server
+refuses removal (`409`). The removal also reserves the client's name until the
+match is fully restarted (`stop`), so a dropped client cannot re-register
+under it (`/join` answers a fatal `409`).
 
 ## Bots
 

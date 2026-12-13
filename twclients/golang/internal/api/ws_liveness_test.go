@@ -159,6 +159,11 @@ func TestOwnPingKeepsIdleConnectionAlive(t *testing.T) {
 // healthy connection closed by the server, so events are dropped with a
 // warning instead. The loop notices the gap through the HTTP state slice of
 // §6.1 rather than losing the connection.
+//
+// The drop is the OLDEST event, not the incoming one (§6.2/§19.2, same policy
+// as the C# channel's DropOldest): the loop acts on the newest state, so
+// keeping the tail of the stream is what preserves the usable information
+// (audit #223).
 func TestEventBufferOverflowKeepsConnectionAlive(t *testing.T) {
 	const sent = wsEventBuffer + 50
 
@@ -200,24 +205,43 @@ func TestEventBufferOverflowKeepsConnectionAlive(t *testing.T) {
 	// Let the pump hit the full buffer while nobody is reading.
 	time.Sleep(300 * time.Millisecond)
 
-	seen := 0
+	seen := []int{}
+	// The pump has to finish reading the whole burst before the surviving set
+	// is final, so an under-filled channel is retried until the deadline
+	// instead of being treated as the answer.
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		select {
-		case _, ok := <-conn.Events():
+		case evt, ok := <-conn.Events():
 			if !ok {
 				t.Fatalf("connection died on buffer overflow: %v", conn.Err())
 			}
-			seen++
+			seen = append(seen, evt.Turn)
+			continue
 		default:
-			if seen != wsEventBuffer {
-				t.Fatalf("saw %d events, want exactly the buffer size %d", seen, wsEventBuffer)
-			}
-			// The socket must still be usable after the drop.
-			if err := conn.SubmitAction(models.ActionMessage{Type: "ACTION", Turn: 1,
-				Actions: []models.Action{{Type: "pass"}}}); err != nil {
-				t.Fatalf("connection unusable after an overflow drop: %v", err)
-			}
-			return
 		}
+		if len(seen) < wsEventBuffer && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		if len(seen) != wsEventBuffer {
+			t.Fatalf("saw %d events, want exactly the buffer size %d", len(seen), wsEventBuffer)
+		}
+		// Drop-oldest: the survivors are the newest frames, so the stream
+		// ends with the last thing the server sent and starts where the
+		// dropped prefix ends.
+		if got, want := seen[len(seen)-1], sent-1; got != want {
+			t.Fatalf("last surviving event has turn %d, want %d — the newest frame was dropped", got, want)
+		}
+		if got, want := seen[0], sent-wsEventBuffer; got != want {
+			t.Fatalf("first surviving event has turn %d, want %d — the pump must drop the oldest events",
+				got, want)
+		}
+		// The socket must still be usable after the drop.
+		if err := conn.SubmitAction(models.ActionMessage{Type: "ACTION", Turn: 1,
+			Actions: []models.Action{{Type: "pass"}}}); err != nil {
+			t.Fatalf("connection unusable after an overflow drop: %v", err)
+		}
+		return
 	}
 }

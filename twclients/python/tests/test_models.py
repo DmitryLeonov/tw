@@ -1,7 +1,6 @@
 """Tests for model serialization and deserialization."""
 
 import json
-import pytest
 
 from client.models import (
     Action,
@@ -169,15 +168,11 @@ class TestObservation:
         assert obs.is_valid_coord(0, -1) is False
         assert obs.is_valid_coord(0, 40) is False
 
-    def test_get_adjacent_cells(self):
-        obs = Observation.from_json(self.SAMPLE_JSON)
-        cell = obs.cells[0]  # (0, 0)
-        adj = obs.get_adjacent_cells(cell)
-        # (0,0) has neighbors (−1,0), (1,0), (0,−1), (0,1)
-        # Only (1,0) is valid and in the cells list
-        assert len(adj) == 1
-        assert adj[0].x == 1
-        assert adj[0].y == 0
+    def test_no_non_toroidal_adjacency_helper(self):
+        """Audit #212: an N/S/E/W helper on the model was a trap for students —
+        the engine wraps the map, so it silently returned wrong neighbours on
+        the border. Adjacency with the wrap lives in the strategy."""
+        assert not hasattr(Observation, "get_adjacent_cells")
 
 
 # ------------------------------------------------------------------

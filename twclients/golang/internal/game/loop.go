@@ -194,7 +194,9 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 				// audit #138).
 				return obs, false, nil
 			}
-			time.Sleep(reconnectDelay)
+			if !sleepBackoff(ctx, reconnectDelay) {
+				return obs, false, ctx.Err()
+			}
 			continue
 		}
 		// Audit #90: the counter is NOT reset here. A server that accepts
@@ -250,8 +252,26 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 		}
 		// Backoff parity with the connect-failure path (#90): the
 		// "connection lost" path used to hammer the server.
-		time.Sleep(reconnectDelay)
+		if !sleepBackoff(ctx, reconnectDelay) {
+			return obs, false, ctx.Err()
+		}
 		// Continue to reconnect on next iteration.
+	}
+}
+
+// sleepBackoff waits out the reconnect backoff (§13.1.5) but returns early
+// when the context is cancelled: an uncancelled time.Sleep kept the process
+// alive for the whole delay after Ctrl+C, so a stop pressed during the
+// backoff looked like a hang (audit #215). It reports whether the wait
+// finished normally.
+func sleepBackoff(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -390,7 +410,8 @@ func isFatalJoinError(errStr string) bool {
 		strings.Contains(errStr, "game stopped") ||
 		strings.Contains(errStr, "match is full") ||
 		strings.Contains(errStr, "already registered") ||
-		strings.Contains(errStr, "game already started")
+		strings.Contains(errStr, "game already started") ||
+		strings.Contains(errStr, "removed by the operator")
 }
 
 // runOnConnection plays on a single WebSocket connection.
