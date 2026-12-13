@@ -270,3 +270,48 @@ func TestRemoveHTTP_RefusesAfterStart(t *testing.T) {
 		t.Error("the connection must still be owned by its generation after a 409")
 	}
 }
+
+// TestRemoveHTTP_ReservesNameUntilStop (audit #238): the removal reserves
+// the participant's name for the rest of the match — the dropped client's
+// reconnect re-join under the same name gets the fatal 409 verdict the
+// reference clients match (twclients/AGENTS §13.2) instead of registering
+// a fresh player. The full restart behind stop lifts the reservation.
+func TestRemoveHTTP_ReservesNameUntilStop(t *testing.T) {
+	srv := newLifecycleTestServer(t)
+
+	victim, err := srv.engine.Join("Clone")
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	rec := postRemove(t, srv, `{"player_id":"`+victim.ID+`"}`, "127.0.0.1:52000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	joinAs := func(name string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/join",
+			strings.NewReader(`{"name":"`+name+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Join(rec, req)
+		return rec
+	}
+
+	rec = joinAs("Clone")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("re-join under a reserved name: expected 409, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "removed by the operator") {
+		t.Errorf("the verdict must carry the fatal marker the reference clients match: %s", rec.Body.String())
+	}
+	// A different name is not affected — the reservation is per name.
+	if rec = joinAs("Other"); rec.Code != http.StatusCreated {
+		t.Errorf("an unreserved name must still register: got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// The full restart behind stop reopens registration for everyone.
+	srv.StopGame()
+	if rec = joinAs("Clone"); rec.Code != http.StatusCreated {
+		t.Errorf("after stop the reservation must be lifted: got %d: %s", rec.Code, rec.Body.String())
+	}
+}

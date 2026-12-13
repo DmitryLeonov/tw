@@ -30,6 +30,13 @@ type Engine struct {
 	results       []Result
 	roundStarted  time.Time
 
+	// reservedNames holds names the operator removed from the match
+	// (POST /api/v1/remove, audit #238). A reserved name cannot register
+	// again until the match is fully restarted — Reset clears the set —
+	// so a student who launched several client copies and had the extras
+	// dropped cannot sneak back in through a reconnect re-join.
+	reservedNames map[string]bool
+
 	// playerIDSeq counts every player ever registered in this process.
 	// Player IDs are taken from it instead of len(players)+1: RemovePlayer
 	// shrinks the roster, and deriving the next ID from its size handed a
@@ -139,6 +146,13 @@ func (e *Engine) Join(name string) (*Player, error) {
 		if existing.Name == name {
 			return nil, fmt.Errorf("player name %q already registered as %s", name, existing.ID)
 		}
+	}
+	// A name the operator removed from this match stays closed until the
+	// match is fully restarted (Reset). The wording carries the marker the
+	// reference clients treat as a fatal join verdict (twclients/AGENTS
+	// §13.2) — retrying is pointless while the reservation stands.
+	if e.reservedNames[name] {
+		return nil, fmt.Errorf("player name %q was removed by the operator — re-registration is closed until the match is restarted", name)
 	}
 	e.playerIDSeq++
 	id := fmt.Sprintf("p%02d", e.playerIDSeq)
@@ -777,6 +791,10 @@ func (e *Engine) Reset() {
 	e.pending = make(map[string]Action)
 	e.results = nil
 	e.roundStarted = time.Now()
+	// The full restart behind StopGame is the end of the operator removal
+	// window: names dropped from the previous match may register again
+	// (audit #238).
+	e.reservedNames = nil
 
 	// Recreate turnChanged channel (under e.mu, like every other access
 	// to it — audit #40). Waiters on the old channel get their close.
@@ -836,6 +854,24 @@ func (e *Engine) ClearTokens() {
 func (e *Engine) RemovePlayer(playerID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.removePlayerLocked(playerID, false)
+}
+
+// RemovePlayerReserved removes a participant like RemovePlayer and reserves
+// their name for the rest of the match: while the reservation stands, Join
+// rejects that name (audit #238). Only the operator's console removal uses
+// this — a WebSocket disconnect before the start (twserver/AGENTS §15.7)
+// must leave the name free, because there the student left on their own.
+// Reset (the full match restart behind StopGame) lifts every reservation.
+func (e *Engine) RemovePlayerReserved(playerID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.removePlayerLocked(playerID, true)
+}
+
+// removePlayerLocked is the single removal body shared by RemovePlayer and
+// RemovePlayerReserved; the caller holds e.mu.
+func (e *Engine) removePlayerLocked(playerID string, reserveName bool) bool {
 	p := e.players[playerID]
 	if p == nil {
 		return false
@@ -845,6 +881,12 @@ func (e *Engine) RemovePlayer(playerID string) bool {
 		delete(e.tokenToPlayer, p.Token)
 	}
 	delete(e.pending, playerID)
+	if reserveName {
+		if e.reservedNames == nil {
+			e.reservedNames = make(map[string]bool)
+		}
+		e.reservedNames[p.Name] = true
+	}
 	for _, c := range e.cells {
 		if c.Owner == playerID {
 			c.Owner = ""

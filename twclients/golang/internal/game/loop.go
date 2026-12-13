@@ -410,7 +410,8 @@ func isFatalJoinError(errStr string) bool {
 		strings.Contains(errStr, "game stopped") ||
 		strings.Contains(errStr, "match is full") ||
 		strings.Contains(errStr, "already registered") ||
-		strings.Contains(errStr, "game already started")
+		strings.Contains(errStr, "game already started") ||
+		strings.Contains(errStr, "removed by the operator")
 }
 
 // runOnConnection plays on a single WebSocket connection.

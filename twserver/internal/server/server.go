@@ -331,6 +331,11 @@ func (s *Server) ResumeHTTP(w http.ResponseWriter, r *http.Request) {
 // kept on purpose — territory, score and the chance to reconnect survive — so
 // removing one there would break the reconnect contract the clients rely on
 // (audit #237).
+//
+// The removal also reserves the participant's name for the rest of the match
+// (audit #238): a dropped client that reconnects and re-joins under the same
+// name gets a fatal 409, so an accidentally launched copy cannot sneak back
+// in. The reservation is lifted by the full restart behind stop.
 func (s *Server) RemoveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
@@ -379,7 +384,11 @@ func (s *Server) RemoveHTTP(w http.ResponseWriter, r *http.Request) {
 	// clientState entry, so DisconnectAndForget returns false and the player
 	// is not removed a second time.
 	connected := s.rounds.DropConnection(id)
-	s.engine.RemovePlayer(id)
+	// The reserved-name variant: the operator's removal closes the name for
+	// the rest of the match, so the dropped client's reconnect re-join gets
+	// a fatal 409 instead of registering a fresh player under the same
+	// name (audit #238).
+	s.engine.RemovePlayerReserved(id)
 	s.mu.Unlock()
 
 	// The removal resolves no turn, so without this the client would stay on

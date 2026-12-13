@@ -8,7 +8,7 @@ import logging
 import pytest
 
 from client.api import EVENT_TIMEOUT_SECONDS
-from client.game_loop import DISCONNECTED, FatalRejoinError, GameLoop
+from client.game_loop import DISCONNECTED, FatalRejoinError, GameLoop, _FATAL_JOIN_MARKERS
 from client.models import Action, Event, JoinResponse, Observation, PublicPlayer
 from main import setup_logging
 
@@ -121,6 +121,23 @@ def test_reconnect_retries_on_unexpected_join_error():
 
     assert result is DISCONNECTED
     assert api.connects == 0
+
+
+@pytest.mark.parametrize("marker", _FATAL_JOIN_MARKERS)
+def test_operator_removal_verdict_is_fatal(marker):
+    """AGENTS §13.2, audit #238: the server reserves the name of a client
+    the operator removed (twserver POST /api/v1/remove) until the match is
+    restarted, so its re-join verdict — matched by every marker below —
+    ends the client as FatalRejoinError (exit 1), not as a retryable loss."""
+    api = FakeApi(
+        state_raises=True,
+        join_error=f'join failed with status 409: {{"error":"player name \\"S\\\" '
+                   f'{marker} — re-registration is closed until the match is restarted"}}',
+    )
+    loop = DeadLoop(api_client=api, strategy=None)
+
+    with pytest.raises(FatalRejoinError):
+        asyncio.run(loop._reconnect())
 
 
 def test_reconnect_returns_sentinel_on_connect_failure():

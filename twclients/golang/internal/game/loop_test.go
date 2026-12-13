@@ -57,6 +57,9 @@ func TestIsFatalJoinError(t *testing.T) {
 		`match is full`,
 		`player name "bot" already registered as p1`,
 		`game already started — new players can join only before the start`,
+		// Audit #238: the operator's console removal reserves the name until
+		// the match is restarted — the re-join verdict will not lift.
+		`player name "S" was removed by the operator — re-registration is closed until the match is restarted`,
 	}
 	for _, msg := range fatal {
 		if !isFatalJoinError(msg) {

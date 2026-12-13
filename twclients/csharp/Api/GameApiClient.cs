@@ -204,7 +204,8 @@ public class GameApiClient : IDisposable
         message.Contains("game stopped") ||
         message.Contains("match is full") ||
         message.Contains("already registered") ||
-        message.Contains("game already started");
+        message.Contains("game already started") ||
+        message.Contains("removed by the operator");
 
     /// <summary>
     /// Establishes the WebSocket that carries the state channel and the

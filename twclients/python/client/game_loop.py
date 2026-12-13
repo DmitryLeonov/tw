@@ -53,12 +53,15 @@ RECONNECT_DELAY_SECONDS = 2.0
 # Join rejections the server will not lift for this match, so retrying is
 # pointless (AGENTS §13.2). "game stopped" is unreachable over HTTP today and
 # "registration is closed" is legacy, both matched for compatibility with
-# older servers (§13.2).
+# older servers (§13.2). "removed by the operator" is the reserved-name
+# verdict of a console removal — it stands until the match is restarted
+# (twserver/AGENTS §15.7, audit #238).
 _FATAL_JOIN_MARKERS = (
     "game stopped",
     "match is full",
     "already registered",
     "game already started",
+    "removed by the operator",
 )
 
 
