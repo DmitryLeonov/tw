@@ -445,25 +445,29 @@ func TestSnapshotHTML_MatchControlsStayHidden(t *testing.T) {
 // client (it connects over the network — a client is a bot of another kind,
 // not necessarily a person). The table is rebuilt in two places (normal
 // update and the sort re-render) and saved results snapshots use the very
-// same page, so the markup is pinned for all of them. The CSS classes and
-// the engine/API terminology (bot/human) stay untouched — glyphs are only
+// same page, so the markup is pinned for all of them. Audit #241: the glyph
+// stands on its own — the coloured badge background is gone (the glyph
+// carries the meaning now), and the legend puts the glyph BEFORE the name so
+// the icons line up vertically across rows of different name lengths. The
+// engine/API terminology (bot/human) stays untouched — glyphs are only
 // presentation.
 func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 	s := viewerPage(t)
 
-	badge := `<span class="badge ${isBot ? 'badge-bot' : 'badge-human'}">${isBot ? '💻' : '🌐'}</span>`
+	badge := `<td>${isBot ? '💻' : '🌐'}</td>`
 	if n := strings.Count(s, badge); n != 2 {
-		t.Errorf("the results table must render the glyph badge in both rebuild sites, got %d", n)
+		t.Errorf("the results table must render the bare glyph cell in both rebuild sites, got %d", n)
 	}
-	if !strings.Contains(s, "${escapeHtml(p.name || id)} ${isBot ? '💻' : '🌐'}") {
-		t.Error("the player legend must show the glyph instead of the (Bot)/(Human) word")
+	// Legend: swatch, glyph, name — the glyph precedes the name so it
+	// aligns vertically regardless of name length.
+	if !strings.Contains(s, `<span class="swatch" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || id)}`) {
+		t.Error("the player legend must put the glyph before the name")
 	}
 	if strings.Contains(s, "'Bot' : 'Human'") {
 		t.Error("the Bot/Human words must be gone from the page markup")
 	}
-	for _, class := range []string{".badge-bot {", ".badge-human {"} {
-		if !strings.Contains(s, class) {
-			t.Errorf("the badge colour rule %s must stay", class)
-		}
+	// The coloured badge is gone entirely — no badge markup, no CSS rules.
+	if strings.Contains(s, "badge") {
+		t.Error("the badge wrapper and its colour rules must be gone (audit #241)")
 	}
 }

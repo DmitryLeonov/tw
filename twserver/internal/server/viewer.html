@@ -213,15 +213,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .badge {
-    display: inline-block;
-    padding: 1px 5px;
-    border-radius: 3px;
-    font-size: 10px;
-  }
-  .badge-bot { background: #4a148c; color: #e1bee7; }
-  .badge-human { background: #1b5e20; color: #c8e6c9; }
-
   /* History */
   #history-list { list-style: none; }
   #history-list li {
@@ -703,7 +694,7 @@
       tr.innerHTML = `
         <td>${p.territory || 0}</td>
         <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
-        <td><span class="badge ${isBot ? 'badge-bot' : 'badge-human'}">${isBot ? '💻' : '🌐'}</span></td>
+        <td>${isBot ? '💻' : '🌐'}</td>
         <td>${p.score}</td>
         <td>${p.energy || 0}</td>
         <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
@@ -724,7 +715,7 @@
       const isBot = botIds.has(id);
       const div = document.createElement('div');
       div.className = 'player-color';
-      div.innerHTML = `<span class="swatch" style="background:${color}"></span>${escapeHtml(p.name || id)} ${isBot ? '💻' : '🌐'}`;
+      div.innerHTML = `<span class="swatch" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || id)}`;
       // Remove-client cross (audit #237): only for human clients, only while
       // the match has not started, and only on a live loopback page — the
       // endpoint refuses everyone else. Built as an element rather than
@@ -946,7 +937,7 @@
         tr.innerHTML = `
           <td>${p.territory || 0}</td>
           <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
-          <td><span class="badge ${isBot ? 'badge-bot' : 'badge-human'}">${isBot ? '💻' : '🌐'}</span></td>
+          <td>${isBot ? '💻' : '🌐'}</td>
           <td>${p.score}</td>
           <td>${p.energy || 0}</td>
           <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
