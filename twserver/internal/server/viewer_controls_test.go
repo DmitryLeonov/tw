@@ -437,3 +437,33 @@ func TestSnapshotHTML_MatchControlsStayHidden(t *testing.T) {
 		t.Error("the embedded state block must precede the page script")
 	}
 }
+
+// TestViewerHTML_TypeBadgeGlyphs: the results table and the player legend
+// mark participants with glyphs instead of the words Bot/Human (audit #240).
+// The pair is chosen by where the player runs, not by who types: 💻 for a
+// built-in bot (it lives inside the server process), 🌐 for an external
+// client (it connects over the network — a client is a bot of another kind,
+// not necessarily a person). The table is rebuilt in two places (normal
+// update and the sort re-render) and saved results snapshots use the very
+// same page, so the markup is pinned for all of them. The CSS classes and
+// the engine/API terminology (bot/human) stay untouched — glyphs are only
+// presentation.
+func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
+	s := viewerPage(t)
+
+	badge := `<span class="badge ${isBot ? 'badge-bot' : 'badge-human'}">${isBot ? '💻' : '🌐'}</span>`
+	if n := strings.Count(s, badge); n != 2 {
+		t.Errorf("the results table must render the glyph badge in both rebuild sites, got %d", n)
+	}
+	if !strings.Contains(s, "${escapeHtml(p.name || id)} ${isBot ? '💻' : '🌐'}") {
+		t.Error("the player legend must show the glyph instead of the (Bot)/(Human) word")
+	}
+	if strings.Contains(s, "'Bot' : 'Human'") {
+		t.Error("the Bot/Human words must be gone from the page markup")
+	}
+	for _, class := range []string{".badge-bot {", ".badge-human {"} {
+		if !strings.Contains(s, class) {
+			t.Errorf("the badge colour rule %s must stay", class)
+		}
+	}
+}
