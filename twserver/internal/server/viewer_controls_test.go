@@ -209,9 +209,10 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 		"if (phase === 'playing') return { path: '/api/v1/pause', glyph: '⏸', label: 'Pause' };",
 		"if (phase === 'paused') return { path: '/api/v1/resume', glyph: '⏯', label: 'Resume' };",
 		"actionBtn.disabled = commandInFlight || !action;",
-		"actionBtn.textContent = action.glyph;",
-		"const live = phase === 'playing' || phase === 'paused' || phase === 'stopped';",
-		"stopBtn.disabled = commandInFlight || !live;",
+		"actionBtn.textContent = shownAction.glyph;",
+		"const shownAction = action || ACTION_DEFAULT;",
+		"stopBtn.disabled = commandInFlight || !stop;",
+		"const shownStop = stop || STOP_DEFAULT;",
 		"fetch(path, { method: 'POST' })",
 	} {
 		if !strings.Contains(s, want) {
@@ -232,6 +233,75 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 	// The refusal of a rejected command is reported to the operator.
 	if !strings.Contains(s, "res.body.error") {
 		t.Error("viewer.html must show the server's refusal text next to the buttons")
+	}
+}
+
+// TestViewerHTML_StopButtonGlyphFollowsPhase (audit #236): while the match is
+// running the second button stops it (⏹). After a regular finish the match is
+// already over, and pressing the button only closes it and reopens the
+// registration window — so in the "stopped" phase the same command is shown as
+// a restart (↻). The command itself must not change: it stays POST /api/v1/stop,
+// because the server, not the page, owns the lifecycle.
+func TestViewerHTML_StopButtonGlyphFollowsPhase(t *testing.T) {
+	s := viewerPage(t)
+
+	start := strings.Index(s, "function stopAction(phase) {")
+	if start < 0 {
+		t.Fatal("viewer.html has no stopAction mapping")
+	}
+	body := s[start:]
+	if end := strings.Index(body, "\n  }"); end >= 0 {
+		body = body[:end]
+	}
+
+	for _, want := range []string{
+		"if (phase === 'playing' || phase === 'paused')",
+		"return { glyph: '⏹', title: 'Stop match' };",
+		"if (phase === 'stopped')",
+		"return { glyph: '↻',",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("stopAction is missing %q", want)
+		}
+	}
+	// Nothing to stop before the match has started.
+	if !strings.Contains(body, "return null;") {
+		t.Error("stopAction must offer no command outside a started match")
+	}
+
+	// The glyph and the description are applied to the button, and the command
+	// stays the stop endpoint whatever the glyph says.
+	for _, want := range []string{
+		"stopBtn.textContent = shownStop.glyph;",
+		"stopBtn.title = shownStop.title;",
+		`stopBtn.setAttribute('aria-label', shownStop.title);`,
+		"const STOP_DEFAULT = { glyph: '⏹', title: 'Stop match' };",
+		"const ACTION_DEFAULT = { glyph: '▶', title: 'Start match' };",
+		"stopBtn.addEventListener('click', () => sendCommand('/api/v1/stop'));",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("viewer.html is missing the stop button rule %q", want)
+		}
+	}
+
+	// A button with no command in the current phase falls back to its neutral
+	// glyph instead of keeping the previous phase's symbol: a ↻ left sitting in
+	// the registration window would advertise a match that is not there.
+	update := strings.Index(s, "function updateMatchControls() {")
+	if update < 0 {
+		t.Fatal("viewer.html has no updateMatchControls")
+	}
+	body = s[update:]
+	if end := strings.Index(body, "\n  }"); end >= 0 {
+		body = body[:end]
+	}
+	for _, want := range []string{
+		"const shownAction = action || ACTION_DEFAULT;",
+		"const shownStop = stop || STOP_DEFAULT;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("updateMatchControls is missing the neutral glyph fallback %q", want)
+		}
 	}
 }
 

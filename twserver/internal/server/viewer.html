@@ -559,6 +559,26 @@
     return null;
   }
 
+  // The stop button in "stopped" closes a match that is already over, and the
+  // server returns to the registration window — that reads as a restart (↻)
+  // rather than a stop (⏹), even though the command is the same
+  // (audit #236).
+  function stopAction(phase) {
+    if (phase === 'playing' || phase === 'paused') {
+      return { glyph: '⏹', title: 'Stop match' };
+    }
+    if (phase === 'stopped') {
+      return { glyph: '↻', title: 'Close the finished match and return to the waiting state' };
+    }
+    return null;
+  }
+
+  // Neutral look of a button whose current phase has no command for it: a
+  // disabled button must not keep the glyph of the previous phase, or a ↻
+  // would sit in the registration window claiming a match that is not there.
+  const ACTION_DEFAULT = { glyph: '▶', title: 'Start match' };
+  const STOP_DEFAULT = { glyph: '⏹', title: 'Stop match' };
+
   function updateMatchControls() {
     const phase = currentPhase();
     // A phase change makes an earlier refusal message meaningless.
@@ -566,16 +586,20 @@
     lastPhase = phase;
 
     const action = phaseAction(phase);
+    const shownAction = action || ACTION_DEFAULT;
     actionBtn.disabled = commandInFlight || !action;
-    if (action) {
-      actionBtn.textContent = action.glyph;
-      actionBtn.title = action.label + ' match';
-      actionBtn.setAttribute('aria-label', action.label + ' match');
-    }
+    actionBtn.textContent = shownAction.glyph;
+    actionBtn.title = shownAction.title;
+    actionBtn.setAttribute('aria-label', shownAction.title);
+
     // Stop applies to any match that has started, including the finished one
     // waiting for the operator to close it.
-    const live = phase === 'playing' || phase === 'paused' || phase === 'stopped';
-    stopBtn.disabled = commandInFlight || !live;
+    const stop = stopAction(phase);
+    const shownStop = stop || STOP_DEFAULT;
+    stopBtn.disabled = commandInFlight || !stop;
+    stopBtn.textContent = shownStop.glyph;
+    stopBtn.title = shownStop.title;
+    stopBtn.setAttribute('aria-label', shownStop.title);
   }
 
   function sendCommand(path) {
