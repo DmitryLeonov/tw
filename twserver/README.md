@@ -156,8 +156,10 @@ When `bots_enabled` is true, `POST /api/v1/start` registers bots to fill the fre
 slots (`max_players − registered clients`). Bots are created with rotating
 strategies and unique seeds (base=42). Bots never start on server startup —
 the agent list is rebuilt on every match start, so each match begins with
-fresh RNG streams. Board size is capped: `width`/`height` must not exceed 100
-(the full board travels over WebSocket as one frame).
+fresh RNG streams. Board size is clamped by the engine: `width`/`height`
+outside 10…100 are corrected to the bound (the full board travels over
+WebSocket as one frame, and 100×100 keeps that frame inside every client's
+read limit).
 
 ```json
 {

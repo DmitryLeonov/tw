@@ -489,7 +489,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 
 **Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_DELAY_SECONDS` (длительность хода в секундах; переопределяет `turn_delay` из config.json; прежнее имя `TURN_TIMEOUT_SECONDS` не читается).
 
-`width`/`height` — размер поля: значение `<= 0` получает дефолт 40, значение выше 100 отклоняется при старте ошибкой. Полная карта отправляется клиентам по WebSocket одним кадром OBSERVATION, и потолок держит этот кадр внутри минимального клиентского лимита приёма (1 MiB — дефолт `max_size` у Python).
+`width`/`height` — размер поля: значение `<= 0` получает дефолт 40, дальше за границы диапазона 10…100 его клампит `NewEngine` (нижняя граница 10 — минимум стартовых позиций, верхняя 100 — потолок кадра OBSERVATION). Полная карта отправляется клиентам по WebSocket одним кадром OBSERVATION, и потолок держит этот кадр внутри минимального клиентского лимита приёма (1 MiB — дефолт `max_size` у Python).
 
 ### 6.2 Клиенты
 
@@ -563,7 +563,7 @@ cd twserver && go test -race -v ./...
 
 | Файл | Что тестирует |
 |------|--------------|
-| `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver, неповторяемость player ID, спавн после `RemovePlayer` не занимает базу живого игрока, нижняя граница карты: `width`/`height` < 10 поднимаются до 10, а не подменяются дефолтом 40 |
+| `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver, неповторяемость player ID, спавн после `RemovePlayer` не занимает базу живого игрока, границы карты: `width`/`height` < 10 поднимаются до 10, а не подменяются дефолтом 40, и > 100 снижаются до 100 (кламп, а не отказ при старте) |
 | `event_wire_test.go` | wire-форма поля `turn` в событиях: для хода 0 поле отсутствует, отсутствующее поле читается как ход 0 |
 | `game/join_name_test.go` | ограничение длины имени и отсев управляющих символов самим движком, а не только REST-обработчиком |
 | `game/reserved_name_test.go` | резервирование имени при операторском удалении: `RemovePlayerReserved` отказывает имени в `Join` с фатальным маркером `removed by the operator`, `Reset` снимает резерв, обычный `RemovePlayer` имени не резервирует, кириллическое имя резервируется по байтам, вердикт резерва отличается от `already registered` |
@@ -581,7 +581,7 @@ cd twserver && go test -race -v ./...
 | `routes_test.go` | `Server.Handler()`: неизвестный `/api/v1/*` → JSON 404, приоритет зарегистрированных маршрутов |
 | `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op, `results` — одна запись результата на матч и таблица без файла на середине матча, `quit` выполняет shutdown-хук после остановки игры |
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
-| `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, потолок `width`/`height` = 100 (граница и превышение), relative/absolute paths |
+| `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, `width`/`height` проходят в движок без отказа (кламп 10…100 — зона `NewEngine`), relative/absolute paths |
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown; откат при сбое регистрации (имя с control-символом) и пропуск только занятого имени без отката состава |
 | `bot_rebuild_test.go` | пересборка списка агентов фабрикой на каждом старте матча (свежие объекты и RNG между матчами), прод-проводка `NewWithConfig` |
 | `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка, buildViewerState, client removal, фазы матча `waiting → playing → paused → stopped → waiting` и их поле `phase`, `NotifyChange` вне очереди будит SSE-трансляцию |

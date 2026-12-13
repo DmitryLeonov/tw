@@ -267,7 +267,7 @@ under it (`/join` answers a fatal `409`).
 
 ## Bots
 
-The server auto-generates bots when `bots_enabled` is true in `twserver/config.json`. Bots are created with rotating strategies and unique seeds (base=42). The agent list is rebuilt on every match start, so each match begins with fresh RNG streams. Board size is capped: `width`/`height` must not exceed 100 (the full board travels over WebSocket as one frame).
+The server auto-generates bots when `bots_enabled` is true in `twserver/config.json`. Bots are created with rotating strategies and unique seeds (base=42). The agent list is rebuilt on every match start, so each match begins with fresh RNG streams. Board size is clamped by the engine: `width`/`height` outside 10…100 are corrected to the bound (the full board travels over WebSocket as one frame).
 
 ```json
 {
