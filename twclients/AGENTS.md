@@ -609,7 +609,9 @@ Log file: `logs_dir/player_name.log`.
 разрыва (audit #47, audit #145). Фактические строки ошибок
 `Join` от сервера: `match is full`, `player name "..." already registered
 as ...`, `game already started — new players can join only before the
-start` (см. api-spec §3). Строка `game stopped — restart to play again`
+start`, `player name "..." was removed by the operator — re-registration
+is closed until the match is restarted` (имя зарезервировано операторским
+удалением `remove` до перезапуска матча — api-spec §17; audit #238; см. api-spec §3). Строка `game stopped — restart to play again`
 по HTTP недостижима (guard сервера перед `Join` отвечает `game already
 started` — audit #155), строка `registration is closed` — legacy; обе
 клиенты матчат защитно, для совместимости со старыми версиями сервера

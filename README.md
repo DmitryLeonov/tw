@@ -161,7 +161,7 @@ tw/
 | `POST` | `/api/v1/stop` | Stop the game, reset state, disconnect all clients |
 | `POST` | `/api/v1/pause` | Pause the game (stop turn processing) |
 | `POST` | `/api/v1/resume` | Resume the game (restart turn processing) |
-| `POST` | `/api/v1/remove` | Disconnect a registered client and undo its registration (`{"player_id":"pNN"}`, only before the game starts) |
+| `POST` | `/api/v1/remove` | Disconnect a registered client and undo its registration (`{"player_id":"pNN"}`, only before the game starts; its name stays reserved until `stop`) |
 
 Control endpoints (`start`/`stop`/`pause`/`resume`/`remove`) are restricted to
 localhost: requests from any other host get `403 forbidden — console commands
@@ -261,7 +261,9 @@ to the waiting state). They call the localhost-only console endpoints
 waiting phase each connected human client in the player legend also gets a
 `✕` button that sends `POST /api/v1/remove` for that client — it disconnects
 the client and undoes its registration; once the match has started the server
-refuses removal (`409`).
+refuses removal (`409`). The removal also reserves the client's name until the
+match is fully restarted (`stop`), so a dropped client cannot re-register
+under it (`/join` answers a fatal `409`).
 
 ## Bots
 
