@@ -471,3 +471,45 @@ func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 		t.Error("the badge wrapper and its colour rules must be gone (audit #241)")
 	}
 }
+
+// TestViewerHTML_ResultsTableColumns: column layout of the results table
+// (audit #242). The observer-facing columns are territory, name, type,
+// energy, status — Score is hidden (it carries little information for an
+// observer; the API state keeps the field). Headers are centered; numeric
+// cells align right, glyph cells center. The Territory and Energy headers
+// are single glyphs (🚩, ⚡) with a title tooltip so the meaning survives.
+func TestViewerHTML_ResultsTableColumns(t *testing.T) {
+	s := viewerPage(t)
+
+	if !strings.Contains(s, `<th data-sort="territory" title="Territory">🚩 ↓</th>`) {
+		t.Error("the Territory header must be the flag glyph with a tooltip")
+	}
+	if !strings.Contains(s, `<th data-sort="energy" title="Energy">⚡</th>`) {
+		t.Error("the Energy header must be the lightning glyph with a tooltip")
+	}
+	if strings.Contains(s, `data-sort="score"`) {
+		t.Error("the Score column must be hidden from the results table")
+	}
+	if strings.Contains(s, "<td>${p.score}</td>") {
+		t.Error("score cells must be gone from both rebuild sites")
+	}
+	if n := strings.Count(s, "<td>${p.territory || 0}</td>"); n != 2 {
+		t.Errorf("territory cells must exist in both rebuild sites, got %d", n)
+	}
+
+	// Alignment: every header centered (the block starts with the rule),
+	// numeric columns right, glyph columns center.
+	if !strings.Contains(s, "#players-table th {\n    text-align: center;") {
+		t.Error("table headers must be centered")
+	}
+	for _, rule := range []string{
+		"#players-table td:nth-child(1) { text-align: right; }",  // territory
+		"#players-table td:nth-child(3) { text-align: center; }", // type
+		"#players-table td:nth-child(4) { text-align: right; }",  // energy
+		"#players-table td:nth-child(5) { text-align: center; }", // status
+	} {
+		if !strings.Contains(s, rule) {
+			t.Errorf("missing alignment rule %q", rule)
+		}
+	}
+}

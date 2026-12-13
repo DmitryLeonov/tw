@@ -185,7 +185,7 @@
     font-size: 11px;
   }
   #players-table th {
-    text-align: left;
+    text-align: center;
     padding: 4px 6px;
     background: var(--bg);
     color: #888;
@@ -213,6 +213,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* Column alignment (audit #242): numbers read against the right edge,
+     glyph columns sit centered under their centered headers. Column order
+     is fixed by the thead and both row rebuilds: territory, name, type,
+     energy, status (the score column is hidden from the observer). */
+  #players-table td:nth-child(1) { text-align: right; }
+  #players-table td:nth-child(3) { text-align: center; }
+  #players-table td:nth-child(4) { text-align: right; }
+  #players-table td:nth-child(5) { text-align: center; }
   /* History */
   #history-list { list-style: none; }
   #history-list li {
@@ -323,11 +331,10 @@
           <table id="players-table">
             <thead>
               <tr>
-                <th data-sort="territory">Territory ↓</th>
+                <th data-sort="territory" title="Territory">🚩 ↓</th>
                 <th data-sort="name">Name</th>
                 <th>Type</th>
-                <th data-sort="score">Score</th>
-                <th data-sort="energy">Energy</th>
+                <th data-sort="energy" title="Energy">⚡</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -695,7 +702,6 @@
         <td>${p.territory || 0}</td>
         <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
         <td>${isBot ? '💻' : '🌐'}</td>
-        <td>${p.score}</td>
         <td>${p.energy || 0}</td>
         <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
       `;
@@ -938,7 +944,6 @@
           <td>${p.territory || 0}</td>
           <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
           <td>${isBot ? '💻' : '🌐'}</td>
-          <td>${p.score}</td>
           <td>${p.energy || 0}</td>
           <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
         `;
