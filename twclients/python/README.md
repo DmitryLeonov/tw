@@ -275,8 +275,14 @@ await client.submit_action(msg)
 ### Connection Refused
 
 ```
-Connection error: Connection refused
+22:34:39 [INFO] client.api: Registering player: Tester
+22:34:39 [ERROR] territory_wars: Registration failed: [Errno 111] Connection refused
 ```
+
+Every line the client writes goes through `logging` in the format
+`HH:MM:SS [LEVEL] logger: message`, so the samples below carry that prefix.
+At the default `INFO` level `httpx` also logs each HTTP request it makes.
+The client exits with code 1.
 
 **Fix**: Ensure the server is running:
 ```bash
@@ -288,7 +294,10 @@ go build -o bin/twserver ./cmd/server/
 ### Token Unauthorized
 
 ```
-Unauthorized: token invalid or expired
+22:35:00 [WARNING] client.game_loop: Connection lost — attempting recovery
+22:35:00 [INFO] client.game_loop: State check failed (token invalidated?) observation failed with status 401: unauthorized
+22:35:00 [INFO] client.api: Registering player: PyTester
+22:35:00 [INFO] client.game_loop: Re-joined and reconnected to WebSocket
 ```
 
 **Fix**: Re-register with `POST /api/v1/join` to get a new token — the client
@@ -302,7 +311,7 @@ that still works is reused, a rejected one triggers a re-join.
 The client logs the server verdict on the `ERROR` event:
 
 ```
-ERROR Server error: not enough energy
+22:35:01 [ERROR] client.game_loop: Server error: not enough energy
 ```
 
 Rejection reasons come from the server:
@@ -318,7 +327,7 @@ A rejected action costs the turn; the loop does not resubmit it.
 ### Event Stream Goes Silent
 
 ```
-Event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait (turn 7)
+22:35:04 [INFO] client.game_loop: Event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait (turn 7)
 ```
 
 **Fix**: Nothing — this is the fallback of the protocol, not an error. After 10 s
@@ -331,7 +340,7 @@ If the snapshot request itself fails, the connection is half-open (the TCP
 socket looks alive but brings nothing):
 
 ```
-Event stream silent and state check failed: <error>
+22:35:06 [WARNING] client.game_loop: Event stream silent and state check failed: timed out
 ```
 
 **Fix**: Also nothing — the client treats it as a lost connection and runs the
@@ -341,7 +350,7 @@ one, then reconnect.
 ### Strategy Not Found
 
 ```
-Unknown strategy: foo
+22:35:28 [ERROR] territory_wars: Unknown strategy: foo. Available: ['simple', 'aggressive']
 ```
 
 **Fix**: Use `simple` or `aggressive`, or add your strategy to `build_strategy()`.

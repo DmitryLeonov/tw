@@ -41,13 +41,12 @@ Engine — единственный источник истины о состо�
 | `Join(name string) (*Player, error)` | Регистрация игрока, возвращает ID + Token |
 | `Authenticate(token string) (*Player, bool)` | Идентификация по токену |
 | `SetConnected(playerID string, connected bool)` | Обновление статуса подключения |
-| `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока |
+| `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока; включает допустимые цели действий (`expand_targets`/`attack_targets`/`fortify_targets`) — вычислители целей в движке неэкспортированные, публичный контракт — сами списки в Observation |
 | `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия с валидацией (ресурсы, координаты, допустимость); только ставит действие в очередь текущего хода, ход не разрешает; результат — `SubmitResult` |
 | `BeginRound()` | Отмечает начало раунда: обновляет метку `roundStarted` (первый ход получает полное окно `TurnDelay`); действия не трогает |
 | `ResolveExpiredTurn() bool` | Единственный путь, продвигающий ход: разрешает ход, если он прожил полное окно `TurnDelay` (незавершённые игроки просто не участвуют); раньше окна отказывает |
 | `RemainingTurnWindow() time.Duration` | Остаток окна текущего хода по часам движка (не отрицательный); нужен event loop для перезапуска таймера, сработавшего раньше окна |
 | `ResumeRoundClock(pausedFor time.Duration) time.Duration` | Возобновление часов хода после паузы, возвращает остаток окна |
-| `ExpandTargets/AttackTargets/FortifyTargets(playerID string) []Point` | Допустимые цели действий (публичный контракт Observation) |
 | `Leaderboard() []PublicPlayer` | Публичные снимки игроков |
 | `Status() Status` | Статус матча (типизированная JSON-форма) |
 | `Turn() int` | Текущий ход |
@@ -59,8 +58,7 @@ Engine — единственный источник истины о состо�
 | `Config() Config` | Конфигурация движка |
 | `Players() map[string]*Player` | Внутренние игроки (только пакет server/bots, не JSON) |
 | `Reset()` | Сброс состояния |
-| `ResetStopped()` | Сброс флага остановки |
-| `SetStopped(v bool)` | Флаг «матч остановлен» (закрывает регистрацию) |
+| `ResetStopped()` | Сброс флага остановки (флаг «матч остановлен» внутренний, наружу больше ничего не отдаётся) |
 | `ClearTokens()` | Инвалидация всех токенов |
 | `RemovePlayer(playerID string) bool` | Удаление игрока |
 | `RemovePlayerReserved(playerID string) bool` | Удаление с резервированием имени до `Reset` (операторский `remove`) |
@@ -95,7 +93,7 @@ Engine — единственный источник истины о состо�
 6. `turnChanged` channel пересоздаётся после каждого разрешения хода.
 7. `Config.Mark(territory)` — единственное правило итоговой оценки:
    округление `territory` по `MarkRate`, кламп `[0, MarkThreshold]`;
-   слой вывода (RoundManager.printResults) не пересчитывает оценку.
+   слой вывода (RoundManager.resultsText / PrintResults) не пересчитывает оценку.
 
 ### 3.2 RoundManager
 
@@ -315,7 +313,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 реальную защиту даёт проверка `isLocalhost` в обработчиках HTTP-сервера (§3.3).
 
 В простом списке участников поверх карты (легенда) рядом с каждым
-подключённым не-ботом показывается крестик `✕` — `POST /api/v1/remove` с
+зарегистрированным не-ботом показывается крестик `✕` — `POST /api/v1/remove` с
 `player_id` клиента. Он появляется только в фазе `waiting` и
 только там, где включены кнопки управления (живая страница + loopback):
 после старта матча состав участников заморожен контрактом реконнекта, и

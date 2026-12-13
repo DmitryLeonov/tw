@@ -137,12 +137,20 @@ go build -o bin/twclient ./cmd/client/
 ```
 ./bin/twclient --help
 
-Flags:
-  --config string    Path to config JSON file (default "config.json")
-  --log-level string Log level: DEBUG, INFO, WARN, WARNING, ERROR
-  --name string      Player name
-  --server string    Game server URL (e.g. http://localhost:8080)
+Usage of client:
+  -config string
+    	Path to config JSON file (default "config.json")
+  -log-level string
+    	Log level: DEBUG, INFO, WARN, WARNING, ERROR
+  -name string
+    	Player name
+  -server string
+    	Game server URL (e.g. http://localhost:8080)
 ```
+
+The usage text comes from the standard `flag` package, so it lists the
+single-dash form; the package accepts `-name` and `--name` alike, and the
+examples above use the double-dash form.
 
 `run.sh` / `run.cmd` launch the built binary (build it with `build.sh` /
 `build.cmd`) and accept the same option set: `--name`, `--config`, `--log-level`;
@@ -319,8 +327,13 @@ not play an algorithm the configuration did not ask for.
 ### Connection Refused
 
 ```
-Error: join request failed: Post "http://localhost:8080/api/v1/join": dial tcp 127.0.0.1:8080: connect: connection refused
+level=INFO  msg="registering player" name=Tester http_timeout=10s
+level=ERROR msg="failed to join game" error="join request failed: Post \"http://localhost:8080/api/v1/join\": dial tcp 127.0.0.1:8080: connect: connection refused"
 ```
+
+Every line the client writes is a `log/slog` text record, so in a real log each
+one also carries a leading `time=…` stamp; the samples below leave it out. The
+client exits with code 1.
 
 **Fix**: Make sure the game server is running:
 
@@ -333,7 +346,9 @@ go build -o bin/twserver ./cmd/server/
 ### Unauthorized Error
 
 ```
-Error: observation failed with status 401: unauthorized
+level=WARN msg="connection lost, will reconnect" error="websocket: close 1005 (no status)"
+level=INFO msg="state check failed, re-joining game with fresh token" error="unauthorized: check your token"
+level=INFO msg="re-joined game" player_id=p02
 ```
 
 **Fix**: Your token was invalidated (the server does that on `StopGame`). The
@@ -347,7 +362,7 @@ opposite case: a designed stop with code 0.
 ### Stale Turn Error
 
 ```
-stale turn: current turn is 5
+level=ERROR msg="server rejected action" message="stale turn: current turn is 5" turn=4
 ```
 
 **Fix**: The server rejected your action because the turn had already advanced.
