@@ -540,8 +540,9 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	}
 	// The Status header carries no word: the cells are self-describing
 	// glyphs and the column is not sortable, so only the tooltip keeps the
-	// name available.
-	if !strings.Contains(s, `<th title="Status"></th>`) {
+	// name available (the id lets snapshot mode rename it to Alive — see
+	// TestSnapshotRecordStatusIsAliveNotConnection).
+	if !strings.Contains(s, `<th id="status-head" title="Status"></th>`) {
 		t.Error("the Status header must be an empty cell with a tooltip")
 	}
 	if strings.Contains(s, ">Status</th>") {

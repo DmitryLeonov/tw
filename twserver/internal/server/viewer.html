@@ -342,7 +342,7 @@
                 <th data-sort="name">Player</th>
                 <th data-sort="territory" title="Territory">↓ 🚩</th>
                 <th data-sort="energy" title="Energy">⚡</th>
-                <th title="Status"></th>
+                <th id="status-head" title="Status"></th>
               </tr>
             </thead>
             <tbody id="players-body"></tbody>
@@ -371,6 +371,15 @@
   ];
 
   // --- State ---
+  // Snapshot mode (the file was written by the server as a match record):
+  // the page renders the frozen state and never connects. The results
+  // snapshot must not show per-client connection glyphs — at save time the
+  // server has already closed the outbound queues after game over, so the
+  // connected flags race the socket teardown and the frozen picture
+  // (🔴 for whoever disconnected first) describes teardown order, not the
+  // match. In snapshot mode the status column carries the same fact as the
+  // Alive column of the text record: alive or eliminated.
+  const isSnapshot = !!window.SNAPSHOT;
   let gameState = null;
   let playerColors = {};
   let playerNameMap = {};
@@ -395,6 +404,7 @@
   const gameStatusEl = document.getElementById('game-status');
   const statusDot = document.getElementById('status-dot');
   const statusText = document.getElementById('status-text');
+  const statusHeadEl = document.getElementById('status-head');
   const ciPos = document.getElementById('ci-pos');
   const ciOwner = document.getElementById('ci-owner');
   const ciType = document.getElementById('ci-type');
@@ -737,7 +747,7 @@
         <td><span class="player-dot" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || p.id)}</td>
         <td>${p.territory || 0}</td>
         <td>${p.energy || 0}</td>
-        <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
+        <td>${p.eliminated ? '❌' : (isSnapshot || p.connected ? '🟢' : '🔴')}</td>
       `;
       playersBody.appendChild(tr);
     }
@@ -996,6 +1006,9 @@
     if (gameState) gameState.history = window.SNAPSHOT.history || [];
     statusDot.className = 'disconnected';
     statusText.textContent = 'Snapshot';
+    // The status column of the record shows Alive (🟢/❌), not the live
+    // connection glyph — name the header for what the record actually shows.
+    statusHeadEl.title = 'Alive';
     render();
   } else {
     // Live mode: offer the match-control buttons only to a page loaded from a

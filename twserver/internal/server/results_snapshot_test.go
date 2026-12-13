@@ -217,3 +217,31 @@ func TestSnapshotRecordShowsStoppedPhase(t *testing.T) {
 		t.Error("snapshot payload does not carry the stopped phase")
 	}
 }
+
+// TestSnapshotRecordStatusIsAliveNotConnection pins the status column of the
+// HTML match record (user request 14.12.2026). At save time the server has
+// already closed the outbound queues after game over, so the connected flags
+// race the socket teardown — clients that unwind faster show 🔴 while slower
+// ones still show 🟢, and the frozen picture describes teardown order, not
+// the match. The record must therefore show the same fact as the Alive
+// column of the text record: 🟢 alive / ❌ eliminated. The live page keeps
+// the three-state glyph (🟢/🔴/❌) — connection state is meaningful there.
+func TestSnapshotRecordStatusIsAliveNotConnection(t *testing.T) {
+	page := viewerPage(t)
+
+	for _, want := range []string{
+		"const isSnapshot = !!window.SNAPSHOT;",
+		"p.eliminated ? '❌' : (isSnapshot || p.connected ? '🟢' : '🔴')",
+		`<th id="status-head" title="Status"></th>`,
+		"statusHeadEl.title = 'Alive';",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("viewer.html is missing the snapshot status rule %q", want)
+		}
+	}
+
+	// The ungated cell would read the live connection flag in the record.
+	if strings.Contains(page, "p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')") {
+		t.Error("viewer.html renders the status cell from the connection flag without the snapshot gate")
+	}
+}
