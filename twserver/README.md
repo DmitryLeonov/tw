@@ -154,7 +154,10 @@ match is fully restarted (`stop`): re-registering under it gets a fatal `409`.
 
 When `bots_enabled` is true, `POST /api/v1/start` registers bots to fill the free
 slots (`max_players − registered clients`). Bots are created with rotating
-strategies and unique seeds (base=42). Bots never start on server startup.
+strategies and unique seeds (base=42). Bots never start on server startup —
+the agent list is rebuilt on every match start, so each match begins with
+fresh RNG streams. Board size is capped: `width`/`height` must not exceed 100
+(the full board travels over WebSocket as one frame).
 
 ```json
 {
