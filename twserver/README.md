@@ -117,6 +117,12 @@ http://localhost:8080/viewer
 
 It uses Server-Sent Events (SSE) at `/api/v1/viewer/events` to stream game state updates.
 
+The `Status` field shows the match phase supplied by the server:
+`Waiting` (registration window, match not started), `Playing`, `Paused`
+(operator paused the running match) and `Stopped` (the match reached its end
+but the operator has not stopped it yet; after `stop` the phase is `Waiting`
+again).
+
 ## Game rules in this prototype
 
 - Map: 40 × 40, toroidal (coordinates wrap around)

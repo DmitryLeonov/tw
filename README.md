@@ -248,6 +248,9 @@ Real-time map viewer: `http://localhost:8080/viewer`
 
 Uses Server-Sent Events (SSE) at `/api/v1/viewer/events`.
 
+The `Status` field of the page shows the match phase from the server:
+`Waiting`, `Playing`, `Paused`, `Stopped`.
+
 ## Bots
 
 The server auto-generates bots when `bots_enabled` is true in `twserver/config.json`. Bots are created with rotating strategies and unique seeds (base=42).

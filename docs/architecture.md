@@ -259,13 +259,29 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 | `state` | Полный снимок состояния игры |
 | `history` | История действий ботов |
 
+**Фаза матча** — поле `phase` в снимке состояния; панель `Status` страницы
+показывает его подпись (`Waiting` / `Playing` / `Paused` / `Stopped`).
+Классифицирует фазу сервер, страница только выводит подпись (audit #232).
+
+| Фаза | Когда |
+|------|-------|
+| `waiting` | матч ещё не вошёл в игровой цикл: окно регистрации до `start` и после `stop` |
+| `playing` | матч идёт, ходы разрешаются |
+| `paused` | идущий матч поставлен на паузу оператором |
+| `stopped` | матч дошёл до конца (`max_turns`), но оператор его ещё не остановил |
+
 **Правила Viewer:**
 
 1. `viewer.html` встраивается через `//go:embed viewer.html`.
 2. SSE использует `EventSource` в браузере.
 3. `StartMonitoring(ctx)` — фоновый goroutine, транслирующий обновления каждые 5 секунд.
 4. Viewer не требует аутентификации.
-5. `buildViewerState()` собирает данные из Engine и BotManager.
+5. `buildViewerState()` собирает данные из Engine, BotManager и фазы матча.
+6. Флаги «матч идёт» и «пауза» принадлежат RoundManager (§3.3), поэтому
+   Viewer читает их через узкий интерфейс `matchLifecycle`
+   (`MatchStarted` / `MatchPaused`), а не через доступ к координатору.
+7. `Viewer.NotifyChange()` внеочередно будит трансляцию `state` при смене
+   фазы, которая не разрешает ход (`start`, `pause`, `resume`, `stop`).
 
 ## 4. Внешние клиенты
 
@@ -502,7 +518,7 @@ cd twserver && go test -race -v ./...
 | `server/join_name_test.go` | HTTP-валидация имени (длина, управляющие символы), запись регистрации в лог |
 | `turn_signal_test.go` | TurnSignal/WaitForTurn: согласованная пара (ход, канал) под одним RLock |
 | `game/turn_window_test.go` | `Engine.RemainingTurnWindow()`: остаток окна хода при раннем срабатывании таймера цикла, неотрицательный ответ (#200) |
-| `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits |
+| `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits, `MatchStarted`/`MatchPaused` — флаги фазы для вьюера, пауза снимается вместе с матчем (#232) |
 | `turn_timer_test.go` | Stop таймера хода при re-arm (без утечек таймеров), Pause останавливает таймер хода сразу |
 | `turn_pacing_test.go` | Темп матча (#200): ход длится ровно `TurnDelay`, разрешения ходов приходят не раньше `TurnDelay` друг от друга, действия участников применяются в каждом ходу |
 | `ws_deadline_test.go` | Молчаливый WS-клиент отключается по write deadline |
@@ -515,10 +531,10 @@ cd twserver && go test -race -v ./...
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
 | `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, relative/absolute paths |
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown |
-| `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка (audit #160), buildViewerState, client removal |
+| `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка (audit #160), buildViewerState, client removal, фазы матча `waiting → playing → paused → stopped → waiting` и их поле `phase`, `NotifyChange` вне очереди будит SSE-трансляцию (#232) |
 | `viewer_xss_test.go` | Имена игроков и тексты отказов экранируются в HTML вьюера (в т.ч. в снимке результатов) |
 | `results_save_race_test.go` | Одновременно вызванные `stop` и `quit` пишут один комплект файлов; ошибка записи освобождает флаг и позволяет повторить; `results` в середине матча не забирает запись у завершённого матча (#111/#151/#181) |
-| `results_snapshot_test.go` | Пара файлов результатов (`txt` + автономный HTML-снимок), разрешение коллизий имён (#112), экранирование payload — токены `<script>` не приходят из данных (#178) |
+| `results_snapshot_test.go` | Пара файлов результатов (`txt` + автономный HTML-снимок), разрешение коллизий имён (#112), экранирование payload — токены `<script>` не приходят из данных (#178), записанный матч всегда в фазе `stopped` (#232) |
 | `ws_stop_race_test.go` | Подключение к `/ws` после `StopGame` не оставляет висящей регистрации, реконнект сохраняет игрока подключённым, WS-хендлер после game over снимает флаг `connected` (#150) |
 | `launcher_csharp_test.go` | Сбой сборки C# в `run.cmd` отключает запуск C#-клиентов (устаревший DLL не стартует) (#169) |
 | `launcher_eof_test.go` | Консоль `run.sh` на EOF завершается, а не крутится на 100% CPU (#133) |

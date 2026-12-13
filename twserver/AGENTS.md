@@ -266,9 +266,24 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 2. SSE использует `EventSource` в браузере.
 3. `StartMonitoring(ctx)` — фоновый goroutine, транслирующий обновления каждые 5 секунд.
 4. Viewer не требует аутентификации.
-5. `buildViewerState(engine, botIDs, entries)` — общая функция сборки
+5. `buildViewerState(engine, botIDs, entries, phase)` — общая функция сборки
    снимка состояния (используется SSE-трансляцией и записью HTML-снапшота
    результатов, audit #112); `Viewer.viewerState()` — её адаптер.
+6. Фаза матча (`MatchPhase`: `waiting` / `playing` / `paused` / `stopped`)
+   классифицируется сервером и приходит в снимке полем `phase`; страница
+   только выводит подпись и её цвет — собственную игровую логику не считает
+   (audit #232). Порядок проверок `resolveMatchPhase`: сначала
+   `engine.Status().GameOver` → `stopped` (окно после `max_turns`, пока
+   оператор не остановил матч), затем «матч вошёл в игровой цикл» → иначе
+   `waiting`, затем пауза → `paused`, иначе `playing`. Флаги «идёт/пауза»
+   живут в RoundManager, а не в движке (§4), поэтому Viewer запрашивает их
+   через узкий интерфейс `matchLifecycle` (`MatchStarted`, `MatchPaused`) —
+   прямого доступа к координатору у вьюера нет.
+7. Смена фазы, которая не разрешает ход (`start`, `pause`, `resume`, `stop`),
+   транслируется через `Viewer.NotifyChange()` — иначе старая фаза висела бы
+   на странице до ближайшего тика `viewer_update_interval` (audit #232).
+   HTML-запись матча всегда фиксирует `stopped`: она описывает завершившийся
+   матч, а не фазу сервера в момент сохранения.
 
 ## 10. Конфигурация
 
