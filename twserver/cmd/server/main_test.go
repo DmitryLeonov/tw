@@ -35,8 +35,39 @@ func TestNewHTTPServerTimeouts(t *testing.T) {
 	}
 }
 
-// startTestServer runs newHTTPServer's server on an ephemeral port and
-// returns its address.
+// TestResolveTurnDelay pins the operator-facing name of the turn-period
+// variable (audit #200 renamed TURN_TIMEOUT_SECONDS to TURN_DELAY_SECONDS,
+// because turn_delay is now the turn period rather than a wait ceiling):
+// TURN_DELAY_SECONDS overrides turn_delay from config.json, an unset variable
+// keeps the configured value, a non-positive or unparsable one falls back to
+// the 15 s default, and the renamed-away variable is not read at all.
+func TestResolveTurnDelay(t *testing.T) {
+	t.Setenv("TURN_DELAY_SECONDS", "2")
+	if got := resolveTurnDelay("7s"); got != 2*time.Second {
+		t.Errorf("TURN_DELAY_SECONDS=2 with turn_delay=7s: got %v, want 2s", got)
+	}
+
+	t.Setenv("TURN_DELAY_SECONDS", "")
+	if got := resolveTurnDelay("7s"); got != 7*time.Second {
+		t.Errorf("unset TURN_DELAY_SECONDS: got %v, want the configured 7s", got)
+	}
+
+	for _, bad := range []string{"0", "-3", "abc"} {
+		t.Setenv("TURN_DELAY_SECONDS", bad)
+		if got := resolveTurnDelay("7s"); got != defaultTurnDelaySeconds*time.Second {
+			t.Errorf("TURN_DELAY_SECONDS=%s: got %v, want the %ds default",
+				bad, got, defaultTurnDelaySeconds)
+		}
+	}
+
+	// The old name must not be honoured any more — silently keeping it alive
+	// would leave two spellings of one parameter in the wild.
+	t.Setenv("TURN_DELAY_SECONDS", "")
+	t.Setenv("TURN_TIMEOUT_SECONDS", "3")
+	if got := resolveTurnDelay("7s"); got != 7*time.Second {
+		t.Errorf("TURN_TIMEOUT_SECONDS is still read: got %v, want the configured 7s", got)
+	}
+}
 func startTestServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

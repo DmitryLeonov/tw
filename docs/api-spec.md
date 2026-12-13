@@ -1002,7 +1002,7 @@ simple), выбором из конфига не управляются.
 | `PORT` | 8080 | HTTP порт |
 | `MAX_PLAYERS` | 30 | Максимум игроков |
 | `MAX_TURNS` | 200 | Максимум ходов |
-| `TURN_TIMEOUT_SECONDS` | 15 | Таймаут хода в секундах; если задан — переопределяет `turn_delay` из config.json |
+| `TURN_DELAY_SECONDS` | 15 | Длительность хода в секундах; если задана — переопределяет `turn_delay` из config.json (значения ≤ 0 и непарсящиеся — дефолт 15). Прежнее имя `TURN_TIMEOUT_SECONDS` не читается: `turn_delay` — такт матча, а не таймаут ожидания (audit #200) |
 
 **CLI-флаг:** `-config` — путь к JSON config file.
 
