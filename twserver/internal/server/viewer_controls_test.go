@@ -473,11 +473,14 @@ func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 }
 
 // TestViewerHTML_ResultsTableColumns: column layout of the results table
-// (audit #242). The observer-facing columns are territory, name, type,
-// energy, status — Score is hidden (it carries little information for an
-// observer; the API state keeps the field). Headers are centered; numeric
-// cells align right, glyph cells center. The Territory and Energy headers
-// are single glyphs (🚩, ⚡) with a title tooltip so the meaning survives.
+// (audit #242). The observer-facing columns are territory, type, name,
+// energy, status — the type glyph precedes the name, mirroring the Players
+// legend (audit #245); Score is hidden (it carries little information for
+// an observer; the API state keeps the field). Headers follow their column
+// (#244); numeric cells align right, glyph cells center. The Territory and
+// Energy headers are single glyphs (🚩, ⚡) with a title tooltip so the
+// meaning survives; the Type and Status headers are empty cells with a
+// tooltip only.
 func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	s := viewerPage(t)
 
@@ -489,6 +492,26 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	}
 	if strings.Contains(s, `data-sort="score"`) {
 		t.Error("the Score column must be hidden from the results table")
+	}
+	// The Type header carries no word (audit #245): the column moved in
+	// front of the name, mirroring the Players legend (swatch, glyph,
+	// name), and its icon cells need no caption — only the tooltip keeps
+	// the name available.
+	if !strings.Contains(s, `<th title="Type"></th>`) {
+		t.Error("the Type header must be an empty cell with a tooltip")
+	}
+	if strings.Contains(s, ">Type</th>") {
+		t.Error("the Type header word must be gone")
+	}
+	// Column order territory -> type -> name in both rebuild sites: the
+	// glyph cell immediately precedes the name cell.
+	for _, order := range []string{
+		"<td>${p.territory || 0}</td>\n        <td>${isBot ? '💻' : '🌐'}</td>\n        <td><span class=\"player-dot\"",
+		"<td>${p.territory || 0}</td>\n          <td>${isBot ? '💻' : '🌐'}</td>\n          <td><span class=\"player-dot\"",
+	} {
+		if !strings.Contains(s, order) {
+			t.Error("the type glyph column must precede the name column in both rebuild sites")
+		}
 	}
 	// The Status header carries no word: the cells are self-describing
 	// glyphs and the column is not sortable, so only the tooltip keeps the
@@ -513,13 +536,13 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	}
 	for _, rule := range []string{
 		"#players-table td:nth-child(1) { text-align: right; }",  // territory
-		"#players-table td:nth-child(3) { text-align: center; }", // type
+		"#players-table td:nth-child(2) { text-align: center; }", // type
 		"#players-table td:nth-child(4) { text-align: right; }",  // energy
 		"#players-table td:nth-child(5) { text-align: center; }", // status
 		// Headers follow their column (audit #244): name left, numeric
-		// headers right; type and status stay centered by the base rule.
+		// headers right; the empty type and status headers stay centered.
 		"#players-table th:nth-child(1) { text-align: right; }",
-		"#players-table th:nth-child(2) { text-align: left; }",
+		"#players-table th:nth-child(3) { text-align: left; }",
 		"#players-table th:nth-child(4) { text-align: right; }",
 	} {
 		if !strings.Contains(s, rule) {

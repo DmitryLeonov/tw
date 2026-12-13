@@ -208,23 +208,25 @@
     margin-right: 4px;
     vertical-align: middle;
   }
-  #players-table td:nth-child(2) {
+  #players-table td:nth-child(3) {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   /* Column alignment (audit #242): numbers read against the right edge,
      glyph columns sit centered. Column order is fixed by the thead and
-     both row rebuilds: territory, name, type, energy, status (the score
-     column is hidden from the observer). Headers follow their column
-     (audit #244): name left, numeric headers right above their numbers,
-     the rest centered. */
+     both row rebuilds: territory, type, name, energy, status — the type
+     glyph precedes the name, mirroring the Players legend (swatch, glyph,
+     name), and the score column is hidden from the observer. Headers
+     follow their column (audit #244): name left, numeric headers right
+     above their numbers, the rest centered; the type header is empty
+     (audit #245), its icon cells need no caption. */
   #players-table td:nth-child(1) { text-align: right; }
-  #players-table td:nth-child(3) { text-align: center; }
+  #players-table td:nth-child(2) { text-align: center; }
   #players-table td:nth-child(4) { text-align: right; }
   #players-table td:nth-child(5) { text-align: center; }
   #players-table th:nth-child(1) { text-align: right; }
-  #players-table th:nth-child(2) { text-align: left; }
+  #players-table th:nth-child(3) { text-align: left; }
   #players-table th:nth-child(4) { text-align: right; }
   /* History */
   #history-list { list-style: none; }
@@ -337,8 +339,8 @@
             <thead>
               <tr>
                 <th data-sort="territory" title="Territory">↓ 🚩</th>
+                <th title="Type"></th>
                 <th data-sort="name">Name</th>
-                <th>Type</th>
                 <th data-sort="energy" title="Energy">⚡</th>
                 <th title="Status"></th>
               </tr>
@@ -705,8 +707,8 @@
       const isBot = botIds.has(p.id);
       tr.innerHTML = `
         <td>${p.territory || 0}</td>
-        <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
         <td>${isBot ? '💻' : '🌐'}</td>
+        <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
         <td>${p.energy || 0}</td>
         <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
       `;
@@ -956,8 +958,8 @@
         const isBot = botIds.has(p.id);
         tr.innerHTML = `
           <td>${p.territory || 0}</td>
-          <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
           <td>${isBot ? '💻' : '🌐'}</td>
+          <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
           <td>${p.energy || 0}</td>
           <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
         `;
