@@ -124,9 +124,9 @@ but the operator has not stopped it yet; after `stop` the phase is `Waiting`
 again).
 
 When the page is opened from `localhost`, `127.0.0.1` or `[::1]`, it also
-shows match-control buttons: `▶` (start), `⏸`/`▶` (pause and resume — one
-button, the action depends on the current phase) and `⏹` (stop). They send
-`POST` requests to the existing console endpoints `/api/v1/start`,
+shows match-control buttons: one action button — `▶` (start), `⏸` (pause) or
+`⏯` (resume), depending on the current match phase — and a `⏹` (stop) button.
+They send `POST` requests to the existing console endpoints `/api/v1/start`,
 `/api/v1/pause`, `/api/v1/resume` and `/api/v1/stop`, which accept requests
 from localhost only; the server's refusal is printed next to the buttons. In
 the saved match record (`results.YYMMDD.HHMMSS.html`) the buttons are hidden.

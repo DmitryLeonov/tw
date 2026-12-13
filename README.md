@@ -252,9 +252,10 @@ The `Status` field of the page shows the match phase from the server:
 `Waiting`, `Playing`, `Paused`, `Stopped`.
 
 Opened from `localhost` / `127.0.0.1` / `[::1]`, the page also shows match
-control buttons (`▶` start, `⏸`/`▶` pause-resume, `⏹` stop) that call the
-localhost-only console endpoints `/api/v1/start`, `/api/v1/pause`,
-`/api/v1/resume`, `/api/v1/stop`.
+control buttons: one action button (`▶` start, `⏸` pause, `⏯` resume — the
+command follows the match phase) and `⏹` stop. They call the localhost-only
+console endpoints `/api/v1/start`, `/api/v1/pause`, `/api/v1/resume`,
+`/api/v1/stop`.
 
 ## Bots
 
