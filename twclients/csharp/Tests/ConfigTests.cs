@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Xunit;
 
@@ -165,5 +166,159 @@ public class ConfigTests
 
         // Log file follows the effective (CLI-overridden) player name.
         Assert.Equal(Path.Combine("logs", "Bob.log"), cfg.LogFilePath);
+    }
+
+    // --- audit #231: the --config path has one anchor, the current directory
+    // (Go: os.Open, Python: open()). ConfigurationBuilder anchors a relative
+    // path at AppContext.BaseDirectory, where the project copies its own
+    // config.json, while the "file not found" notice used File.Exists — the
+    // current directory. Two anchors meant one --config value was read from
+    // one file and reported against another.
+
+    [Fact]
+    public void ResolveConfigPath_RelativePath_IsAnchoredAtTheCurrentDirectory()
+    {
+        var resolved = ConfigLoader.ResolveConfigPath("cfg.json");
+
+        Assert.True(Path.IsPathRooted(resolved));
+        Assert.Equal(Path.Combine(Directory.GetCurrentDirectory(), "cfg.json"), resolved);
+    }
+
+    [Fact]
+    public void ResolveConfigPath_AbsolutePath_IsKeptAsIs()
+    {
+        var absolute = Path.Combine(Path.GetTempPath(), "tw-config-tests", "config.json");
+
+        Assert.Equal(absolute, ConfigLoader.ResolveConfigPath(absolute));
+    }
+
+    [Fact]
+    public void ResolveConfigPath_MalformedPath_IsReturnedUnchanged()
+    {
+        // GetFullPath rejects an empty path. Throwing here would stop the
+        // client during startup; returning it unchanged makes the caller
+        // report the file as missing, which is the documented behaviour for a
+        // --config path that does not name a file (§11.4).
+        Assert.Equal("", ConfigLoader.ResolveConfigPath(""));
+    }
+
+    [Fact]
+    public void LoadSources_RelativePath_ReadsTheFileAndReportsItFound()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "client.json");
+            File.WriteAllText(file, """
+                { "ServerUrl": "http://localhost:9", "PlayerName": "RelativeBot" }
+                """);
+            var relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), file);
+
+            var sources = ConfigLoader.LoadSources(relative);
+            var cfg = ConfigLoader.Load(sources.Configuration);
+
+            // The settings and the "was the file found" answer must come from
+            // the same resolved path — a split is what made a mistyped
+            // --config silent (audit #187) and a relative one misapplied.
+            Assert.True(sources.ConfigFileFound);
+            Assert.Equal("RelativeBot", cfg.PlayerName);
+        }
+        finally
+        {
+            DeleteTempDir(dir);
+        }
+    }
+
+    [Fact]
+    public void LoadSources_MissingFile_ReportsNotFoundAndKeepsDefaults()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "tw-config-tests",
+            Guid.NewGuid().ToString("N"), "config.json");
+
+        var sources = ConfigLoader.LoadSources(missing);
+        var cfg = ConfigLoader.Load(sources.Configuration);
+
+        Assert.False(sources.ConfigFileFound);
+        Assert.Equal(ConfigLoader.DefaultPlayerName, cfg.PlayerName);
+    }
+
+    [Fact]
+    public async Task ClientProcess_RelativeConfigPath_IsReadFromTheCurrentDirectory()
+    {
+        // Inside one test process the two anchors coincide (the test host runs
+        // in its own output directory), so the mismatch is only visible in a
+        // real process: start the client from a temporary working directory
+        // and read what it reports. Without the single resolution the JSON
+        // provider would look next to the executable, find the copy of
+        // config.json the project keeps there, and the client would run as
+        // "StudentBot" against localhost:8080 with no warning at all.
+        var dir = CreateTempDir();
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "client.json"), """
+                { "ServerUrl": "http://127.0.0.1:1", "PlayerName": "AnchorBot" }
+                """);
+
+            var clientDll = Path.Combine(AppContext.BaseDirectory, "TerritoryWars.Client.dll");
+            Assert.True(File.Exists(clientDll),
+                $"the client assembly is expected next to the tests: {clientDll}");
+
+            var startInfo = new ProcessStartInfo("dotnet")
+            {
+                ArgumentList = { clientDll, "--config", "client.json" },
+                WorkingDirectory = dir,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            using var process = Process.Start(startInfo);
+            Assert.NotNull(process);
+
+            var lines = new List<string>();
+            var pump = Task.Run(() =>
+            {
+                string? line;
+                while ((line = process.StandardOutput.ReadLine()) is not null)
+                {
+                    lines.Add(line);
+                    // Everything the config resolution produces is printed
+                    // before the first network call.
+                    if (line.StartsWith("[CONFIG] Max Retries", StringComparison.Ordinal))
+                        break;
+                }
+            });
+
+            try
+            {
+                var finished = await Task.WhenAny(pump, Task.Delay(TimeSpan.FromSeconds(20)));
+                Assert.True(finished == pump, "the client printed no configuration block within 20 s");
+
+                var output = string.Join(Environment.NewLine, lines);
+                Assert.Contains("[CONFIG] Player: AnchorBot", output);
+                Assert.DoesNotContain("not found", output);
+            }
+            finally
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { /* already gone */ }
+            }
+        }
+        finally
+        {
+            DeleteTempDir(dir);
+        }
+    }
+
+    private static string CreateTempDir()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tw-config-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void DeleteTempDir(string dir)
+    {
+        try { Directory.Delete(dir, true); }
+        catch (IOException) { /* leftovers in temp are harmless */ }
     }
 }

@@ -34,6 +34,55 @@ public static class ConfigLoader
     public const int DefaultHttpTimeoutSeconds = 10;
     public const int DefaultMaxRetries = 10;
 
+    /// <summary>
+    /// Source stack for one run: the config file plus TERRITORYWARS_* env
+    /// vars, and whether the config file itself was found — Program.cs turns
+    /// a missing file into a warning (§11.4), so the loader and the warning
+    /// must look at the same file.
+    /// </summary>
+    public sealed record ConfigSources(IConfiguration Configuration, bool ConfigFileFound);
+
+    /// <summary>
+    /// Builds the source stack for the path given by --config. The path is
+    /// resolved once (<see cref="ResolveConfigPath"/>) and the same resolved
+    /// value feeds the JSON source and the "was the file found" answer, so
+    /// the settings and the warning about a missing file can never come from
+    /// two different files (AGENTS §11.4, audit #231).
+    /// </summary>
+    public static ConfigSources LoadSources(string configPath)
+    {
+        var resolved = ResolveConfigPath(configPath);
+        var configuration = new ConfigurationBuilder()
+            .AddJsonFile(resolved, optional: true, reloadOnChange: true)
+            .AddEnvironmentVariables(prefix: "TERRITORYWARS_")
+            .Build();
+        return new ConfigSources(configuration, File.Exists(resolved));
+    }
+
+    /// <summary>
+    /// Turns the --config path into an absolute one anchored at the current
+    /// directory — the anchor the Go (os.Open) and Python (open) clients use.
+    /// ConfigurationBuilder anchors a relative path at AppContext.BaseDirectory,
+    /// where the project keeps its own copy of config.json, while File.Exists
+    /// anchors it at the current directory: the same --config value was read
+    /// from one place and checked in another, so a relative path that exists
+    /// in the current directory was silently replaced by the copy next to the
+    /// executable with no warning at all (audit #231).
+    /// A malformed path is returned unchanged; the caller then reports the
+    /// file as missing instead of throwing during startup.
+    /// </summary>
+    public static string ResolveConfigPath(string configPath)
+    {
+        try
+        {
+            return Path.GetFullPath(configPath);
+        }
+        catch (ArgumentException)
+        {
+            return configPath;
+        }
+    }
+
     public static ClientConfig Load(
         IConfiguration configuration,
         string? cliServerUrl = null,
