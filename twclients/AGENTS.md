@@ -219,6 +219,11 @@ twclients/csharp/
      только `type` и `message`), поэтому если цикл узнаёт о конце из него (или
      из HTTP-среза/ожидания следующей игры), финальный снимок читается через
      `GET /api/v1/state`.
+   - нечитаемый финальный снимок не завершает клиента: цикл продолжает с
+     синтетическим маркером `game_over=true` (Go — `models.Observation{GameOver: true}`,
+     C# — пара `(null, true)` и «Final state unavailable» в выводе, Python —
+     `Observation.final_snapshot()`) и переходит в ожидание следующей игры
+     (§13.4); раньше в Python такой случай означал «стоп» и выходил с кодом 0.
 
    Это единственные чтения состояния в штатном игровом цикле; опрос состояния
    по таймеру вместо них запрещён.
@@ -761,7 +766,9 @@ cd twclients/python && uv run pytest tests/ -v
   файлом, чтение существующего файла; числовые ключи валидируются — нечисло,
   `0` и отрицательное значение дают default с предупреждением, а не уходят в
   `httpx`/`websockets` (паритет с Go `config.Load` и C# `ParsePositiveInt`,
-- `test_models.py` — serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event);
+- `test_models.py` — serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event),
+  хелпер `Observation.final_snapshot` — синтетический снимок с `game_over=true`
+  для случая нечитаемого финального состояния (§6.1 п.7);
   у модели нет не-тороидального хелпера смежности — карта заворачивается
   движком, и такой хелпер молча даёт неверных соседей на границе.
 - `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback).
@@ -803,7 +810,11 @@ cd twclients/python && uv run pytest tests/ -v
   неизменный срез не даёт отправить второе
   действие для того же хода, а неудачный срез — это потеря соединения с
   переходом в §13.2 (sentinel `DISCONNECTED`), финальный снимок после
-  `GAME_OVER` читается через HTTP.
+  `GAME_OVER` читается через HTTP, а нечитаемый снимок не завершает процесс —
+  цикл остаётся в ожидании следующей игры с синтетическим `game_over`-снимком
+  (`test_unreadable_final_snapshot_waits_for_the_next_game`, §6.1 п.7),
+  консольный handler логгера пишет в stdout
+  (`test_setup_logging_console_output_goes_to_stdout`, §12).
 
 ### 14.2 C#
 
@@ -874,7 +885,10 @@ cd twclients/python && uv run pytest tests/ -v
   сбрасывает старейшие и не рвёт соединение; реконнект закрывает сокет
   предыдущего соединения — mock-сервер считает расторгнутые TCP-соединения;
   `Dispose()` без зависания, когда сервер не отвечает на close
-  handshake; `CloseAsync` останавливает канал и отказывает в отправке
+  handshake; `Dispose()` во время активного приёма ждёт read-pump до обрыва
+  сокета и не выставляет failure — штатный стоп и плановый реконнект не пишут
+  в лог аварию соединения (`Dispose_DuringActiveReceive_ExitsQuietly`);
+  `CloseAsync` останавливает канал и отказывает в отправке
   действий; source-hygiene: у `GameApiClient` нет submitter'а действий,
   очереди сообщений и усвоения токена из ответа — у действия один канал (§6.1).
 - `Tests/WebSocketConnectionTests.cs` — установка WS-соединения: handshake
@@ -970,7 +984,9 @@ cd twclients/csharp && dotnet run -- --config config.json
   не даёт срезу сработать вовсе (`TestEventBudgetRestartsOnEveryEvent`),
   неудачный срез → реконнект без re-join при живом
   токене, истечение окна событий при паузе матча не рвёт соединение, финальный
-  снимок матча читается через HTTP; §13.4:
+  снимок матча читается через HTTP, ответ leaderboard без списка логируется
+  предупреждением, а не выдаётся молча пустой таблицей
+  (`TestPrintFinalStateLeaderboardWithoutList`); §13.4:
   выживание при game over — GAME_OVER из WS, game_over через HTTP-state и
   уже завершённый матч не завершают `Run`, а переводят его в ожидание
   следующей игры (re-join после инвалидации токенов и вторая игра),
