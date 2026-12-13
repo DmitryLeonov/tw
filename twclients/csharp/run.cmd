@@ -11,12 +11,16 @@ set STRATEGY=simple
 
 :loop
 if "%~1"=="" goto endloop
-if "%~1"=="--name" set NAME=%~2
-if "%~1"=="--config" set CONFIG=%~2
-if "%~1"=="--strategy" set STRATEGY=%~2
-shift
-shift
-if "%~1" neq "" goto loop
+REM Known options consume their value pair; anything else is refused.
+REM The old unconditional double shift swallowed an unknown token AND the
+REM argument after it, so "run.cmd foo --name X" silently started with the
+REM config name — while both READMEs promise a refusal (audit #258, #193).
+if "%~1"=="--name"     (set NAME=%~2&     shift& shift& goto loop)
+if "%~1"=="--config"   (set CONFIG=%~2&   shift& shift& goto loop)
+if "%~1"=="--strategy" (set STRATEGY=%~2& shift& shift& goto loop)
+echo Unknown option: %~1
+echo Usage: run.cmd [--name NAME] [--config PATH] [--strategy STRATEGY]
+exit /b 1
 
 :endloop
 dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name %NAME% --config %CONFIG% --strategy %STRATEGY%

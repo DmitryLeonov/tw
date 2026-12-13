@@ -340,9 +340,11 @@ func TestBotManager_StartBotsOnDemand_CountExceedsAgents(t *testing.T) {
 }
 
 // TestBotManager_StartBotsOnDemand_Rollback: when a bot cannot be registered
-// (here: its name is already taken by a human), the whole call must be
-// undone — no engine orphan, no RoundManager bookkeeping, no live decision
-// loop, no bookkeeping entry (audit #31b-g).
+// for a reason other than a taken name (here: the engine rejects the name
+// outright), the whole call must be undone — no engine orphan, no
+// RoundManager bookkeeping, no live decision loop, no bookkeeping entry
+// (audit #31b-g). A taken name alone no longer reaches this path: it only
+// skips that agent (audit #247), see TestBotManager_StartBotsOnDemand_NameCollisionSkips.
 func TestBotManager_StartBotsOnDemand_Rollback(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 4,
@@ -355,20 +357,22 @@ func TestBotManager_StartBotsOnDemand_Rollback(t *testing.T) {
 	defer rm.Shutdown()
 	rm.SetResultsDir(t.TempDir())
 
-	human, err := engine.Join("Bot-2") // occupies the second agent's name
+	human, err := engine.Join("Human")
 	if err != nil {
 		t.Fatalf("join human: %v", err)
 	}
 
 	agents := []PlayerAgent{
 		mustCreateBot("Bot-1", StrategyRandom, 1),
-		mustCreateBot("Bot-2", StrategyRandom, 2),
+		// Engine.Join rejects control characters in names, so this agent
+		// fails registration after the first one already started.
+		mustCreateBot("Bot\x01-2", StrategyRandom, 2),
 	}
 	bm := NewBotManager(engine, rm, agents)
 	defer bm.Shutdown()
 
 	if err := bm.StartBotsOnDemand(2); err == nil {
-		t.Fatal("expected registration error for the colliding bot name")
+		t.Fatal("expected registration error for the invalid bot name")
 	}
 
 	// Engine: only the human remains, the successful first bot is removed.
@@ -417,5 +421,68 @@ func TestBotManager_StartBotsOnDemand_Rollback(t *testing.T) {
 		if c.Owner != "" && !known[c.Owner] {
 			t.Errorf("cell (%d,%d) still owned by removed player %s", c.X, c.Y, c.Owner)
 		}
+	}
+}
+
+// TestBotManager_StartBotsOnDemand_NameCollisionSkips: a human who
+// registered a name from the bot rotation before the match started must
+// only displace that one agent — the remaining bots still start and the
+// call reports no error (audit #247). Before the fix the collision failed
+// the whole call all-or-nothing and the match started with no bots at all.
+func TestBotManager_StartBotsOnDemand_NameCollisionSkips(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  100 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	defer rm.Shutdown()
+	rm.SetResultsDir(t.TempDir())
+
+	if _, err := engine.Join("Bot-2"); err != nil { // legitimately occupies the second agent's name
+		t.Fatalf("join human: %v", err)
+	}
+
+	agents := []PlayerAgent{
+		mustCreateBot("Bot-1", StrategyRandom, 1),
+		mustCreateBot("Bot-2", StrategyRandom, 2),
+	}
+	bm := NewBotManager(engine, rm, agents)
+	defer bm.Shutdown()
+
+	if err := bm.StartBotsOnDemand(2); err != nil {
+		t.Fatalf("StartBotsOnDemand: %v", err)
+	}
+
+	// The free agent started; the colliding one was skipped, not rolled back.
+	if bm.Count() != 1 {
+		t.Fatalf("expected 1 bot after skipping the colliding agent, got %d", bm.Count())
+	}
+
+	// Engine holds exactly the human plus the started bot.
+	lb := engine.Leaderboard()
+	if len(lb) != 2 {
+		t.Fatalf("expected 2 engine players, got %d", len(lb))
+	}
+	byName := map[string]bool{}
+	for _, p := range lb {
+		byName[p.Name] = true
+	}
+	if !byName["Bot-2"] || !byName["Bot-1"] {
+		t.Errorf("expected the human (Bot-2) and the started bot (Bot-1), got %v", byName)
+	}
+
+	// The started bot is registered in the RoundManager; the skipped one
+	// left no bookkeeping behind.
+	rm.mu.Lock()
+	clients := len(rm.clients)
+	rm.mu.Unlock()
+	if clients != 1 {
+		t.Errorf("expected 1 RoundManager client entry (started bot), got %d", clients)
+	}
+	if len(bm.BotIDs()) != 1 {
+		t.Errorf("expected 1 bot id, got %d", len(bm.BotIDs()))
 	}
 }

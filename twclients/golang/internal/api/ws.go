@@ -94,6 +94,13 @@ func newWSConnection(conn *websocket.Conn, logger *slog.Logger, pingInterval, po
 		done:         make(chan struct{}),
 	}
 
+	// audit #255: лимит размера читаемого кадра. Без него read-pump
+	// принимает кадры любого размера, тогда как Python-привязка ограничена
+	// дефолтным max_size=1 MiB у websockets: сбойный или враждебный сервер
+	// превращался в неограниченное потребление памяти клиентом. 4 MiB —
+	// с большим запасом перекрывает самые крупные серверные OBSERVATION.
+	conn.SetReadLimit(4 << 20)
+
 	// Answer server pings with pongs, otherwise the server closes the
 	// connection when its read deadline expires (audit #52). The default
 	// gorilla ping handler would also shorten the read deadline to 10 s, so

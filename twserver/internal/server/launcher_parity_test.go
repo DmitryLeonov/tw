@@ -115,3 +115,57 @@ func dedup(sorted []string) []string {
 	}
 	return out
 }
+
+// TestLauncherParity_WtRelaunchKeepsFlags (audit #249): run.cmd reopens
+// itself in a Windows Terminal window when wt exists; the reopened command
+// line must carry the user's flags (%*), otherwise every flag is silently
+// lost on Windows 11 where wt is installed by default. run.sh has no such
+// relaunch, so the pin is run.cmd-only.
+func TestLauncherParity_WtRelaunchKeepsFlags(t *testing.T) {
+	cmd := readLauncher(t, "run.cmd")
+
+	relaunch := regexp.MustCompile(`(?m)^.*cmd /k call "%~f0".*$`)
+	line := relaunch.FindString(cmd)
+	if line == "" {
+		t.Fatal("run.cmd: self-relaunch line not found — test lost its subject")
+	}
+	if !strings.Contains(line, "--in-wt") {
+		t.Error(`run.cmd: relaunch line lost the "--in-wt" marker`)
+	}
+	if !strings.Contains(line, "%*") {
+		t.Error("run.cmd: relaunch line does not pass the user flags (%*) to the reopened instance")
+	}
+}
+
+// TestLauncherParity_SummaryReportsStartedClients (audit #259): the final
+// summary must list only the client groups that actually started — run.sh
+// prints one line per non-empty PID list, and run.cmd must gate its lines
+// on the same RUN_* state (--no-* flags, uv guard, C# build failure).
+func TestLauncherParity_SummaryReportsStartedClients(t *testing.T) {
+	cmd := readLauncher(t, "run.cmd")
+
+	for _, want := range []struct{ echo, gate string }{
+		{"echo Go clients:", "RUN_GO"},
+		{"echo Python clients:", "RUN_PYTHON"},
+		{"echo C# clients:", "RUN_CSHARP"},
+	} {
+		found := false
+		for _, line := range strings.Split(cmd, "\n") {
+			if strings.Contains(line, want.echo) {
+				found = true
+				if !strings.Contains(line, want.gate) {
+					t.Errorf("run.cmd: summary line %q is unconditional — it must be gated on %s", strings.TrimSpace(line), want.gate)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("run.cmd: summary lost its %q line", want.echo)
+		}
+	}
+
+	// uv guard (run.sh:217 skips Python clients when uv is missing; run.cmd
+	// must not spawn windows that die instantly).
+	if !strings.Contains(cmd, "where uv") {
+		t.Error("run.cmd: no uv availability check before starting Python clients")
+	}
+}

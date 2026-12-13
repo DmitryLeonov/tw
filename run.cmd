@@ -53,20 +53,33 @@ set RUN_CSHARP=true
 set RUN_FORCE_START=false
 set RUN_BROWSER=true
 
-REM Parse flags (skip if no arguments)
+REM Parse flags (skip if no arguments). Unknown flags are refused with a
+REM usage line: silently ignoring a typo like --no-bot would start the full
+REM configuration the operator did not ask for (parity with run.sh,
+REM twclients/AGENTS §17.1, audit #257). FLAG_KNOWN is reset per loop
+REM iteration; delayed expansion is enabled above.
 if "%*" neq "" (
     for %%a in (%*) do (
-        if "%%a"=="--no-go" set RUN_GO=false
-        if "%%a"=="--no-python" set RUN_PYTHON=false
-        if "%%a"=="--no-csharp" set RUN_CSHARP=false
-        if "%%a"=="--no-bots" set RUN_BOTS=false
-        if "%%a"=="--force-start" set RUN_FORCE_START=true
-        if "%%a"=="--no-browser" set RUN_BROWSER=false
+        set "FLAG_KNOWN=false"
+        REM No space before "&": the value would otherwise carry a trailing
+        REM space and break the =="true" comparisons below.
+        if "%%a"=="--no-go"        (set RUN_GO=false&set "FLAG_KNOWN=true")
+        if "%%a"=="--no-python"    (set RUN_PYTHON=false&set "FLAG_KNOWN=true")
+        if "%%a"=="--no-csharp"    (set RUN_CSHARP=false&set "FLAG_KNOWN=true")
+        if "%%a"=="--no-bots"      (set RUN_BOTS=false&set "FLAG_KNOWN=true")
+        if "%%a"=="--force-start"  (set RUN_FORCE_START=true&set "FLAG_KNOWN=true")
+        if "%%a"=="--no-browser"   (set RUN_BROWSER=false&set "FLAG_KNOWN=true")
+        REM Internal: --in-wt marks the instance reopened inside the wt console tab.
+        if "%%a"=="--in-wt"        (set RUN_IN_WT=true&set "FLAG_KNOWN=true")
+        if "!FLAG_KNOWN!"=="false" (
+            echo Unknown option: %%a
+            REM Closing parens are escaped: an unescaped ")" would end the
+            REM enclosing if/for block here.
+            echo Usage: run.cmd [--no-go^] [--no-python^] [--no-csharp^] [--no-bots^] [--force-start^] [--no-browser^]
+            exit /b 1
+        )
     )
 )
-
-REM Internal: --in-wt marks the instance reopened inside the wt console tab.
-for %%a in (%*) do if "%%a"=="--in-wt" set RUN_IN_WT=true
 
 REM Windows Terminal detection: when wt exists the script reopens itself in
 REM its tab (see relaunch below); otherwise each process gets its own window.
@@ -96,7 +109,10 @@ REM window, so all its later "wt -w 0" calls address exactly this window.
 if not defined RUN_IN_WT (
     if "!USE_WT!"=="true" (
         echo Reopening in a Windows Terminal window...
-        "%WT%" -w new new-tab --title "TW Console" -d "%SCRIPT_DIR%" cmd /k call "%~f0" --in-wt
+        REM %* must be carried over: dropping it silently lost every user
+        REM flag (--no-bots, --force-start, ...) in the reopened instance
+        REM (audit #249).
+        "%WT%" -w new new-tab --title "TW Console" -d "%SCRIPT_DIR%" cmd /k call "%~f0" --in-wt %*
         exit /b 0
     )
 )
@@ -184,6 +200,17 @@ REM Open the viewer in the default browser once the server answers.
 if "%RUN_BROWSER%"=="true" start "" http://localhost:8080
 
 :start_clients
+REM uv guard (parity with run.sh, audit #259): without uv every Python
+REM client window or tab dies instantly, so skip them with a message
+REM instead of pretending they started. Runs before the wt branch because
+REM both launch paths use uv.
+if "%RUN_PYTHON%"=="true" (
+    where uv >nul 2>&1 || (
+        echo === Skipping Python clients [uv not found] ===
+        set RUN_PYTHON=false
+    )
+)
+
 REM In wt mode all client tabs are created in ONE wt call ending with
 REM "focus-tab -t 1": client tabs appear in the background and the server
 REM tab (tab 1, created above) stays active (audit #168 decision).
@@ -264,9 +291,13 @@ REM item 1, exactly like run.sh.
 echo.
 echo === All processes started ===
 echo Server:        started
-echo Go clients:    %NUM_GO% instances
-echo Python clients: %NUM_PYTHON% instances
-echo C# clients:    %NUM_CSHARP% instances
+REM Only report what actually started: --no-* flags, the uv guard and the
+REM C# build failure all set RUN_* to false, and unconditional lines here
+REM promised instances that never launched (audit #259, parity with run.sh
+REM which prints one line per non-empty PID list).
+if "%RUN_GO%"=="true"     (echo Go clients:    %NUM_GO% instances)
+if "%RUN_PYTHON%"=="true" (echo Python clients: %NUM_PYTHON% instances)
+if "%RUN_CSHARP%"=="true" (echo C# clients:    %NUM_CSHARP% instances)
 if "%RUN_BOTS%"=="true" (echo Bots:          server fills the remaining slots) else (echo Bots:          disabled --no-bots)
 echo.
 echo Viewer: http://localhost:8080/viewer

@@ -171,6 +171,23 @@ func (e *Engine) Join(name string) (*Player, error) {
 	return clonePlayer(p), nil
 }
 
+// NameTaken reports whether a player name is unavailable for registration:
+// either an active player holds it, or the operator removed that name from
+// this match and the reservation stands until Reset. Bot startup consults
+// it before Join so a human who legitimately took a name from the bot
+// rotation (audit #247) only skips that one agent instead of failing the
+// whole starting.
+func (e *Engine) NameTaken(name string) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, existing := range e.players {
+		if existing.Name == name {
+			return true
+		}
+	}
+	return e.reservedNames[name]
+}
+
 // firstControlRune returns the first control rune of s and whether there is
 // one. It scans runes rather than bytes so a multi-byte control character
 // (U+0080..U+009F) is reported by its code point. The boolean is required,

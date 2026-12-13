@@ -17,7 +17,7 @@ import logging
 import signal
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Sequence
 
 from client.api import GameApiClient
 from client.game_loop import FatalRejoinError, GameLoop
@@ -53,11 +53,23 @@ def load_config(path: str) -> Dict[str, Any]:
     if not config_path.exists():
         logger.warning("config file %s not found — using defaults", path)
         return {}
-    with open(config_path, "r") as f:
-        return json.load(f) or {}
+    # audit #254: битый или не-объектный JSON ронял процесс с трейсбеком
+    # (JSONDecodeError у обрезанного файла, TypeError у `[1, 2, 3]` в
+    # config.update). Go при ошибке разбора печатает «Error loading config»
+    # и продолжает на значениях по умолчанию — здесь тот же фолбэк.
+    try:
+        with open(config_path, "r") as f:
+            file_config = json.load(f)
+    except (OSError, ValueError, TypeError):
+        logger.warning("config file %s is not valid JSON — using defaults", path)
+        return {}
+    if not isinstance(file_config, dict):
+        logger.warning("config file %s must contain a JSON object — using defaults", path)
+        return {}
+    return file_config or {}
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
         description="Territory Wars Python Client",
@@ -84,17 +96,25 @@ examples:
     parser.add_argument(
         "--config",
         type=str,
-        default=None,
-        help="Path to JSON config file.",
+        # audit #253: Go и C# без флага читают ./config.json (дефолт флага
+        # `--config` у Go, optional-источник JSON у C#). У Python дефолта не
+        # было, и тот же каталог с config.json давал в двух клиентах настройки
+        # из файла, а в третьем — значения по умолчанию (§11.4).
+        default="config.json",
+        help="Path to JSON config file (default: config.json).",
     )
     parser.add_argument(
         "--log-level",
         type=str,
         default=None,
-        choices=["DEBUG", "INFO", "WARN", "WARNING", "ERROR"],
-        help="Logging level. Overrides config.",
+        # audit #252: choices= отклонял «debug» с кодом выхода 2 ещё до
+        # setup_logging, тогда как Go принимает любой регистр, а §11 для
+        # недопустимого значения закрепляет откат на INFO с предупреждением —
+        # именно его и реализует setup_logging. Ограничение остаётся только
+        # в help.
+        help="Logging level: DEBUG, INFO, WARN, WARNING, ERROR. Overrides config.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def _positive_number(key: str, value: Any, default: float, integer: bool = False) -> float:

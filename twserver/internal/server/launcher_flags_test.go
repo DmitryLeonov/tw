@@ -3,6 +3,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -78,4 +79,56 @@ func contains(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+// TestRootLauncher_UnknownFlagRefused (audit #257): §17.1 requires both root
+// launchers to reject an unknown flag instead of silently running the full
+// configuration — a typo like "run.cmd --no-bot" must not start bots.
+func TestRootLauncher_UnknownFlagRefused(t *testing.T) {
+	sh := readLauncher(t, "run.sh")
+	cmd := readLauncher(t, "run.cmd")
+
+	if !strings.Contains(sh, `*)             echo "Unknown: $arg"; exit 1`) &&
+		!regexp.MustCompile(`\*\).*Unknown.*exit 1`).MatchString(sh) {
+		t.Error("run.sh: unknown flags are not refused with Usage/exit")
+	}
+	if !strings.Contains(cmd, "Unknown option: %%a") {
+		t.Error(`run.cmd: unknown flags are silently ignored (no "Unknown option" branch in the flag loop)`)
+	}
+	// The refusal must actually stop the script.
+	idx := strings.Index(cmd, "Unknown option: %%a")
+	if idx < 0 || !strings.Contains(cmd[idx:min(idx+400, len(cmd))], "exit /b 1") {
+		t.Error("run.cmd: the unknown-flag branch does not exit with a failure code")
+	}
+}
+
+// TestClientLaunchers_CSharpRunCmd_UnknownOptionRefused (audit #258): the
+// C# run.cmd loop used an unconditional double shift, so an unknown token
+// swallowed the following option too ("run.cmd foo --name X" kept the
+// config name). Both READMEs advertise the refusal fixed in #193.
+func TestClientLaunchers_CSharpRunCmd_UnknownOptionRefused(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "twclients", "csharp", "run.cmd")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read run.cmd: %v", err)
+	}
+	text := string(data)
+
+	if !strings.Contains(text, "Unknown option: %~1") {
+		t.Error("csharp/run.cmd: unknown options are not refused")
+	}
+	idx := strings.Index(text, "Unknown option: %~1")
+	if idx < 0 || !strings.Contains(text[idx:min(idx+400, len(text))], "exit /b 1") {
+		t.Error("csharp/run.cmd: the unknown-option branch does not exit with a failure code")
+	}
+	// The shift pair must sit inside the known-option branches only — an
+	// unconditional pair is exactly the swallowing bug.
+	for _, flag := range []string{"--name", "--config", "--strategy"} {
+		if !strings.Contains(text, `"`+flag+`"`) {
+			t.Errorf("csharp/run.cmd: option %s is no longer parsed", flag)
+		}
+	}
+	if regexp.MustCompile(`(?m)^shift\r?\nshift\r?\n`).MatchString(text) {
+		t.Error("csharp/run.cmd: the unconditional double shift is back — it swallows unknown tokens")
+	}
 }

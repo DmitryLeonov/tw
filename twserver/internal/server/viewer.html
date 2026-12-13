@@ -382,7 +382,10 @@
   let isDragging = false;
   let dragStartX, dragStartY, panStartX, panStartY;
   let hoveredCell = null;
-  let selectedTurn = null;
+  // Key of the selected history entry ("turn:player_id"), kept across the
+  // full list rebuild every SSE frame does not drop the highlight
+  // (audit #260).
+  let selectedHistoryKey = null;
   let eventSource = null;
 
   // --- DOM refs ---
@@ -754,18 +757,22 @@
     historyList.innerHTML = '';
     for (const entry of entries) {
       const li = document.createElement('li');
-      li.dataset.turn = entry.turn;
+      // One entry per player action per turn, so turn+player_id identifies
+      // it exactly — the turn alone highlighted every action of the turn
+      // (audit #260).
+      li.dataset.key = entry.turn + ':' + entry.player_id;
       li.textContent = `Turn ${entry.turn}: ${entry.player_name || entry.player_id} → ${entry.action_type}`;
       li.addEventListener('click', () => showHistoryDetail(entry));
+      if (li.dataset.key === selectedHistoryKey) li.classList.add('selected');
       historyList.appendChild(li);
     }
   }
 
   function showHistoryDetail(entry) {
-    selectedTurn = entry.turn;
-    // Highlight selected
+    selectedHistoryKey = entry.turn + ':' + entry.player_id;
+    // Highlight only the clicked entry (audit #260).
     const items = historyList.querySelectorAll('li');
-    items.forEach(li => li.classList.toggle('selected', li.dataset.turn == entry.turn));
+    items.forEach(li => li.classList.toggle('selected', li.dataset.key === selectedHistoryKey));
 
     historyDetail.innerHTML = `
       <div><strong>Turn:</strong> ${entry.turn}</div>
@@ -925,9 +932,13 @@
   function updateArrows() {
     document.querySelectorAll('#players-table th[data-sort]').forEach(th => {
       const k = th.dataset.sort;
-      const asc = sortDir[k];
+      // The comparator treats sortDir[k] === true as DESCENDING (vb - va,
+      // audit #250), so the arrow must follow that same reading: true → ↓.
+      // The static markup's initial '↓ 🚩' matches the initial
+      // sortDir={territory:true} and is no longer flipped on first paint.
+      const desc = sortDir[k];
       if (k === sortKey) {
-        const arrow = asc ? '↑' : '↓';
+        const arrow = desc ? '↓' : '↑';
         th.textContent = arrowLeftSorts[k]
           ? arrow + ' ' + headerBaseTexts[k]
           : headerBaseTexts[k] + ' ' + arrow;

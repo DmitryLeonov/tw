@@ -159,13 +159,21 @@ public sealed class WebSocketConnection : IDisposable
     }
 
     /// <summary>
-    /// Sends the close frame and releases the socket. CloseOutputAsync does
-    /// not wait for the peer's close frame, so a server that never answers
-    /// cannot stall the loop; the deadline only bounds our own frame.
+    /// Sends the close frame; the release of the socket (pump cancel, abort,
+    /// dispose) is done by the Dispose() call at the end. CloseAsync must not
+    /// consume the disposal flag itself: that used to disable its own
+    /// Dispose(), so the normal loop exit left the pump running to its read
+    /// deadline and the socket open until the finalizer — the reconnect
+    /// teardown of audit #126 was a no-op after it (audit #248).
+    /// CloseOutputAsync does not wait for the peer's close frame, so a server
+    /// that never answers cannot stall the loop; the deadline only bounds our
+    /// own frame.
     /// </summary>
     public async Task CloseAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        // audit #248: непотребляющая проверка — освобождение выполняет
+        // Dispose(), у него собственный Interlocked-guard от гонок.
+        if (Volatile.Read(ref _disposed) == 1) return;
         try
         {
             if (_ws.State == WebSocketState.Open)

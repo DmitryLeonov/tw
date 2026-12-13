@@ -115,12 +115,16 @@ func (bm *BotManager) ResetContext() {
 // Bots start playing immediately.
 // StartBotsOnDemand registers and starts up to count built-in bots.
 //
-// The operation is all-or-nothing: if a bot cannot be registered (name
-// collision, match full), everything this call did is undone — the started
-// decision loops are stopped and waited for, the engine players and their
-// cells are removed, and the RoundManager bookkeeping is dropped. A
-// half-registered bot would occupy a slot and leave the engine waiting for
-// an action that never arrives (twserver/AGENTS §3.1, §7).
+// A name already held by another player (a human who legitimately took a
+// name from the bot rotation, or an operator reservation) only skips that
+// one agent — the rest of the roster still starts (audit #247).
+//
+// For every other registration failure the operation is all-or-nothing:
+// everything this call did is undone — the started decision loops are
+// stopped and waited for, the engine players and their cells are removed,
+// and the RoundManager bookkeeping is dropped. A half-registered bot would
+// occupy a slot and leave the engine waiting for an action that never
+// arrives (twserver/AGENTS §3.1, §7).
 func (bm *BotManager) StartBotsOnDemand(count int) error {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
@@ -144,6 +148,16 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 
 	for i := 0; i < count; i++ {
 		agent := bm.agents[i]
+
+		// A human may have registered this exact name before the match
+		// started — /join does not forbid names from the bot rotation.
+		// Such a collision skips just this agent; the rest of the roster
+		// still starts (audit #247). The pre-check is race-free: both
+		// /join and StartGame hold the server mutex.
+		if bm.engine.NameTaken(agent.Name()) {
+			log.Printf("Bot %s skipped: name already taken", agent.Name())
+			continue
+		}
 
 		player, err := bm.engine.Join(agent.Name())
 		if err != nil {

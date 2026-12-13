@@ -918,6 +918,55 @@ func TestIntegration_MixedMatchBotsAndClient(t *testing.T) {
 	waitForCond(t, 5*time.Second, func() bool { return len(bm.LogEntries()) > 0 }, "bot actions to be recorded")
 }
 
+// TestIntegration_HumanTookBotNameStartsRestOfRoster: a human who
+// registered a bot-rotation name through /join before the start must
+// displace only that one agent — /start still succeeds and the remaining
+// bots play (audit #247; before the fix the collision rolled the whole
+// roster back and the match ran with no bots at all).
+func TestIntegration_HumanTookBotNameStartsRestOfRoster(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   50, // long enough that the match cannot end mid-test
+		TurnDelay:  200 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	cfg := &GameConfig{
+		MaxPlayers:  4,
+		MaxTurns:    50,
+		BotsEnabled: true,
+		ResultsDir:  t.TempDir(),
+	}
+	srv := NewWithConfig(engine, cfg)
+	ts := httptest.NewServer(testMux(srv))
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	// The name is from the BuildBotList rotation front.
+	joinPlayer(t, ts, "Bot-aggressive-1")
+
+	startGame(t, ts) // must be 200 despite the collision
+
+	bm := srv.GetBotManager()
+	waitForCond(t, 5*time.Second, func() bool { return len(bm.BotIDs()) == 2 }, "two remaining bots to register")
+
+	names := leaderboardNames(t, ts)
+	if len(names) != 3 {
+		t.Fatalf("leaderboard has %d players (%v), want 3", len(names), names)
+	}
+	want := map[string]bool{"Bot-aggressive-1": true, "Bot-defensive-2": true, "Bot-expansion-3": true}
+	for _, n := range names {
+		if !want[n] {
+			t.Errorf("unexpected leaderboard name %q, want %v", n, want)
+		}
+	}
+
+	// The surviving bots actually play through the shared round loop.
+	waitForCond(t, 5*time.Second, func() bool { return len(bm.LogEntries()) > 0 }, "bot actions to be recorded")
+}
+
 // TestIntegration_StopStartCycle: StopGame invalidates tokens and resets
 // the match; the same player name can rejoin with a fresh token and the
 // next StartGame runs a working round loop from turn 0 (audit #78;

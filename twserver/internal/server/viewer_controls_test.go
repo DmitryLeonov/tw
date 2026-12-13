@@ -579,3 +579,52 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 		t.Error("header base text must strip arrows from both ends")
 	}
 }
+
+// TestViewerHTML_SortArrowMatchesOrder pins the arrow↔order agreement
+// (audit #250): the comparator reads sortDir=true as DESCENDING, so the
+// rendered arrow for sortDir=true must be '↓', and the static markup's
+// initial '↓ 🚩' must agree with the initial sortDir={territory:true} —
+// otherwise the first SSE frame flips the arrow without any click.
+func TestViewerHTML_SortArrowMatchesOrder(t *testing.T) {
+	s := viewerPage(t)
+
+	// Comparator: sortDir=true is descending (largest first).
+	if !strings.Contains(s, "return sortDir[sortKey] ? vb - va : va - vb;") {
+		t.Error("comparator must read sortDir=true as descending")
+	}
+	// updateArrows: same reading — descending renders '↓'.
+	if !strings.Contains(s, "const desc = sortDir[k];") {
+		t.Error("updateArrows must read the sortDir flag under its descending meaning")
+	}
+	if !strings.Contains(s, "const arrow = desc ? '\u2193' : '\u2191';") {
+		t.Error("descending sort must render the down arrow")
+	}
+	// Initial state and static markup must agree (no flip on first paint).
+	if !strings.Contains(s, "let sortDir = { territory: true };") {
+		t.Error("initial sort must be territory descending")
+	}
+	if !strings.Contains(s, `<th data-sort="territory" title="Territory">↓ 🚩</th>`) {
+		t.Error("static territory header must carry the down arrow matching the initial order")
+	}
+}
+
+// TestViewerHTML_HistorySelection pins the history highlight (audit #260):
+// the selection key is turn+player_id (one entry per player action per
+// turn), only the clicked entry is highlighted, and the highlight is
+// restored when updateHistory rebuilds the list on every SSE frame.
+func TestViewerHTML_HistorySelection(t *testing.T) {
+	s := viewerPage(t)
+
+	if !strings.Contains(s, "li.dataset.key = entry.turn + ':' + entry.player_id;") {
+		t.Error("history entries must be keyed by turn+player_id, not turn alone")
+	}
+	if strings.Contains(s, "li.dataset.turn") {
+		t.Error("the turn-only selection key must not come back")
+	}
+	if !strings.Contains(s, "if (li.dataset.key === selectedHistoryKey) li.classList.add('selected');") {
+		t.Error("updateHistory must restore the selected class after rebuilding the list")
+	}
+	if !strings.Contains(s, "items.forEach(li => li.classList.toggle('selected', li.dataset.key === selectedHistoryKey));") {
+		t.Error("the click handler must highlight exactly the clicked entry")
+	}
+}

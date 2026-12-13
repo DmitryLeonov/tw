@@ -396,6 +396,54 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
+    /// Audit #248: the test above could not see the CloseAsync defect — the
+    /// loop's real exit sequence is CloseAsync (GameLoop.RunOnConnectionAsync
+    /// finally) followed by ConnectWebSocketAsync on the next reconnect, and
+    /// CloseAsync used to consume the disposal flag, so both its own Dispose()
+    /// and the teardown above early-returned: the pump survived to its read
+    /// deadline and the abandoned socket stayed open until the finalizer.
+    /// Against the pool mock (counts TCP teardowns, never answers a close
+    /// frame) the sequence must show: CloseAsync completes the event channel
+    /// (pump cancelled) and the mock observes the previous socket gone.
+    /// </summary>
+    [Fact]
+    public async Task CloseAsync_ReleasesSocketOfPreviousConnection()
+    {
+        var (baseUrl, listener, closedConnections) = StartMockWebSocketPool();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var first = await api.ConnectWebSocketAsync(cts.Token);
+            await first.CloseAsync();                   // the loop's finally path
+            await api.ConnectWebSocketAsync(cts.Token); // reconnect: #2
+
+            // CloseAsync must have cancelled the pump: its channel completes.
+            // Before the fix the pump lived on to its 30 s read deadline.
+            var completed = await Task.WhenAny(
+                first.Events.Completion, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.True(ReferenceEquals(completed, first.Events.Completion),
+                "CloseAsync left the read pump running (audit #248)");
+
+            // And the socket must be gone at the TCP level: the mock never
+            // answers the close frame, so only the abort/dispose behind
+            // Dispose() can produce the FIN/RST the mock counts.
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (closedConnections() < 1 && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+
+            Assert.True(closedConnections() >= 1,
+                "CloseAsync left the previous socket open — its Dispose was " +
+                "disabled by the consumed flag (audit #248)");
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    /// <summary>
     /// Audit #51/#57: Dispose runs on the application-exit path, where waiting
     /// for a peer that never answers the close frame used to hang the client
     /// forever. The exit path aborts instead of performing the handshake.
