@@ -824,6 +824,16 @@ public class GameLoop
                     rank++;
                 }
             }
+            else
+            {
+                // The request succeeded, so the silence is about the payload:
+                // without this the client announces the final leaderboard and
+                // then reports nothing at all — neither an error nor a
+                // warning — when the response has no "leaderboard" key or
+                // holds something other than a list (parity with Go's
+                // "leaderboard response has no list").
+                Logger.WriteLine("[GAME] Leaderboard response has no list");
+            }
         }
         catch (Exception ex)
         {

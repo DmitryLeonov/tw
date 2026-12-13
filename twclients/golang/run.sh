@@ -14,9 +14,31 @@ LOGLEVEL=INFO
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --name) NAME="$2"; shift 2 ;;
-        --config) CONFIG="$2"; shift 2 ;;
-        --log-level) LOGLEVEL="$2"; shift 2 ;;
+        # An option needs its value: a bare "shift 2" under set -e dies with
+        # bash's "shift count out of range" and never reaches the Usage
+        # branch, so "./run.sh --name" gave a raw shell error instead of the
+        # advertised message (audit #308).
+        --name)
+            if [ $# -lt 2 ]; then
+                echo "Option --name requires a value" >&2
+                echo "Usage: ./run.sh [--name NAME] [--config PATH] [--log-level LEVEL]" >&2
+                exit 1
+            fi
+            NAME="$2"; shift 2 ;;
+        --config)
+            if [ $# -lt 2 ]; then
+                echo "Option --config requires a value" >&2
+                echo "Usage: ./run.sh [--name NAME] [--config PATH] [--log-level LEVEL]" >&2
+                exit 1
+            fi
+            CONFIG="$2"; shift 2 ;;
+        --log-level)
+            if [ $# -lt 2 ]; then
+                echo "Option --log-level requires a value" >&2
+                echo "Usage: ./run.sh [--name NAME] [--config PATH] [--log-level LEVEL]" >&2
+                exit 1
+            fi
+            LOGLEVEL="$2"; shift 2 ;;
         *)
             echo "Unknown option: $1" >&2
             echo "Usage: ./run.sh [--name NAME] [--config PATH] [--log-level LEVEL]" >&2

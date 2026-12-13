@@ -1,4 +1,9 @@
 using System;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using TerritoryWars.Api;
 using Xunit;
 
@@ -86,5 +91,98 @@ public class JoinTests
     public void IsFatalJoinError_ClassifiesServerRejections(string message, bool expected)
     {
         Assert.Equal(expected, GameApiClient.IsFatalJoinError(message));
+    }
+
+    // Join goes out WITHOUT credentials (AGENTS §13.2 parity): a re-join
+    // happens exactly when the old token was invalidated, so a bearer on
+    // /join would leak a revoked credential. The old client hung the bearer
+    // on HttpClient.DefaultRequestHeaders, and every re-join through the
+    // same client carried it while the comment promised the opposite (Go's
+    // Join never sets the header, Python's httpx client has no default
+    // auth). The authenticated endpoints must still carry the CURRENT token
+    // — after a re-join that is the fresh one, adopted from the join
+    // response.
+    [Fact]
+    public async Task JoinAsync_CarriesNoBearer_StateUsesTheFreshToken()
+    {
+        int port;
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+
+        string? joinAuth = null, stateAuth = null;
+        var served = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await listener.GetContextAsync();
+                }
+                catch
+                {
+                    return; // listener stopped
+                }
+
+                string path = ctx.Request.Url!.AbsolutePath;
+                int status;
+                string body;
+                if (path == "/api/v1/join")
+                {
+                    Volatile.Write(ref joinAuth, ctx.Request.Headers["Authorization"]);
+                    status = 201;
+                    body = """
+                        {"player_id":"p01","token":"fresh-token","websocket_url":"/ws"}
+                        """;
+                }
+                else if (path == "/api/v1/state")
+                {
+                    Volatile.Write(ref stateAuth, ctx.Request.Headers["Authorization"]);
+                    status = 200;
+                    body = """
+                        {"match_id":"m1","player_id":"p01","turn":1,"game_over":false,
+                         "width":10,"height":10,"energy":5,"score":0,"cells":[],"players":[]}
+                        """;
+                }
+                else
+                {
+                    status = 404;
+                    body = "{}";
+                }
+
+                byte[] bytes = Encoding.UTF8.GetBytes(body);
+                ctx.Response.StatusCode = status;
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        try
+        {
+            // "revoked-token" stands for the token the server invalidated —
+            // the state a re-join starts from.
+            using var api = new GameApiClient(
+                $"http://127.0.0.1:{port}", "revoked-token", 5, "TestBot");
+
+            var join = await api.JoinAsync("TestBot", CancellationToken.None);
+            Assert.Equal("fresh-token", join.Token);
+            Assert.Null(Volatile.Read(ref joinAuth));
+
+            await api.GetObservationAsync(CancellationToken.None);
+            Assert.Equal("Bearer fresh-token", Volatile.Read(ref stateAuth));
+        }
+        finally
+        {
+            listener.Stop();
+            listener.Close();
+            await served;
+        }
     }
 }

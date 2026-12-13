@@ -91,23 +91,45 @@ func snapshotStateAndHistory(engine *game.Engine, bots botBookkeeping, phase Mat
 	return buildViewerState(engine, botIDs, entries, phase), entries
 }
 
-// uniqueResultsFile opens results.<stamp>.<ext> for writing; if that name is
-// already taken (two matches saved in the same second), a counter suffix
-// keeps both records — the point of the timestamped name is that saves never
-// overwrite each other. The file is created with O_EXCL: stat-then-truncate
-// let two server processes sharing a results directory clobber the same
-// name inside that window.
-func uniqueResultsFile(dir, stamp, ext string) (*os.File, error) {
-	path := filepath.Join(dir, fmt.Sprintf("results.%s.%s", stamp, ext))
-	for n := 2; ; n++ {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+// uniqueResultsPair claims results.<stamp>.txt and results.<stamp>.html for
+// writing and returns both open files. The record is a pair (AGENTS §15.8),
+// so the counter suffix that resolves a collision (two matches saved in the
+// same second) moves BOTH extensions together: claiming each extension with
+// its own counter let the pairs cross between two server processes sharing a
+// results directory — one match got the base txt with the "-2" html, the
+// other the "-2" txt with the base html. Files are created with O_EXCL: a
+// name is claimed at the moment it is chosen, so stat-then-truncate cannot
+// let two processes clobber the same name. If the text name is free but the
+// html name is taken, the just-created text file is removed and the next
+// suffix is tried — O_EXCL guarantees this call is the file's only creator,
+// so the removal cannot destroy another save's record.
+func uniqueResultsPair(dir, stamp string) (textFile, htmlFile *os.File, err error) {
+	for n := 1; ; n++ {
+		suffix := ""
+		if n > 1 {
+			suffix = fmt.Sprintf("-%d", n)
+		}
+		textPath := filepath.Join(dir, fmt.Sprintf("results.%s%s.txt", stamp, suffix))
+		htmlPath := filepath.Join(dir, fmt.Sprintf("results.%s%s.html", stamp, suffix))
+
+		textFile, err = os.OpenFile(textPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return nil, nil, err
+		}
+		htmlFile, err = os.OpenFile(htmlPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err == nil {
-			return f, nil
+			return textFile, htmlFile, nil
+		}
+		_ = textFile.Close()
+		if rmErr := os.Remove(textPath); rmErr != nil {
+			return nil, nil, fmt.Errorf("roll back %s: %w", textPath, rmErr)
 		}
 		if !os.IsExist(err) {
-			return nil, err
+			return nil, nil, err
 		}
-		path = filepath.Join(dir, fmt.Sprintf("results.%s-%d.%s", stamp, n, ext))
 	}
 }
 

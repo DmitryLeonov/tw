@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -70,6 +71,92 @@ func TestClientLaunchers_FlagsMatchUsage(t *testing.T) {
 		sh, cmd := advertised["run.sh"], advertised["run.cmd"]
 		if strings.Join(sh, " ") != strings.Join(cmd, " ") {
 			t.Errorf("%s: flag sets diverge: run.sh %v, run.cmd %v", dir, sh, cmd)
+		}
+	}
+}
+
+// TestClientLaunchers_OptionWithoutValue_RefusedWithUsage: an option given
+// without its value must be refused with the advertised Usage on both
+// platforms (audit #308). run.sh assigned "$2" and did "shift 2" under
+// set -e: with no value left, bash died with "shift count out of range" —
+// a raw shell error, no Usage, and the failure mode differed per script.
+// run.cmd read the empty %~2 and started the client with an empty name.
+//
+// The bash half runs the real parser: the while/done block is extracted
+// from run.sh, given default assignments and a success marker, and executed.
+// A bare option must exit non-zero before the marker with a Usage line; the
+// old code exited silently with bash's shift error, so this pin fails there.
+// Extraction stops at the first "done" — the launch line after the loop
+// never runs, so no client process is started. The run.cmd half is static:
+// cmd.exe cannot run here.
+func TestClientLaunchers_OptionWithoutValue_RefusedWithUsage(t *testing.T) {
+	for _, dir := range []string{"twclients/csharp", "twclients/golang", "twclients/python"} {
+		shPath := filepath.Join("..", "..", "..", dir, "run.sh")
+		data, err := os.ReadFile(shPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", shPath, err)
+		}
+		text := string(data)
+
+		var lines []string
+		inLoop := false
+		for _, line := range strings.Split(text, "\n") {
+			if !inLoop && strings.HasPrefix(line, "while [ $# -gt 0 ]") {
+				inLoop = true
+			}
+			if !inLoop {
+				if strings.HasPrefix(line, "NAME=") || strings.HasPrefix(line, "CONFIG=") {
+					lines = append(lines, strings.TrimSuffix(line, "\r"))
+				}
+				continue
+			}
+			lines = append(lines, strings.TrimSuffix(line, "\r"))
+			if line == "done" {
+				break
+			}
+		}
+		if !inLoop {
+			t.Errorf("%s/run.sh: no flag loop found — test lost its subject", dir)
+			continue
+		}
+
+		script := filepath.Join(t.TempDir(), "parse.sh")
+		body := append([]string{"#!/usr/bin/env bash", "set -e"}, lines...)
+		body = append(body, "echo PARSE-OK", "")
+		if err := os.WriteFile(script, []byte(strings.Join(body, "\n")), 0o755); err != nil {
+			t.Fatalf("write %s: %v", script, err)
+		}
+
+		// Bare option: refused with Usage, and the parser never reports success.
+		out, err := exec.Command("bash", script, "--name").CombinedOutput()
+		got := string(out)
+		if err == nil || !strings.Contains(got, "Usage:") || strings.Contains(got, "PARSE-OK") {
+			t.Errorf("%s/run.sh: an option without a value is not refused with Usage "+
+				"(exit %v, output: %q)", dir, err, strings.TrimSpace(got))
+		}
+
+		// The same parser still accepts a normal flag/value pair.
+		out, err = exec.Command("bash", script, "--name", "Alice").CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "PARSE-OK") {
+			t.Errorf("%s/run.sh: a normal option/value pair no longer parses "+
+				"(exit %v, output: %q)", dir, err, strings.TrimSpace(string(out)))
+		}
+
+		// run.cmd: the same refusal must exist, and the assigned values are
+		// quoted so a trailing space cannot ride into the client's argv.
+		cmdPath := filepath.Join("..", "..", "..", dir, "run.cmd")
+		data, err = os.ReadFile(cmdPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", cmdPath, err)
+		}
+		cmdText := string(data)
+		if !strings.Contains(cmdText, `if "%~2"==""`) {
+			t.Errorf("%s/run.cmd: an option without a value starts the client with an empty one", dir)
+		}
+		for _, name := range []string{"NAME", "CONFIG"} {
+			if !strings.Contains(cmdText, `set "`+name+`=%~2"`) {
+				t.Errorf(`%s/run.cmd: set %s=%%~2 is unquoted — trailing spaces ride into argv`, dir, name)
+			}
 		}
 	}
 }

@@ -860,7 +860,7 @@ func (rm *RoundManager) resultsText() (string, bool) {
 // Callers that must honour the one-record-per-match contract go through
 // recordResults (save paths) or ShowResults (console): calling PrintResults
 // directly mints a new record per invocation and races the other save
-// paths inside uniqueResultsFile.
+// paths inside uniqueResultsPair.
 //
 // The error reports whether the TEXT record made it to disk — that is the
 // record the results directory is consumed through. A snapshot failure does
@@ -888,14 +888,22 @@ func (rm *RoundManager) PrintResults() error {
 		return fmt.Errorf("create results dir: %w", err)
 	}
 
-	textFile, err := uniqueResultsFile(resultsDir, stamp, "txt")
+	// The pair is claimed in one step so the two names of one match always
+	// carry the same counter suffix, even when another server process saves
+	// into the same results directory in the same second.
+	textFile, htmlFile, err := uniqueResultsPair(resultsDir, stamp)
 	if err != nil {
-		log.Printf("Warning: failed to create results file: %v", err)
-		return fmt.Errorf("create results file: %w", err)
+		log.Printf("Warning: failed to create results files: %v", err)
+		return fmt.Errorf("create results files: %w", err)
 	}
 	textPath := textFile.Name()
+	htmlPath := htmlFile.Name()
 	if _, err := textFile.WriteString(text); err != nil {
 		_ = textFile.Close()
+		_ = htmlFile.Close()
+		// The text record did not make it: drop the claimed html so the
+		// directory does not hold an empty page next to a broken record.
+		_ = os.Remove(htmlPath)
 		log.Printf("Warning: failed to save results to %s: %v", textPath, err)
 		return fmt.Errorf("write %s: %w", textPath, err)
 	}
@@ -914,17 +922,16 @@ func (rm *RoundManager) PrintResults() error {
 	state, entries := snapshotStateAndHistory(rm.engine, bots, PhaseStopped)
 	page, err := renderSnapshotHTML(state, entries)
 	if err != nil {
+		_ = htmlFile.Close()
+		// The name was claimed with the pair; with no page to put into it,
+		// remove it so the record degrades to text-only.
+		_ = os.Remove(htmlPath)
 		log.Printf("Warning: failed to render results snapshot: %v", err)
 		return nil
 	}
-	htmlFile, err := uniqueResultsFile(resultsDir, stamp, "html")
-	if err != nil {
-		log.Printf("Warning: failed to create results snapshot file: %v", err)
-		return nil
-	}
-	htmlPath := htmlFile.Name()
 	if _, err := htmlFile.Write(page); err != nil {
 		_ = htmlFile.Close()
+		_ = os.Remove(htmlPath)
 		log.Printf("Warning: failed to save results snapshot to %s: %v", htmlPath, err)
 		return nil
 	}
@@ -939,7 +946,7 @@ func (rm *RoundManager) PrintResults() error {
 // reaches stdout, but the record file goes through the shared save
 // contract — recordResults claims the one-record-per-match flag under
 // saveMu, so repeated presses no longer mint a file per keypress and
-// cannot race the game over/stop saves inside uniqueResultsFile.
+// cannot race the game over/stop saves inside uniqueResultsPair.
 // When the match was already recorded (by this command or
 // the game over/stop path) only the table is printed again.
 //

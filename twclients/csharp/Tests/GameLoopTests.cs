@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -26,6 +27,10 @@ namespace TerritoryWarsClient.Tests;
 /// events are not turn signals, the HTTP state slice is the fallback, and the
 /// recovery/wait-for-next-game states are shared by every game-over trajectory.
 /// </summary>
+// Shares the process-wide Logger with LoggerTests: the leaderboard warning
+// pin below observes the log file, and a concurrent Logger.Init from
+// LoggerTests would swap the writer out from under it.
+[Collection("LoggerState")]
 public class GameLoopTests
 {
     /// <summary>
@@ -760,6 +765,78 @@ public class GameLoopTests
         finally
         {
             mock.Stop();
+        }
+    }
+
+    // Mirror of Go's TestPrintFinalStateLeaderboardWithoutList: when the
+    // leaderboard fetch succeeds but the payload has no usable list — the
+    // "leaderboard" key is missing or holds something other than an array —
+    // the client must warn instead of going silent, and the loop must still
+    // settle into the wait-for-next-game state. The warning is observed
+    // through the Logger's file sink: capturing the console would race the
+    // other test classes.
+    [Theory]
+    [InlineData("""{"status":{"turn":5}}""")]
+    [InlineData("""{"status":{"turn":5},"leaderboard":"oops"}""")]
+    public async Task PrintFinalLeaderboard_ResponseWithoutList_WarnsAndKeepsWaiting(string leaderboard)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tw-leaderboard-pin", Guid.NewGuid().ToString("N"));
+        var logFile = Path.Combine(dir, "loop.log");
+        TerritoryWars.Logger.Init(logFile);
+        MockServer mock = null!;
+        mock = StartMockServer(async (ws, _) =>
+        {
+            await SendEventAsync(ws, ObservationEvent(11, score: 70));
+            await SendEventAsync(ws, """{"type":"GAME_OVER","message":"game has ended"}""");
+            while (await ReceiveFrameAsync(ws) != null) { }
+        }, _ => (200, StateJson(12, gameOver: true, score: 77)), leaderboard: leaderboard);
+        try
+        {
+            using var api = new GameApiClient(mock.BaseUrl, "tok", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3,
+                reconnectDelay: TimeSpan.FromMilliseconds(200),
+                eventTimeout: TimeSpan.FromMilliseconds(150));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+
+            var run = loop.RunAsync(cts.Token);
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            while (mock.LeaderboardHits == 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+            Assert.True(mock.LeaderboardHits >= 1, "the final report never ran");
+
+            string logged = string.Empty;
+            deadline = DateTime.UtcNow.AddSeconds(2);
+            while (!logged.Contains("Leaderboard response has no list") && DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    if (File.Exists(logFile))
+                        logged = File.ReadAllText(logFile);
+                }
+                catch (IOException)
+                {
+                    // The writer holds the file for this instant; retry.
+                }
+                await Task.Delay(50);
+            }
+            Assert.Contains("Leaderboard response has no list", logged);
+
+            // The warning is not a stop: the loop keeps polling for the reset.
+            Assert.False(run.IsCompleted);
+            deadline = DateTime.UtcNow.AddSeconds(2);
+            while (mock.StateCalls < 3 && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+            Assert.True(mock.StateCalls >= 3,
+                $"only {mock.StateCalls} state reads — the wait-for-next-game phase never ran (§13.4)");
+
+            cts.Cancel();
+            await run;
+        }
+        finally
+        {
+            mock.Stop();
+            TerritoryWars.Logger.Dispose();
+            try { Directory.Delete(dir, true); } catch (IOException) { }
         }
     }
 

@@ -9,6 +9,8 @@ namespace TerritoryWars.Tests;
 /// Directory.CreateDirectory or File.Open — a traceback for what is really
 /// a degraded logging setup.
 /// </summary>
+// Shares the process-wide Logger with the GameLoopTests warning pin.
+[Collection("LoggerState")]
 public class LoggerTests
 {
     [Fact]

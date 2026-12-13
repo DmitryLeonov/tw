@@ -3,48 +3,79 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
+// resultsStem is the pair identity: the text table and the HTML snapshot of
+// one match must share everything but the extension (AGENTS §15.8).
+func resultsStem(path string) string {
+	base := filepath.Base(path)
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
 // The results record is named by the second it was written in, and two saves
-// claiming the same name must both survive. uniqueResultsPath used to probe
-// with os.Stat and the caller then truncated the name it picked, so two
-// server processes sharing a results directory — or two saves racing inside
-// the same second — could pick the same path and overwrite each other. The
-// helper now creates the file itself with O_EXCL, so a name is claimed at the
-// moment it is chosen.
-func TestUniqueResultsFile_ClaimsNameWithOExcl(t *testing.T) {
+// claiming the same name must both survive. uniqueResultsPair used to be
+// probed with os.Stat and the caller then truncated the name it picked, so
+// two server processes sharing a results directory — or two saves racing
+// inside the same second — could pick the same path and overwrite each
+// other. The helper now creates each file itself with O_EXCL, so a name is
+// claimed at the moment it is chosen.
+func TestUniqueResultsPair_ClaimsNamesWithOExcl(t *testing.T) {
 	dir := t.TempDir()
 	stamp := "20261213-120000"
 
-	first, err := uniqueResultsFile(dir, stamp, "txt")
+	firstTxt, firstHtml, err := uniqueResultsPair(dir, stamp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := first.WriteString("first match"); err != nil {
+	if _, err := firstTxt.WriteString("first match"); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.Close(); err != nil {
+	if _, err := firstHtml.WriteString("<html>first</html>"); err != nil {
 		t.Fatal(err)
 	}
+	_ = firstTxt.Close()
+	_ = firstHtml.Close()
 
-	second, err := uniqueResultsFile(dir, stamp, "txt")
+	secondTxt, secondHtml, err := uniqueResultsPair(dir, stamp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := second.WriteString("second match"); err != nil {
+	if _, err := secondTxt.WriteString("second match"); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.Close(); err != nil {
+	if _, err := secondHtml.WriteString("<html>second</html>"); err != nil {
 		t.Fatal(err)
+	}
+	_ = secondTxt.Close()
+	_ = secondHtml.Close()
+
+	// Every name is claimed once — no two files of the two records collide.
+	names := []string{firstTxt.Name(), firstHtml.Name(), secondTxt.Name(), secondHtml.Name()}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if seen[name] {
+			t.Fatalf("two saves claimed %s", name)
+		}
+		seen[name] = true
+	}
+	// Within each record the txt and html carry the same counter suffix.
+	if resultsStem(firstTxt.Name()) != resultsStem(firstHtml.Name()) {
+		t.Errorf("first record split across %s and %s", firstTxt.Name(), firstHtml.Name())
+	}
+	if resultsStem(secondTxt.Name()) != resultsStem(secondHtml.Name()) {
+		t.Errorf("second record split across %s and %s", secondTxt.Name(), secondHtml.Name())
+	}
+	if resultsStem(firstTxt.Name()) == resultsStem(secondTxt.Name()) {
+		t.Fatalf("both records claimed stem %s", resultsStem(firstTxt.Name()))
 	}
 
-	if first.Name() == second.Name() {
-		t.Fatalf("both saves claimed %s", first.Name())
-	}
 	for _, tc := range []struct{ path, want string }{
-		{first.Name(), "first match"},
-		{second.Name(), "second match"},
+		{firstTxt.Name(), "first match"},
+		{firstHtml.Name(), "<html>first</html>"},
+		{secondTxt.Name(), "second match"},
+		{secondHtml.Name(), "<html>second</html>"},
 	} {
 		data, err := os.ReadFile(tc.path)
 		if err != nil {
@@ -59,7 +90,7 @@ func TestUniqueResultsFile_ClaimsNameWithOExcl(t *testing.T) {
 
 // A file that already carries the exact timestamped name must never be
 // truncated — that is the whole difference from stat-then-write.
-func TestUniqueResultsFile_NeverTruncatesExisting(t *testing.T) {
+func TestUniqueResultsPair_NeverTruncatesExisting(t *testing.T) {
 	dir := t.TempDir()
 	stamp := "20261213-120001"
 	taken := filepath.Join(dir, "results."+stamp+".txt")
@@ -67,13 +98,14 @@ func TestUniqueResultsFile_NeverTruncatesExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f, err := uniqueResultsFile(dir, stamp, "txt")
+	textFile, htmlFile, err := uniqueResultsPair(dir, stamp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer textFile.Close()
+	defer htmlFile.Close()
 
-	if f.Name() == taken {
+	if textFile.Name() == taken {
 		t.Fatalf("the helper claimed the existing %s instead of a free name", taken)
 	}
 	data, err := os.ReadFile(taken)
@@ -82,5 +114,57 @@ func TestUniqueResultsFile_NeverTruncatesExisting(t *testing.T) {
 	}
 	if string(data) != "already recorded" {
 		t.Errorf("%s was modified: %q", taken, data)
+	}
+}
+
+// The pair must never cross between two processes saving in the same second.
+// With per-extension counters this interleaving produced a broken record:
+// process A claimed the base txt, process B claimed the base html, and A's
+// html claim then landed on "-2" — A's txt and html no longer described the
+// same match. So when the html name is taken, the text file this call just
+// created must be rolled back and BOTH names move to the next suffix.
+func TestUniqueResultsPair_PairsNeverCross(t *testing.T) {
+	dir := t.TempDir()
+	stamp := "20261213-120002"
+
+	// Another process already holds the base html of this second.
+	takenHtml := filepath.Join(dir, "results."+stamp+".html")
+	if err := os.WriteFile(takenHtml, []byte("<html>other match</html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	textFile, htmlFile, err := uniqueResultsPair(dir, stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer textFile.Close()
+	defer htmlFile.Close()
+
+	if resultsStem(textFile.Name()) != resultsStem(htmlFile.Name()) {
+		t.Fatalf("record split across %s and %s", textFile.Name(), htmlFile.Name())
+	}
+	if htmlFile.Name() == takenHtml {
+		t.Fatalf("the helper claimed the existing %s", takenHtml)
+	}
+	data, err := os.ReadFile(takenHtml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "<html>other match</html>" {
+		t.Errorf("%s was modified: %q", takenHtml, data)
+	}
+
+	// The rolled-back text file must leave no orphan behind: the directory
+	// holds exactly the other match's html and this record's moved pair.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("directory holds %d entries (%v), want 3 — the rolled-back txt left an orphan", len(entries), names)
 	}
 }

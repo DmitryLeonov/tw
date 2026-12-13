@@ -47,8 +47,24 @@ public class GameApiClient : IDisposable
         {
             Timeout = _httpTimeout
         };
-        _httpClient.DefaultRequestHeaders.Authorization =
-            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        // No DefaultRequestHeaders.Authorization: the join request must go
+        // without credentials (parity with Go's Join and Python's register —
+        // Go builds the request without the header, Python's httpx client has
+        // no default auth). A default header would ride along on every
+        // re-join and leak the token the server just invalidated. Bearer
+        // tokens are set per request instead.
+    }
+
+    /// <summary>
+    /// Builds a request carrying the current bearer token. Only the endpoints
+    /// that authenticate (state, leaderboard) use it — join does not.
+    /// </summary>
+    private HttpRequestMessage AuthenticatedRequest(HttpMethod method, string path)
+    {
+        var request = new HttpRequestMessage(method, $"{_baseUrl}{path}");
+        request.Headers.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _token);
+        return request;
     }
 
     /// <summary>
@@ -63,8 +79,8 @@ public class GameApiClient : IDisposable
     {
         try
         {
-            var response = await _httpClient.GetAsync(
-                $"{_baseUrl}/api/v1/state", ct);
+            var response = await _httpClient.SendAsync(
+                AuthenticatedRequest(HttpMethod.Get, "/api/v1/state"), ct);
 
             response.EnsureSuccessStatusCode();
 
@@ -93,8 +109,8 @@ public class GameApiClient : IDisposable
     {
         try
         {
-            var response = await _httpClient.GetAsync(
-                $"{_baseUrl}/api/v1/leaderboard", ct);
+            var response = await _httpClient.SendAsync(
+                AuthenticatedRequest(HttpMethod.Get, "/api/v1/leaderboard"), ct);
 
             response.EnsureSuccessStatusCode();
 
@@ -128,8 +144,15 @@ public class GameApiClient : IDisposable
         var content = new StringContent(json, Encoding.UTF8,
             "application/json");
 
-        var response = await _httpClient.PostAsync(
-            $"{_baseUrl}/api/v1/join", content, ct);
+        // Join carries no Authorization header on purpose (parity with Go's
+        // Join and Python's register): a re-join happens exactly when the old
+        // token was invalidated, and sending it would leak a revoked
+        // credential.
+        var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/v1/join")
+        {
+            Content = content
+        };
+        var response = await _httpClient.SendAsync(request, ct);
 
         var responseJson = await response.Content.ReadAsStringAsync(ct);
         var join = ParseJoinResponse((int)response.StatusCode, responseJson);
@@ -141,14 +164,12 @@ public class GameApiClient : IDisposable
         // dial time).
         //
         // A successful join also adopts the new token on this client, so the
-        // recovery path needs no separate UpdateToken round-trip: the join
-        // request itself is sent without credentials and the client keeps the
-        // new bearer for every later call (parity with Go's Join and Python's
-        // register). A failed join leaves token and endpoint untouched.
+        // recovery path needs no separate UpdateToken round-trip: every later
+        // authenticated call picks the new bearer up through
+        // AuthenticatedRequest (parity with Go's Join and Python's register).
+        // A failed join leaves token and endpoint untouched.
         _wsPath = join.WebsocketUrl;
         _token = join.Token;
-        _httpClient.DefaultRequestHeaders.Authorization =
-            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", join.Token);
         return join;
     }
 

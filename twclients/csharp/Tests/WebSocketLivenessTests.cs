@@ -30,6 +30,10 @@ namespace TerritoryWarsClient.Tests;
 /// and ws_write_test.go; the protocol rules are identical, only the transport
 /// plumbing differs (§15).
 /// </summary>
+// Shares the process-wide Logger with LoggerTests and GameLoopTests: the
+// dispose pin below reads the log file, and a concurrent Logger.Init would
+// swap the writer out from under it.
+[Collection("LoggerState")]
 public class WebSocketLivenessTests
 {
     private static readonly TimeSpan TestPingInterval = TimeSpan.FromMilliseconds(20);
@@ -526,6 +530,127 @@ public class WebSocketLivenessTests
             hold.TrySetResult();
             listener.Stop();
         }
+    }
+
+    /// <summary>
+    /// Companion of Dispose_DuringActiveReceive_ExitsQuietly for the case that
+    /// bounded wait cannot cover: the drain window expires while the pump is
+    /// still running — a flood of events, or a log write that blocks. Dispose
+    /// then aborts the socket and walks away, and the pump's own exit must stay
+    /// quiet. The old code released the pump's cancellation token under the
+    /// live pump, so its next CreateLinkedTokenSource threw
+    /// ObjectDisposedException into ReadPumpAsync's unconditional catch:
+    /// SetFailure plus "[WS] Connection lost" — exactly the false connection
+    /// failure the #300 fix existed to suppress. The token and the write lock
+    /// are now released only when the drain confirmed the pump is gone.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_WhilePumpOutlivesDrain_ExitsQuietly()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tw-ws-dispose-pin", Guid.NewGuid().ToString("N"));
+        var logFile = Path.Combine(dir, "ws.log");
+        TerritoryWars.Logger.Init(logFile);
+
+        var stopMock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (baseUrl, listener) = StartWebSocketMock(async ws =>
+        {
+            // Nobody reads the channel, so every frame past the 64th takes the
+            // drop-oldest logging path: the pump spends its time inside the
+            // loop body — between receives, which is where a released token
+            // used to bite.
+            for (int i = 0; !stopMock.Task.IsCompleted; i++)
+            {
+                var frame = Encoding.UTF8.GetBytes($$"""{"type":"OBSERVATION","turn":{{i}}}""");
+                await ws.SendAsync(frame, WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(TimeSpan.FromMilliseconds(2));
+            }
+        });
+
+        try
+        {
+            var socket = await DialAsync(baseUrl);
+            var conn = new WebSocketConnection(socket,
+                TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5),
+                pumpDrainTimeout: TimeSpan.Zero);
+
+            // The flood is running: the pump is looping, not parked.
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+
+            conn.Dispose();
+
+            // The channel is bounded (DropOldest) and nobody consumed the flood,
+            // so its reader is still full: Completion only fires once the pump
+            // finished AND the buffer is empty. Drain first, then wait for the
+            // pump's exit.
+            while (conn.Events.TryRead(out _)) { }
+
+            // The aborted socket ends the pump on its own; Dispose did not
+            // wait for it, so give it a moment to finish and then look at what
+            // the exit left behind.
+            await Task.WhenAny(conn.Events.Completion, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.True(conn.Events.Completion.IsCompleted,
+                "the read pump never finished after Dispose aborted its socket");
+
+            Assert.Null(conn.Failure);
+
+            string logged = string.Empty;
+            if (File.Exists(logFile))
+            {
+                try { logged = File.ReadAllText(logFile); } catch (IOException) { }
+            }
+            Assert.DoesNotContain("Connection lost", logged);
+        }
+        finally
+        {
+            stopMock.TrySetResult();
+            listener.Stop();
+            TerritoryWars.Logger.Dispose();
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>
+    /// Deterministic companion of the pin above. The ObjectDisposedException
+    /// window is narrow — after the cancellation the pump normally leaves at
+    /// its loop check before it can re-link the token — so the behavioral pin
+    /// documents the contract but cannot be made to fail on the old code on
+    /// demand. What must not regress is the shape of the teardown itself: the
+    /// pump's cancellation token and the write lock are released only inside
+    /// the drained guard, and the pump's unconditional catch re-checks the
+    /// cancellation before it may call a teardown a lost connection.
+    /// </summary>
+    [Fact]
+    public void Dispose_ReleasesPumpResourcesOnlyUnderTheDrainedGuard()
+    {
+        var source = File.ReadAllText(FindSourceFile("Api/WebSocketConnection.cs"));
+
+        var start = source.IndexOf("public void Dispose()", StringComparison.Ordinal);
+        Assert.True(start >= 0, "Dispose() not found in WebSocketConnection.cs");
+        int open = source.IndexOf('{', start);
+        int depth = 0, end = open;
+        for (int i = open; i < source.Length; i++)
+        {
+            if (source[i] == '{') depth++;
+            else if (source[i] == '}' && --depth == 0) { end = i; break; }
+        }
+        string body = source.Substring(open, end - open + 1);
+
+        int guard = body.IndexOf("if (drained)", StringComparison.Ordinal);
+        Assert.True(guard >= 0,
+            "Dispose() waits for the pump with a bounded timeout but no longer " +
+            "records whether that wait confirmed the pump is gone (audit #307)");
+        string guardBlock = body.Substring(guard);
+        Assert.Contains("_pumpCts.Dispose();", guardBlock);
+        Assert.Contains("_writeLock.Dispose();", guardBlock);
+
+        // Outside the guard the releases must be gone: unconditional ones are
+        // what made the live pump's next CreateLinkedTokenSource throw.
+        string beforeGuard = body.Substring(0, guard);
+        Assert.DoesNotContain("_pumpCts.Dispose();", beforeGuard);
+        Assert.DoesNotContain("_writeLock.Dispose();", beforeGuard);
+
+        // The pump's final catch must keep a cancelled teardown quiet.
+        Assert.Contains("if (ct.IsCancellationRequested) return;", source);
     }
 
     /// <summary>

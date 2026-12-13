@@ -78,6 +78,7 @@ public sealed class WebSocketConnection : IDisposable
     private readonly TimeSpan _pingInterval;
     private readonly TimeSpan _pongTimeout;
     private readonly TimeSpan _readDeadline;
+    private readonly TimeSpan _pumpDrainTimeout;
     private readonly Channel<ServerEvent> _events;
     private readonly CancellationTokenSource _pumpCts;
     private readonly Task _pump;
@@ -89,14 +90,19 @@ public sealed class WebSocketConnection : IDisposable
     /// Wraps an established socket. The keepalive budget is a per-connection
     /// value, not a global, so tests can prove the deadline detection without
     /// waiting 30 s; production uses the parity constants above.
+    /// pumpDrainTimeout is injectable for the same reason: a test can force
+    /// the drain wait to expire while the pump is still running and prove
+    /// that teardown stays quiet even then (audit #307).
     /// </summary>
     public WebSocketConnection(ClientWebSocket ws,
-        TimeSpan? pingInterval = null, TimeSpan? pongTimeout = null)
+        TimeSpan? pingInterval = null, TimeSpan? pongTimeout = null,
+        TimeSpan? pumpDrainTimeout = null)
     {
         _ws = ws;
         _pingInterval = pingInterval ?? WsPingInterval;
         _pongTimeout = pongTimeout ?? WsPongTimeout;
         _readDeadline = _pingInterval + _pongTimeout;
+        _pumpDrainTimeout = pumpDrainTimeout ?? PumpDrainTimeout;
         _events = Channel.CreateBounded<ServerEvent>(new BoundedChannelOptions(WsEventBuffer)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
@@ -204,13 +210,24 @@ public sealed class WebSocketConnection : IDisposable
         // and a normal stop or a planned reconnect logged a connection
         // failure. The wait is bounded — Dispose must never hang on a socket
         // that ignores the cancellation.
-        try { _pump.Wait(PumpDrainTimeout); } catch { }
+        bool drained;
+        try { drained = _pump.Wait(_pumpDrainTimeout); } catch { drained = true; }
         SafeAbort();
         _ws.Dispose();
-        // Both are released once the pump is gone: nothing can take the
-        // cancellation token or the write lock after this point.
-        _pumpCts.Dispose();
-        _writeLock.Dispose();
+        // Both are released only once the pump is gone: nothing can take the
+        // cancellation token or the write lock after this point. When the
+        // bounded wait expired the pump is still running — it links a fresh
+        // CTS to _pumpCts on every iteration, so disposing the token under it
+        // made the next CreateLinkedTokenSource throw ObjectDisposedException,
+        // and the pump reported that as a lost connection: a normal stop or a
+        // planned reconnect logged "[WS] Connection lost" and set Failure.
+        // The socket is already aborted, so the pump ends by itself, and its
+        // cancellation check keeps that exit quiet (audit #307).
+        if (drained)
+        {
+            _pumpCts.Dispose();
+            _writeLock.Dispose();
+        }
     }
 
     /// <summary>
@@ -286,6 +303,13 @@ public sealed class WebSocketConnection : IDisposable
         }
         catch (Exception ex)
         {
+            // The socket died while the application was already tearing the
+            // connection down (Dispose aborts it, and a pump still inside the
+            // loop can also lose the linked CTS). Either way the cancellation
+            // verdict is ours, not the peer's: reporting it as "connection
+            // lost" made a normal stop or a planned reconnect log a failure
+            // the operator then reads as a dropped match (audit #307).
+            if (ct.IsCancellationRequested) return;
             SetFailure(ex);
             Logger.WriteLine($"[WS] Connection lost: {ex.Message}");
         }

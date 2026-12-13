@@ -12,12 +12,17 @@ set LOGLEVEL=INFO
 :loop
 if "%~1"=="" goto endloop
 REM Known options consume their value pair; anything else is refused.
-if "%~1"=="--name"      (set NAME=%~2&     shift& shift& goto loop)
-if "%~1"=="--config"    (set CONFIG=%~2&   shift& shift& goto loop)
-if "%~1"=="--log-level" (set LOGLEVEL=%~2& shift& shift& goto loop)
+REM An option without a value must be refused too: %~2 of a missing argument
+REM is empty, and the old code started the client with an empty name (audit
+REM #308). Values are quoted with ~ so a trailing space cannot ride along.
+if "%~1"=="--name"      (if "%~2"=="" (echo Option --name requires a value& goto usage) else (set "NAME=%~2"&     shift& shift& goto loop))
+if "%~1"=="--config"    (if "%~2"=="" (echo Option --config requires a value& goto usage) else (set "CONFIG=%~2"&   shift& shift& goto loop))
+if "%~1"=="--log-level" (if "%~2"=="" (echo Option --log-level requires a value& goto usage) else (set "LOGLEVEL=%~2"& shift& shift& goto loop))
+
+:usage
 echo Unknown option: %~1
 echo Usage: run.cmd [--name NAME] [--config PATH] [--log-level LEVEL]
 exit /b 1
 
 :endloop
-bin\twclient.exe --name %NAME% --config %CONFIG% --log-level %LOGLEVEL%
+bin\twclient.exe --name "%NAME%" --config "%CONFIG%" --log-level "%LOGLEVEL%"
