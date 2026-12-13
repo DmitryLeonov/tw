@@ -440,6 +440,22 @@
     drawMap();
   }
 
+  // The canvas fills the whole map area (resizeCanvas), so without an extra
+  // offset the board would stick to the canvas' top-left corner whenever the
+  // area is bigger than the board. The leftover space is split evenly —
+  // per dimension independently, and only where it is positive: a drawn
+  // board bigger than the canvas (zoomed in) keeps offset 0 and is moved by
+  // panning instead. The hover hit-test below must agree with the drawing
+  // transform, so both read the offset from this one function.
+  function viewOffset() {
+    const mapW = gameState.width * CELL_SIZE * zoom;
+    const mapH = gameState.height * CELL_SIZE * zoom;
+    return {
+      x: panX + Math.max(0, (canvas.width - mapW) / 2),
+      y: panY + Math.max(0, (canvas.height - mapH) / 2),
+    };
+  }
+
   function drawMap() {
     if (!gameState) return;
 
@@ -456,7 +472,8 @@
     ctx.fillRect(0, 0, w, h);
 
     ctx.save();
-    ctx.translate(panX, panY);
+    const off = viewOffset();
+    ctx.translate(off.x, off.y);
     ctx.scale(zoom, zoom);
 
     const cells = gameState.cells || [];
@@ -840,13 +857,15 @@
 
   // --- Canvas interaction ---
   canvas.addEventListener('mousemove', function(e) {
+    if (!gameState) return;
     const rect = canvas.getBoundingClientRect();
-    const mx = (e.clientX - rect.left - panX) / zoom;
-    const my = (e.clientY - rect.top - panY) / zoom;
+    // Same offset as the drawing transform — otherwise the highlighted cell
+    // is not the cell under the cursor once the board is centered.
+    const off = viewOffset();
+    const mx = (e.clientX - rect.left - off.x) / zoom;
+    const my = (e.clientY - rect.top - off.y) / zoom;
     const cx = Math.floor(mx / CELL_SIZE);
     const cy = Math.floor(my / CELL_SIZE);
-
-    if (!gameState) return;
     const cell = gameState.cells.find(c => c.x === cx && c.y === cy);
     if (cell) {
       hoveredCell = cell;

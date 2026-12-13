@@ -914,3 +914,37 @@ func TestPausePushesPhaseToSSE(t *testing.T) {
 		t.Fatal("pause did not reach the SSE stream — the page would keep the old phase until the next tick")
 	}
 }
+
+// TestViewerMapCentering pins the board placement rule (user request
+// 14.12.2026): the canvas fills the whole map area, so when the area is
+// bigger than the drawn board the leftover space must be split evenly —
+// checked per dimension independently, offset only where it is positive
+// (a board bigger than the canvas keeps offset 0 and is moved by panning).
+// The hover hit-test must use the same offset as the drawing transform:
+// with a raw panX/panY there the highlighted cell would not be the cell
+// under the cursor once the board is centered.
+func TestViewerMapCentering(t *testing.T) {
+	page := viewerPage(t)
+
+	for _, want := range []string{
+		"function viewOffset()",
+		"Math.max(0, (canvas.width - mapW) / 2)",
+		"Math.max(0, (canvas.height - mapH) / 2)",
+		"ctx.translate(off.x, off.y)",
+		"e.clientX - rect.left - off.x",
+		"e.clientY - rect.top - off.y",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("viewer.html is missing the centering rule %q", want)
+		}
+	}
+
+	for _, gone := range []string{
+		"e.clientX - rect.left - panX",
+		"e.clientY - rect.top - panY",
+	} {
+		if strings.Contains(page, gone) {
+			t.Errorf("viewer.html still positions the hover hit-test with %q — it bypasses the centering offset", gone)
+		}
+	}
+}
