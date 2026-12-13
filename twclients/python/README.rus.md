@@ -106,8 +106,8 @@ uv run python main.py --config config.json --log-level DEBUG
 |----------|----------|--------------|
 | `--server` | URL сервера (например, `http://localhost:8080`) | `http://localhost:8080` |
 | `--name` | Имя игрока | `StudentBot` |
-| `--config` | Путь к JSON-файлу конфига | (нет) |
-| `--log-level` | Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR | `INFO` |
+| `--config` | Путь к JSON-файлу конфига | `config.json` |
+| `--log-level` | Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR (регистр не важен; недопустимое значение — откат на `INFO` с предупреждением) | `INFO` |
 
 ### Файл конфигурации
 

@@ -106,8 +106,8 @@ uv run python main.py --config config.json --log-level DEBUG
 |-------------|------------------------------------|----------------------|
 | `--server`  | Server URL (e.g. `http://localhost:8080`) | `http://localhost:8080` |
 | `--name`    | Player name                       | `StudentBot`         |
-| `--config`  | Path to JSON config file          | (none)               |
-| `--log-level` | Logging level: DEBUG, INFO, WARN, WARNING, ERROR | `INFO` |
+| `--config`  | Path to JSON config file          | `config.json`        |
+| `--log-level` | Logging level: DEBUG, INFO, WARN, WARNING, ERROR (case-insensitive; an unknown value falls back to `INFO` with a warning) | `INFO` |
 
 ### Configuration File
 
