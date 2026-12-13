@@ -59,7 +59,7 @@ type BotLogEntry struct {
 // maxBotLogEntries bounds the bot action history kept for the viewer.
 // One entry per bot action per turn is unbounded across match restarts
 // (the viewer copies the full history into every SSE snapshot), so the
-// log keeps a sliding window of the most recent entries (audit #45).
+// log keeps a sliding window of the most recent entries.
 const maxBotLogEntries = 2000
 
 func (bl *botLogger) Log(entry BotLogEntry) {

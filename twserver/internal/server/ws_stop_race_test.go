@@ -12,7 +12,7 @@ import (
 	"twserver/internal/game"
 )
 
-// TestStopGame_WSRegistrationAfterStopDoesNotLeak (audit #110): the WS
+// TestStopGame_WSRegistrationAfterStopDoesNotLeak: the WS
 // handler authenticated the player and registered the connection without
 // holding the lifecycle lock, so StopGame could tear the match down
 // (ClearTokens + cleanupAll) in between — the handler then re-inserted a
@@ -85,7 +85,7 @@ func TestStopGame_WSRegistrationAfterStopDoesNotLeak(t *testing.T) {
 	}
 }
 
-// TestWSHandler_ReconnectKeepsPlayerConnected (audit #150): the deferred
+// TestWSHandler_ReconnectKeepsPlayerConnected: the deferred
 // cleanup of a WS handler marked the player disconnected unconditionally,
 // even when its generation had already been superseded by a reconnect. The
 // stale handler then left connected:false in the viewer, Observation.players
@@ -103,7 +103,7 @@ func TestWSHandler_ReconnectKeepsPlayerConnected(t *testing.T) {
 		ts.Close()
 	}()
 
-	// Registration closes once the match starts (audit #79), so join first.
+	// Registration closes once the match starts, so join first.
 	id, token := joinPlayer(t, ts, "Reconnector")
 	if _, err := srv.StartGame(); err != nil {
 		t.Fatalf("start: %v", err)
@@ -153,7 +153,7 @@ func TestWSHandler_ReconnectKeepsPlayerConnected(t *testing.T) {
 	}
 }
 
-// TestGameOver_WSHandlerClearsConnectedFlag (audit #165): when the match
+// TestGameOver_WSHandlerClearsConnectedFlag: when the match
 // ends naturally, run() calls cleanupAll — it closes the outbound queues
 // and wipes rm.clients BEFORE the WS handlers notice the close frame.
 // The deferred Disconnect then used to report those handlers as stale,
@@ -187,7 +187,7 @@ func TestGameOver_WSHandlerClearsConnectedFlag(t *testing.T) {
 	}
 
 	// Read until the writer goroutine drains the queue, sends the close
-	// frame and closes the socket (audit #148) — the moment the handler's
+	// frame and closes the socket — the moment the handler's
 	// deferred cleanup runs.
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	for {

@@ -86,7 +86,7 @@ func (c *Client) Join(ctx context.Context, name string) (*models.JoinResponse, e
 
 	// api-spec §3 pins the success set: the server always answers 201, but
 	// 200 carries the same meaning and must not break the client. Anything
-	// else — including other 2xx — is an error (audit #196, parity with
+	// else — including other 2xx — is an error (parity with
 	// Python and C#).
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		body, _ := io.ReadAll(resp.Body)

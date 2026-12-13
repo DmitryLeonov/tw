@@ -61,7 +61,7 @@ func TestDecide_NoOwnedCellsPasses(t *testing.T) {
 
 // Priority 1: attack the FIRST adjacent enemy found — parity with the server
 // simpleBot (AttackTargets[0]) and the Python/C# strategies, not the weakest
-// one (AGENTS §18.3, audit #184). Scan order is the dirs list over owned
+// one (AGENTS §18.3). Scan order is the dirs list over owned
 // cells: left of (5,5) comes before right.
 func TestDecide_AttacksFirstAdjacentEnemy(t *testing.T) {
 	o := obs(10, 10, 5,

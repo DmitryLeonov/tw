@@ -16,7 +16,7 @@ import (
 // TestSaveResultsWritesTextAndSnapshot: every match save leaves a text table
 // and an HTML snapshot of the viewer page under the same basename. File names
 // carry seconds — minute granularity let two matches ending in the same
-// minute overwrite each other's record (audit #112).
+// minute overwrite each other's record.
 func TestSaveResultsWritesTextAndSnapshot(t *testing.T) {
 	e := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 1000, TurnDelay: 20 * time.Millisecond, Width: 10, Height: 10})
 	s := New(e)
@@ -129,7 +129,7 @@ func TestRenderSnapshotHTML(t *testing.T) {
 	}
 }
 
-// TestRenderSnapshotHTML_ScriptTokensCannotComeFromData (audit #178): the
+// TestRenderSnapshotHTML_ScriptTokensCannotComeFromData: the
 // "</" → "<\/" replacement covered the closing tag only. Inside a <script>
 // element the HTML tokenizer first walks the "script data escaped" states:
 // a "<!--" followed by "<script" switches it to the double-escaped state,
@@ -186,7 +186,7 @@ func TestRenderSnapshotHTML_ScriptTokensCannotComeFromData(t *testing.T) {
 // TestSnapshotRecordShowsStoppedPhase: the HTML record always describes a
 // match that has ended, so the frozen page must open in the "Stopped" status
 // — deriving the phase from the live coordinator instead would show whatever
-// the server happened to be doing when the file was written (audit #232).
+// the server happened to be doing when the file was written.
 func TestSnapshotRecordShowsStoppedPhase(t *testing.T) {
 	e := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 1000, TurnDelay: 20 * time.Millisecond, Width: 8, Height: 8})
 	s := New(e)

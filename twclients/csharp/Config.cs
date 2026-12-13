@@ -47,7 +47,7 @@ public static class ConfigLoader
     /// resolved once (<see cref="ResolveConfigPath"/>) and the same resolved
     /// value feeds the JSON source and the "was the file found" answer, so
     /// the settings and the warning about a missing file can never come from
-    /// two different files (AGENTS §11.4, audit #231).
+    /// two different files (AGENTS §11.4).
     /// </summary>
     public static ConfigSources LoadSources(string configPath)
     {
@@ -67,7 +67,7 @@ public static class ConfigLoader
     /// anchors it at the current directory: the same --config value was read
     /// from one place and checked in another, so a relative path that exists
     /// in the current directory was silently replaced by the copy next to the
-    /// executable with no warning at all (audit #231).
+    /// executable with no warning at all.
     /// A malformed path is returned unchanged; the caller then reports the
     /// file as missing instead of throwing during startup.
     /// </summary>

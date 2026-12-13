@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # connection always has traffic: silence for longer than this means the
 # event channel stopped delivering even though the TCP socket may still
 # look alive, and the game loop switches to the HTTP state slice
-# (twclients/AGENTS §6.1, audit #198). The same 10 s is the budget the Go
+# (twclients/AGENTS §6.1). The same 10 s is the budget the Go
 # (defaultEventTimeout) and C# (DefaultEventTimeout) bindings use.
 EVENT_TIMEOUT_SECONDS = 10.0
 
@@ -37,7 +37,7 @@ def redact_ws_url(ws_url: str) -> str:
     """Hide the token value in a WebSocket URL so it is safe to log.
 
     The connect URL carries the player token as a query parameter; logging
-    it verbatim writes the credential to every log file (audit #46).
+    it verbatim writes the credential to every log file.
     """
     return re.sub(r"([?&]token=)[^&]*", r"\1***", ws_url)
 
@@ -64,7 +64,7 @@ class GameApiClient:
         # server invalidated the old one (StopGame, elimination).
         self.player_name = player_name
         # WebSocket path comes from the join response; hardcoding "/ws"
-        # ignored a server-provided path (audit #88, parity with Go).
+        # ignored a server-provided path (parity with Go).
         self.websocket_url = websocket_url or "/ws"
         self._http_client = httpx.Client(timeout=timeout)
         self._ws = None
@@ -149,7 +149,7 @@ class GameApiClient:
             # other request (§13.1.8). Without it websockets uses its own
             # default of 10s: a client configured with http_timeout=30 gave
             # up on the handshake after 10s, one configured with 3 waited
-            # 10s (audit #185).
+            # 10s.
             open_timeout=self.timeout,
             # Keepalive parity of all three bindings: ping every 20 s and
             # treat a missing pong after 10 s as a lost peer (§13.3). This
@@ -197,7 +197,7 @@ class GameApiClient:
         game loop tells "no event this window" from "the peer is gone".
         A frame the models cannot decode is logged and skipped: one broken
         frame is not a reason to kill the client, and the socket stays
-        usable (audit #210 — an unhandled ValueError/KeyError here escaped
+        usable (an unhandled ValueError/KeyError here escaped
         run() and ended the process on the server's first odd payload).
         """
         deadline = asyncio.get_running_loop().time() + timeout

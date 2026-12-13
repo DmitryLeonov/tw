@@ -45,7 +45,7 @@ const (
 	// PhasePlaying — the match is running and turns are being processed.
 	PhasePlaying MatchPhase = "playing"
 	// PhasePaused — the operator paused the running match (console `pause`
-	// or POST /api/v1/pause). Pause is match-scoped (audit #82).
+	// or POST /api/v1/pause). Pause is match-scoped.
 	PhasePaused MatchPhase = "paused"
 	// PhaseStopped — the match has reached its end (max_turns) and the
 	// operator has not stopped it yet: this is the window where the console
@@ -70,7 +70,7 @@ type matchLifecycle interface {
 // resolveMatchPhase classifies the match for the viewer. The order matters:
 // a finished match is "stopped" even though its event loop has already
 // exited, and a match that never entered the loop is "waiting" even if
-// pause was pressed during the registration window (audit #176). A nil
+// pause was pressed during the registration window. A nil
 // lifecycle means there is no coordinator to ask, which leaves only the
 // engine-side verdicts.
 func resolveMatchPhase(engine *game.Engine, lc matchLifecycle) MatchPhase {
@@ -332,7 +332,7 @@ func buildViewerState(engine *game.Engine, botIDs map[string]bool, entries []Bot
 // writeViewerHTML writes the embedded viewer page with the §12.1 headers.
 // Every path that hands out viewer HTML — the index routes and the SPA
 // fallback — must carry the no-cache set: a cached page keeps polling a
-// stale state stream layout after a viewer redeploy (audit #160).
+// stale state stream layout after a viewer redeploy.
 func (v *Viewer) writeViewerHTML(w http.ResponseWriter) {
 	file, err := viewerFS.Open("viewer.html")
 	if err != nil {
@@ -384,7 +384,7 @@ func (v *Viewer) ServeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Audit #239: net/http arms the write deadline once per request and
+	// Net/http arms the write deadline once per request and
 	// does NOT re-arm it on every flush, so the server-wide WriteTimeout
 	// (>= 60 s, main.go) cut every SSE stream on a schedule — the page
 	// showed "Disconnected" for the EventSource retry window once a
@@ -459,10 +459,10 @@ func (v *Viewer) ServeHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // ServeStatic serves the embedded viewer page. It is the fallback for
-// unknown non-API paths (audit #115): viewer.html is the only embedded
+// unknown non-API paths: viewer.html is the only embedded
 // asset, so there are no other static files to serve. The response must
 // carry the same §12.1 no-cache headers as the index routes — the fallback
-// hands out the same page (audit #160).
+// hands out the same page.
 func (v *Viewer) ServeStatic(w http.ResponseWriter, r *http.Request) {
 	v.writeViewerHTML(w)
 }
@@ -491,7 +491,7 @@ func (v *Viewer) ServeViewerHandler(w http.ResponseWriter, r *http.Request) {
 		// handler, so an unknown path under it lands here instead of
 		// reaching the "/api/v1/" → NotFound pattern. api-spec §1 promises
 		// the JSON error envelope for every unknown /api/v1/ path, so the
-		// HTML fallback is only for non-API paths (audit #115).
+		// HTML fallback is only for non-API paths.
 		if strings.HasPrefix(path, "/api/v1/") {
 			writeUnknownEndpoint(w)
 			return

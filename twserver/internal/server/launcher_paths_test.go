@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestRunCmd_ClientPathsQuoted (audit #135): run.cmd launches clients via
+// TestRunCmd_ClientPathsQuoted: run.cmd launches clients via
 // start "..." /I cmd.exe /c "cd /d %CLIENTS_DIR%\... && ...". Unquoted path
 // expansions break as soon as the repo sits under a directory with spaces
 // (the wt-mode lines already quote the same paths). Every %CLIENTS_DIR%

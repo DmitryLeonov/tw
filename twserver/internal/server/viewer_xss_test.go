@@ -9,7 +9,7 @@ import (
 // player-controlled strings (names, rejection reasons) into innerHTML
 // templates. Unescaped, a name like <img src=x onerror=...> executes in the
 // operator's browser — and the results snapshot written after the match
-// carries the same payload into a saved file (audit #114). The page must
+// carries the same payload into a saved file. The page must
 // define escapeHtml and route every such interpolation through it.
 func TestViewerHTML_EscapesPlayerNames(t *testing.T) {
 	page, err := viewerFS.ReadFile("viewer.html")

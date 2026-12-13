@@ -23,7 +23,7 @@ import (
 
 func main() {
 	// Signal handling stays in main; run() only sees the context, which
-	// keeps its exit-code decisions unit-testable (audit #129).
+	// keeps its exit-code decisions unit-testable.
 	ctx, cancel := signalContext()
 	defer cancel()
 	os.Exit(run(ctx, os.Args[1:]))
@@ -31,7 +31,7 @@ func main() {
 
 // run executes the client and returns the process exit code. The exit code
 // is a return value instead of a direct os.Exit so tests can pin its
-// semantics (audit #129): SIGINT/SIGTERM (Ctrl+C) cancels the context and
+// semantics: SIGINT/SIGTERM (Ctrl+C) cancels the context and
 // is the intended way to stop the client, so it must exit 0 like the
 // Python client ("Interrupted by user"), not 1 like a real failure.
 func run(ctx context.Context, args []string) int {
@@ -49,7 +49,6 @@ func run(ctx context.Context, args []string) int {
 	// the defaults apply (§11.4, same as the C# optional: true source). The
 	// notice is logged once the logger exists so it reaches the log file
 	// too: a mistyped --config path used to change the settings silently
-	// (audit #187).
 	configMissing := false
 	if _, statErr := os.Stat(*configPath); os.IsNotExist(statErr) {
 		configMissing = true
@@ -95,13 +94,13 @@ func run(ctx context.Context, args []string) int {
 	// joinClient and handed the loop a second, nameless client — every
 	// re-join then POSTed an empty name and the server answered 409
 	// "player name is required", so re-join never worked at all and the
-	// client died after StopGame instead of re-registering (audit #101).
+	// client died after StopGame instead of re-registering.
 	httpTimeout := time.Duration(cfg.HTTPTimeout) * time.Second
 	logger.Info("registering player", "name", cfg.PlayerName, "http_timeout", httpTimeout)
 	client, joinResp, err := joinServer(ctx, cfg, logger)
 	if err != nil {
 		// Ctrl+C during registration is still a graceful stop, not a
-		// failure (audit #129).
+		// failure.
 		if errors.Is(err, context.Canceled) {
 			logger.Info("interrupted before the game loop started")
 			return 0
@@ -115,7 +114,6 @@ func run(ctx context.Context, args []string) int {
 	// Create strategy. An unknown name is a configuration error — exit 1
 	// like the Python/C# clients instead of silently downgrading to
 	// simple, which would run an algorithm the student did not write
-	// (audit #94).
 	strat, err := createStrategy(cfg.Strategy, logger)
 	if err != nil {
 		logger.Error("invalid configuration", "error", err)
@@ -130,7 +128,7 @@ func run(ctx context.Context, args []string) int {
 		// SIGINT/SIGTERM cancels the context and Run reports ctx.Err().
 		// That is the intended way to stop the client: exit 0, like the
 		// Python client on KeyboardInterrupt, not 1 as if the game loop
-		// had failed (audit #129).
+		// had failed.
 		if errors.Is(err, context.Canceled) {
 			logger.Info("interrupted by user")
 			return 0
@@ -159,7 +157,7 @@ func joinServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*
 // setupLogger creates a slog.Logger configured with the given log level
 // and optional log file. Output is duplicated to both stdout and the file.
 // Accepted values (AGENTS §11 — the shared log_level key must mean the
-// same thing in Go and Python, audit #147): DEBUG, INFO, WARN, WARNING,
+// same thing in Go and Python): DEBUG, INFO, WARN, WARNING
 // ERROR. WARNING is Python's name for the warn level; an unknown value
 // falls back to INFO and says so in the log instead of failing silently.
 func setupLogger(level string, logFile string) *slog.Logger {
@@ -180,13 +178,13 @@ func setupLogger(level string, logFile string) *slog.Logger {
 	}
 
 	// io.MultiWriter instead of a hand-rolled dual writer: the mutex it
-	// carried is one the standard logger already provides (audit #213).
+	// carried is one the standard logger already provides.
 	writers := []io.Writer{os.Stdout}
 	if logFile != "" {
 		dir := filepath.Dir(logFile)
 		if dir != "" && dir != "." {
 			// Checked: silently skipping the directory made the log file
-			// failure look like a permissions problem (audit #214).
+			// failure look like a permissions problem.
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: cannot create log directory %s: %v\n", dir, err)
 			}
@@ -233,7 +231,7 @@ func signalContext() (context.Context, context.CancelFunc) {
 // createStrategy instantiates a strategy based on the config. An unknown
 // strategy name is an error, not something to silently fall back from:
 // the client must not play a strategy the configuration did not ask for
-// (parity with Python's build_strategy, audit #94).
+// (parity with Python's build_strategy).
 func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy, error) {
 	switch strings.ToLower(strategyName) {
 	case "simple":

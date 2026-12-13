@@ -1,17 +1,17 @@
 """Config resolution: CLI > config file > defaults (twclients/AGENTS §11.4).
 
-Audit #187: the Go client returns DefaultConfig() when the file is absent
+The Go client returns DefaultConfig() when the file is absent
 (internal/config.Load checks os.IsNotExist) and C# registers the JSON source
 with optional: true. Python raised FileNotFoundError, so `--config
 wron.json` ended the process with a traceback before the log file was even
 opened — the same command line produced a running bot in two clients and a
 crash in the third.
 
-Audit #211 adds the other half of the same parity: the numeric keys are
+ Adds the other half of the same parity: the numeric keys are
 validated (Go's `config.Load` replaces `<= 0`, C# uses `ParsePositiveInt`), so
 a malformed number falls back to the default instead of reaching httpx.
 
-Audits #252-#254 close the remaining CLI/config gaps against the Go client:
+ Close the remaining CLI/config gaps against the Go client:
 log_level values are resolved by setup_logging (§11), not rejected by
 argparse; config.json is read without a flag; and a broken config file warns
 and falls back instead of ending the process with a traceback.
@@ -64,7 +64,7 @@ def test_build_config_cli_beats_missing_file(tmp_path):
 
 
 def test_build_config_rejects_non_numeric_timeouts(tmp_path, caplog):
-    """§11.4 parity (audit #211): Go's config.Load replaces non-positive
+    """§11.4 parity: Go's config.Load replaces non-positive
     numbers with the default and C# reads them through ParsePositiveInt, so a
     malformed number means the same thing in all three clients. Python passed
     the raw JSON value to httpx/websockets and the reconnect comparison, and
@@ -113,7 +113,7 @@ def test_build_config_reads_existing_file(tmp_path):
     assert config["max_retries"] == 10
 
 
-# --- audit #252: набор log_level разбирает setup_logging, не argparse ---
+# ---: набор log_level разбирает setup_logging, не argparse ---
 
 def _setup_logging_at_root(level: str) -> int:
     """Вызывает setup_logging на чистом root-логгере и возвращает уровень.
@@ -134,7 +134,7 @@ def _setup_logging_at_root(level: str) -> int:
 
 
 def test_parse_args_accepts_lowercase_log_level():
-    """audit #252: `choices=` отклонял «debug» кодом выхода 2 ещё до
+    """`choices=` отклонял «debug» кодом выхода 2 ещё до
     setup_logging, тогда как Go принимает любой регистр, а §11 для
     недопустимого значения закрепляет откат на INFO с предупреждением."""
     args = client_main.parse_args(["--log-level", "debug"])
@@ -147,7 +147,7 @@ def test_setup_logging_accepts_lowercase_debug():
 
 
 def test_setup_logging_unknown_level_falls_back_to_info(caplog):
-    """§11 (audit #147, #252): неизвестное значение — это INFO и
+    """§11: неизвестное значение — это INFO и
     предупреждение в логе, а не отказ запуска."""
     main_logger = logging.getLogger("main")
     caplog.handler.setLevel(logging.WARNING)
@@ -160,7 +160,7 @@ def test_setup_logging_unknown_level_falls_back_to_info(caplog):
     assert "unknown log_level" in caplog.text
 
 
-# --- audit #253: config.json по умолчанию читается без флага ---
+# ---: config.json по умолчанию читается без флага ---
 
 def test_parse_args_defaults_config_to_config_json():
     """Go и C# без флага читают ./config.json; у Python args.config был
@@ -170,7 +170,7 @@ def test_parse_args_defaults_config_to_config_json():
 
 def test_build_config_reads_cwd_config_without_flags(tmp_path, monkeypatch):
     """Значения файла побеждают дефолты при запуске без флагов (§11.4;
-    относительный путь — от текущего каталога, audit #231)."""
+    относительный путь — от текущего каталога)."""
     (tmp_path / "config.json").write_text(
         '{"player_name": "CwdBot", "max_retries": 3}')
     monkeypatch.chdir(tmp_path)
@@ -181,7 +181,7 @@ def test_build_config_reads_cwd_config_without_flags(tmp_path, monkeypatch):
     assert config["server"] == "http://127.0.0.1:8080"
 
 
-# --- audit #254: битый config.json не роняет процесс ---
+# ---: битый config.json не роняет процесс ---
 
 def test_load_config_broken_json_returns_empty(tmp_path, caplog):
     """Обрезанный JSON давал трейсбек JSONDecodeError; Go печатает ошибку

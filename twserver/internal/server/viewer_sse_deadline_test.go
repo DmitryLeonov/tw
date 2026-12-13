@@ -24,14 +24,14 @@ func newLocalListener(t *testing.T) net.Listener {
 	return ln
 }
 
-// SSE write deadline (audit #239): net/http arms the server-wide WriteTimeout
+// SSE write deadline: net/http arms the server-wide WriteTimeout
 // once per request and never re-arms it on flush, so without an explicit
 // release in ServeEvents every SSE stream was cut on a schedule (60 s by
 // default) and the page flashed "Disconnected" once a minute. The handler
 // must clear the deadline for its own response only.
 
 // deadlineRecorder exposes Unwrap so http.NewResponseController reaches the
-// recorded SetWriteDeadline call (audit #239).
+// recorded SetWriteDeadline call.
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
 	mu        sync.Mutex

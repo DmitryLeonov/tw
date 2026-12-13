@@ -13,7 +13,7 @@ import (
 	"twclient/internal/models"
 )
 
-// TestJoinParsesServerResponse (audit G9): §14 requires the join
+// TestJoinParsesServerResponse: §14 requires the join
 // handshake to be covered in every client — C# has JoinTests, the Go
 // client had none. Pins the 201 contract (player_id/token/
 // websocket_url) and that the client adopts the returned token for
@@ -88,7 +88,7 @@ func TestJoinRejectionCarriesServerBody(t *testing.T) {
 func TestJoinAcceptsOnlyDocumentedSuccessCodes(t *testing.T) {
 	// api-spec §3 fixes the success set as 200/201. The client used to
 	// require 201 exactly, so a 200 (e.g. rewritten by a proxy) failed the
-	// handshake while Python accepted it (audit #196).
+	// handshake while Python accepted it.
 	for _, tc := range []struct {
 		status    int
 		wantError bool

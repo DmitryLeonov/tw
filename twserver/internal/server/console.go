@@ -21,8 +21,8 @@ func (s *Server) Console() {
 	fmt.Println("====================================================")
 
 	for {
-		// The command list is re-printed before every input wait (audit
-		// #171): in the Windows Terminal server tab the game logs scroll
+		// The command list is re-printed before every input wait:
+		// in the Windows Terminal server tab the game logs scroll
 		// the startup banner away long before the operator types the next
 		// command (e.g. the Enter press after game over).
 		fmt.Println("Commands: start, stop, pause, resume, results, quit")
@@ -45,7 +45,7 @@ func (s *Server) Console() {
 			// Console is the sole stdin owner (twserver/AGENTS §15.5):
 			// Enter while the game is over stops the game (StopGame) and
 			// puts the server back into the waiting-for-start state — the
-			// process keeps running (audit #167). Before game over an
+			// process keeps running. Before game over an
 			// empty line does nothing. If the game was already stopped via
 			// the API, IsGameOver() is false and Enter is a no-op —
 			// matching the previous "already stopped" behavior.
@@ -65,7 +65,7 @@ func (s *Server) Console() {
 			}
 			started, err := s.StartGame()
 			if err != nil {
-				// Finished match: Enter (or stop) resets it first (audit #32).
+				// Finished match: Enter (or stop) resets it first.
 				fmt.Printf("Start rejected: %v\n", err)
 			} else if started {
 				fmt.Println("Game started.")
@@ -85,13 +85,13 @@ func (s *Server) Console() {
 			s.Resume()
 			fmt.Println("Game resumed.")
 		case "results":
-			// Single results table lives in RoundManager (audit #83) — the
+			// Single results table lives in RoundManager — the
 			// console must not keep a second implementation with different
 			// columns and its own file-writing logic. ShowResults prints the
 			// table and routes the record file through the shared save
-			// contract, so repeated presses leave one record per match
-			// (audit #151); while the match is still running the command only
-			// prints, the record belongs to the finished match (audit #181).
+			// contract, so repeated presses leave one record per match;
+			// while the match is still running the command only
+			// prints, the record belongs to the finished match.
 			if len(s.engine.Leaderboard()) == 0 {
 				fmt.Println("No players registered.")
 			} else {
@@ -103,7 +103,7 @@ func (s *Server) Console() {
 			// The process owner's teardown (drain HTTP, close the log
 			// file) runs between the game shutdown and the exit — a bare
 			// os.Exit cut in-flight HTTP/SSE responses and left the log
-			// tail unwritten (audit #154).
+			// tail unwritten.
 			s.runShutdownHook()
 			consoleExit(0)
 		default:

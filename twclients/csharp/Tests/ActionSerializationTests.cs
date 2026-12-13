@@ -9,7 +9,7 @@ namespace TerritoryWarsClient.Tests;
 /// Wire format of submitted actions (AGENTS §14: JSON serialization must
 /// be tested; §15: all three clients send the same JSON). Go uses
 /// *Point + omitempty and Python drops the key when target is None —
-/// C# must not send a phantom {"x":0,"y":0} for pass (audit #143).
+/// C# must not send a phantom {"x":0,"y":0} for pass.
 /// </summary>
 public class ActionSerializationTests
 {

@@ -4,7 +4,7 @@ import "net/http"
 
 // Handler builds the production HTTP routing table. It lives in the
 // server package (main.go just mounts it) so the routing contract —
-// including the JSON 404 for unknown /api/v1/* paths (audit #43) — is
+// including the JSON 404 for unknown /api/v1/* paths — is
 // testable with httptest.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -34,7 +34,7 @@ func (s *Server) Handler() http.Handler {
 	// patterns above are more specific and keep winning, and the
 	// "/api/v1/viewer/" subtree pattern outranks this one for viewer
 	// endpoints — the viewer handler answers unknown paths under it with
-	// the same envelope (audit #43, #115).
+	// the same envelope.
 	mux.HandleFunc("/api/v1/", s.NotFound)
 	return mux
 }
@@ -48,7 +48,7 @@ func (s *Server) NotFound(w http.ResponseWriter, r *http.Request) {
 // writeUnknownEndpoint is the single implementation of the 404 envelope for
 // unknown /api/v1/ paths. Two routing paths have to produce it: the
 // "/api/v1/" catch-all above, and the "/api/v1/viewer/" subtree that the
-// mux sends to the viewer handler (audit #43, #115).
+// mux sends to the viewer handler.
 func writeUnknownEndpoint(w http.ResponseWriter) {
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown endpoint"})
 }

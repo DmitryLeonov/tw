@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestJoin_EngineEnforcesNameLimit (audit #117): api-spec §3 caps a player
+// TestJoin_EngineEnforcesNameLimit: api-spec §3 caps a player
 // name at 4096 bytes. The rule is enforced in the engine, not only in the
 // REST handler, so paths that never pass through the HTTP body cap (built-in
 // bot registration) are covered by the same check.
@@ -25,7 +25,7 @@ func TestJoin_EngineEnforcesNameLimit(t *testing.T) {
 	}
 }
 
-// TestJoin_RejectsControlCharacters (audit #119): a name is written verbatim
+// TestJoin_RejectsControlCharacters: a name is written verbatim
 // into the server log (registration, disconnect) and into the results files,
 // so a newline inside it forges an extra log line and breaks the results
 // table. The engine is the single registration choke point — REST joins and

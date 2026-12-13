@@ -30,7 +30,7 @@ public sealed class WebSocketConnection : IDisposable
     /// or its read deadline expires (internal/api/ws.go). ClientWebSocket
     /// pings automatically at KeepAliveInterval and answers the server's
     /// pings, so the interval is set explicitly here rather than left at the
-    /// library default of 30 s (audit #198).
+    /// library default of 30 s.
     /// </summary>
     public static readonly TimeSpan WsPingInterval = TimeSpan.FromSeconds(20);
 
@@ -38,7 +38,7 @@ public sealed class WebSocketConnection : IDisposable
     /// How long the client waits past its own ping for the peer to prove
     /// itself before declaring the connection lost. The sum of the two is the
     /// read deadline the pump puts on every receive; a half-open TCP peer
-    /// that answers nothing is detected by that deadline (audit #198).
+    /// that answers nothing is detected by that deadline.
     /// </summary>
     public static readonly TimeSpan WsPongTimeout = TimeSpan.FromSeconds(10);
 
@@ -62,7 +62,7 @@ public sealed class WebSocketConnection : IDisposable
     /// <summary>
     /// Bound of the close handshake. CloseOutputAsync only waits for our own
     /// frame to leave; the deadline keeps a deaf server from stalling the
-    /// loop on shutdown (audit #51 — Dispose must never hang).
+    /// loop on shutdown (Dispose must never hang).
     /// </summary>
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(2);
 
@@ -164,14 +164,14 @@ public sealed class WebSocketConnection : IDisposable
     /// consume the disposal flag itself: that used to disable its own
     /// Dispose(), so the normal loop exit left the pump running to its read
     /// deadline and the socket open until the finalizer — the reconnect
-    /// teardown of audit #126 was a no-op after it (audit #248).
+    /// teardown was a no-op after it.
     /// CloseOutputAsync does not wait for the peer's close frame, so a server
     /// that never answers cannot stall the loop; the deadline only bounds our
     /// own frame.
     /// </summary>
     public async Task CloseAsync()
     {
-        // audit #248: непотребляющая проверка — освобождение выполняет
+        // Непотребляющая проверка — освобождение выполняет
         // Dispose(), у него собственный Interlocked-guard от гонок.
         if (Volatile.Read(ref _disposed) == 1) return;
         try
@@ -195,7 +195,7 @@ public sealed class WebSocketConnection : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         // No close handshake here: GameApiClient.Dispose() runs on the
         // application-exit path, and waiting for a server that never answers
-        // used to hang it (audit #51).
+        // used to hang it.
         _pumpCts.Cancel();
         SafeAbort();
         _ws.Dispose();
@@ -205,7 +205,7 @@ public sealed class WebSocketConnection : IDisposable
     /// Reads frames until the connection ends. Every receive carries a read
     /// deadline: without one a peer that stops answering (half-open TCP) keeps
     /// this await pending forever, the event channel stays empty, and the loop
-    /// never notices (audit #198 — the old read loop had no deadline, so a
+    /// never notices (the old read loop had no deadline, so a
     /// silent peer meant a zombie client that re-registered but never played).
     /// </summary>
     private async Task ReadPumpAsync(CancellationToken ct)

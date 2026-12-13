@@ -5,7 +5,7 @@ using Xunit;
 namespace TerritoryWarsClient.Tests;
 
 /// <summary>
-/// Audit #130: the client carried Microsoft.Extensions.Logging.Console as a
+/// The client carried Microsoft.Extensions.Logging.Console as a
 /// package reference and a matching using, but never created an
 /// ILoggerFactory/ILogger — Logger.cs is a plain Console+file writer.
 /// A dead dependency inflates publish output and student install time, so
@@ -41,7 +41,7 @@ public class ProjectHygieneTests
     [Fact]
     public void ClientProject_HasNoUnusedConfigurationBinderPackage()
     {
-        // Audit #216: ConfigLoader reads settings through the IConfiguration
+        // ConfigLoader reads settings through the IConfiguration
         // indexer, never through Bind/GetValue, so the Binder package only
         // added a download for students.
         var csproj = File.ReadAllText(FindClientProjectFile());

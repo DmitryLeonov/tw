@@ -45,7 +45,7 @@ func renderSnapshotHTML(state map[string]interface{}, history interface{}) ([]by
 	// puts the tokenizer into the double-escaped state where the real
 	// "</script>" is no longer a terminator — the rest of the page is
 	// swallowed into the data block and the snapshot stops rendering
-	// (audit #178). Escaping is done by the encoder, not by a post-pass
+	// Escaping is done by the encoder, not by a post-pass
 	// over the bytes: a "</"-only replacement misses the comment form.
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -94,7 +94,7 @@ func snapshotStateAndHistory(engine *game.Engine, bots botBookkeeping, phase Mat
 // uniqueResultsPath picks results.<stamp>.<ext>; if that name is already
 // taken (two matches saved in the same second), a counter suffix keeps both
 // records — the point of the timestamped name is that saves never overwrite
-// each other (audit #112).
+// each other.
 func uniqueResultsPath(dir, stamp, ext string) string {
 	path := filepath.Join(dir, fmt.Sprintf("results.%s.%s", stamp, ext))
 	for n := 2; ; n++ {

@@ -26,7 +26,7 @@ public class JoinTests
     // api-spec §3 fixes the success set as 200/201. Before the fix the
     // client accepted any 2xx (response.IsSuccessStatusCode), so a proxy
     // answering 202/204 reached the deserializer with an empty body
-    // (audit #196, parity with Go and Python).
+    // (parity with Go and Python).
     [Fact]
     public void ParseJoinResponse_200_IsAccepted()
     {
@@ -75,7 +75,7 @@ public class JoinTests
     [InlineData("join failed with status 409: {\"error\":\"match is full\"}", true)]
     [InlineData("join failed with status 409: {\"error\":\"player name \\\"Alice\\\" already registered as p01\"}", true)]
     [InlineData("join failed with status 409: {\"error\":\"game already started — new players can join only before the start\"}", true)]
-    // Audit #238: the operator's console removal reserves the name until
+    // The operator's console removal reserves the name until
     // the match is restarted (twserver/AGENTS §15.7).
     [InlineData("join failed with status 409: {\"error\":\"player name \\\"S\\\" was removed by the operator — re-registration is closed until the match is restarted\"}", true)]
     // ...and the documented legacy one (kept for older servers).

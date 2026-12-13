@@ -45,7 +45,7 @@ func TestNewEngine_ClampsMaxPlayersToLowerBound(t *testing.T) {
 // size: anything below the 10×10 the engine needs for starting positions is
 // clamped to 10×10, not replaced by the default 40×40. Silently growing a
 // deliberately small map hid the misconfiguration and made the match many
-// times larger than the operator asked for (audit #222).
+// times larger than the operator asked for.
 func TestNewEngine_ClampsSmallMapToLowerBound(t *testing.T) {
 	for _, v := range []int{0, -7, 9} {
 		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: v, Height: v})
@@ -512,7 +512,7 @@ func TestLeaderboard_SortedByScore(t *testing.T) {
 // TestLeaderboard_EqualScoresSortedByName: with equal Territory and Score
 // the order must be alphabetical (then by ID) — without a final tie-break
 // the result follows map iteration order, so leaderboard, /api/v1/leaderboard
-// and results files were not reproducible between calls (audit #108).
+// and results files were not reproducible between calls.
 func TestLeaderboard_EqualScoresSortedByName(t *testing.T) {
 	e := NewEngine(Config{
 		MaxPlayers: 6,
@@ -725,7 +725,7 @@ func TestResolve_EliminatesPlayerWithoutCells(t *testing.T) {
 // still be open, and ResolveExpiredTurn must refuse to resolve it before it
 // has lived its full TurnDelay. That is what makes turn_delay the pace of the
 // match rather than a ceiling the fastest participant ignores: a 200-turn
-// match lasts 200 × turn_delay whatever the clients do (audit #200).
+// match lasts 200 × turn_delay whatever the clients do.
 func TestSubmit_TurnDelayIsTheTurnPeriod(t *testing.T) {
 	const delay = 200 * time.Millisecond
 	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: delay, Width: 10, Height: 10})
@@ -757,8 +757,8 @@ func TestSubmit_TurnDelayIsTheTurnPeriod(t *testing.T) {
 
 // TestSubmit_EarlyResolutionIgnoresEliminated: an eliminated player must not
 // keep the turn open — their submission is rejected outright, so the pending
-// set only ever holds actions the resolver will actually apply (audit #41).
-// The turn itself still resolves on the deadline, not on the count (audit #200).
+// set only ever holds actions the resolver will actually apply.
+// The turn itself still resolves on the deadline, not on the count.
 func TestSubmit_EarlyResolutionIgnoresEliminated(t *testing.T) {
 	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: time.Millisecond, Width: 10, Height: 10})
 	e.Join("Alice") // p01
@@ -924,7 +924,7 @@ func TestRemovePlayer_ReleasesTokenCellsAndSlot(t *testing.T) {
 // len(players)+1 collides after RemovePlayer shrinks the roster: the new
 // joiner overwrites the live player's map entry, inherits their cells, and
 // the removed player's stale token starts authenticating as the newcomer
-// (audit #105). Reachable from the normal flow: a WS drop before the match
+// Reachable from the normal flow: a WS drop before the match
 // starts unregisters the player (server.go → RemovePlayer), the next join
 // then reused the freed number.
 func TestJoin_PlayerIDNeverReused(t *testing.T) {
@@ -999,9 +999,9 @@ func TestJoin_PlayerIDNeverReused(t *testing.T) {
 // third position the next one up, and that is the third player's base. Join
 // assigned cell.Owner unconditionally, so the live player lost its base,
 // owned zero cells and was eliminated at the first resolution, while its
-// connection and token stayed perfectly valid (audit #174).
+// connection and token stayed perfectly valid.
 //
-// Distinct from the accepted tiny-map case (audit #106): there spawnPositions
+// Distinct from the accepted tiny-map case: there spawnPositions
 // itself repeats cells; here the map is roomy and the collision comes from
 // the index, not from the layout.
 func TestJoin_AfterRemovePlayerNeverTakesLiveBase(t *testing.T) {
@@ -1087,7 +1087,7 @@ func cellTypesSnapshot(e *Engine) map[Point]string {
 // initial terrain (a former base must not stay "base" forever — resource
 // income counts Type == "resource"), reset player energy/score and re-establish
 // the base cells of the kept players so the next resolution does not eliminate
-// the whole match (audit #33).
+// the whole match.
 func TestReset_RestoresTerrainEnergyAndBases(t *testing.T) {
 	// One-millisecond turn window: the turn below is resolved explicitly
 	// through the deadline, the only path that advances a turn.
@@ -1227,7 +1227,7 @@ func TestRemovePlayer_RestoresTerrainType(t *testing.T) {
 	}
 }
 
-// --- Action application effects (audit #78) ---
+// --- Action application effects ---
 
 // newFastEngine creates an engine with a short turn window so
 // ResolveExpiredTurn fires after a brief sleep.
@@ -1367,7 +1367,7 @@ func TestResolve_FortifyAppliesAndCapsHealth(t *testing.T) {
 }
 
 // TestApplyActionLocked_RejectReasons walks every rejection branch of the
-// action validator with a table-driven test (audit #78): each invalid
+// action validator with a table-driven test: each invalid
 // action must be refused with the exact reason, and only then may the
 // energy branch fire.
 func TestApplyActionLocked_RejectReasons(t *testing.T) {
@@ -1633,7 +1633,7 @@ func TestJoin_TokenFormat(t *testing.T) {
 }
 
 // TestConcurrent_SubmitAndResolve exercises the engine's only
-// synchronization boundary from inside the package (audit #78): several
+// synchronization boundary from inside the package: several
 // submitters racing the resolver on a short turn window. Run with -race.
 func TestConcurrent_SubmitAndResolve(t *testing.T) {
 	e := NewEngine(Config{MaxPlayers: 4, MaxTurns: 30, TurnDelay: time.Millisecond, Width: 10, Height: 10})

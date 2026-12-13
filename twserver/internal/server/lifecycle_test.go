@@ -31,7 +31,7 @@ func newLifecycleTestServer(t *testing.T) *Server {
 	})
 	srv := New(engine)
 	// The concurrency tests below run matches to completion; keep their
-	// results files out of the package directory (audit #81).
+	// results files out of the package directory.
 	srv.rounds.SetResultsDir(t.TempDir())
 	t.Cleanup(srv.Shutdown)
 	return srv
@@ -185,7 +185,7 @@ func TestBotManager_ConcurrentShutdownResetContext(t *testing.T) {
 // TestStartGame_FinishedMatchRefused: a match that ended naturally (max
 // turns) stays game over until it is stopped. StartGame must not reopen it:
 // previously it called ResetStopped, so Join accepted new clients into a
-// dead match where every action was rejected with "game is over" (audit #32).
+// dead match where every action was rejected with "game is over".
 func TestStartGame_FinishedMatchRefused(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -246,7 +246,7 @@ func TestStartGame_FinishedMatchRefused(t *testing.T) {
 	}
 }
 
-// TestPause_DoesNotLeakIntoNextMatch (audit #82): pause is match-scoped.
+// TestPause_DoesNotLeakIntoNextMatch: pause is match-scoped.
 // StopGame tears the match down, so the paused flag must not survive into
 // the next one — pause → stop → start has to produce a running match, not
 // one frozen until an explicit resume.
@@ -294,7 +294,7 @@ func TestPause_DoesNotLeakIntoNextMatch(t *testing.T) {
 	}
 }
 
-// TestPause_InRegistrationWindowDoesNotFreezeMatch (audit #176): the other
+// TestPause_InRegistrationWindowDoesNotFreezeMatch: the other
 // half of the match scoping — on the way IN. A `pause` pressed while the
 // server waits for the start sets the flag with no match to freeze, and the
 // event loop then entered the next match already paused: StartGame answered
@@ -341,7 +341,7 @@ func TestPause_InRegistrationWindowDoesNotFreezeMatch(t *testing.T) {
 	}
 }
 
-// TestNoDeadLifecycleAPIs (audit #84): the only lifecycle entry points are
+// TestNoDeadLifecycleAPIs: the only lifecycle entry points are
 // StartGame/StopGame/Pause/Resume/Shutdown. ResetGameStarted existed on both
 // Server and RoundManager with zero callers — StopGame performs the channel
 // swap through resetGameStartedLocked — and was removed as dead code. This
@@ -360,7 +360,7 @@ func TestNoDeadLifecycleAPIs(t *testing.T) {
 	}
 }
 
-// --- Results record for stopped matches (audit #104) ---
+// --- Results record for stopped matches ---
 
 // newResultsTestServer builds a server whose results files land in a fresh
 // temp dir the test can inspect.
@@ -429,7 +429,7 @@ func waitForSaves(c *saveCounter, want int, timeout time.Duration) bool {
 }
 
 // listResultsTexts lists the text results records in dir. The HTML snapshot
-// written next to each record (audit #112) is filtered out: these tests
+// written next to each record is filtered out: these tests
 // assert one save = one match record, and the snapshot pairing is covered
 // by TestSaveResultsWritesTextAndSnapshot.
 func listResultsTexts(t *testing.T, dir string) []string {
@@ -465,7 +465,7 @@ func TestStopGameDuringMatchSavesResults(t *testing.T) {
 		t.Fatal("turns did not advance")
 	}
 	// Freeze the match and confirm the counter is stable, so the recorded
-	// turn count is checkable exactly (same pattern as audit #82's test).
+	// turn count is checkable exactly (same pattern as 's test).
 	srv.Pause()
 	time.Sleep(60 * time.Millisecond)
 	turns := engine.Turn()
@@ -611,7 +611,7 @@ func TestShutdownDuringMatchSavesResults(t *testing.T) {
 	}
 }
 
-// TestStopGameWritesResultsIntoConfigDir (audit #103): the results directory
+// TestStopGameWritesResultsIntoConfigDir: the results directory
 // is a configuration value anchored to the config file, and it cannot be
 // turned off — a config without results_dir still writes the record of a
 // stopped match into <config dir>/results instead of into whatever working
@@ -656,7 +656,7 @@ func TestStopGameWritesResultsIntoConfigDir(t *testing.T) {
 	}
 }
 
-// TestShutdownSerializedUnderServerLock (audit #149): Shutdown is a
+// TestShutdownSerializedUnderServerLock: Shutdown is a
 // lifecycle entry like StartGame/StopGame and must hold s.mu for its whole
 // sequence. The old body released s.mu after reading s.shutdownCancel, so a
 // console `quit` racing with POST /api/v1/stop could read the OLD cancel and
@@ -695,7 +695,7 @@ func TestShutdownSerializedUnderServerLock(t *testing.T) {
 // TestServer_ShutdownRacesStopGame: console quit (Shutdown) racing with
 // POST /api/v1/stop (StopGame) must never leave the mixed state where the
 // event loop is dead while the current shutdown context is still live — the
-// interleaving of #149. After both calls complete exactly one of them was
+// same StopGame/Shutdown interleaving this test guards. After both calls complete exactly one of them was
 // last: either StopGame restarted the loop (it must then reach the main
 // loop), or Shutdown serialized last and cancelled the current shutdown
 // context.
@@ -739,7 +739,7 @@ func TestServer_ShutdownRacesStopGame(t *testing.T) {
 	}
 }
 
-// TestShutdownDuringRegistrationClosesWSConnections (audit #152): run()
+// TestShutdownDuringRegistrationClosesWSConnections: run()
 // exiting on ctx.Done() inside the registration window returned without
 // cleanupAll, and Server.Shutdown does not call it either — a console quit
 // before the match started left the WS writer/reader goroutines alive until
@@ -790,7 +790,7 @@ func TestShutdownDuringRegistrationClosesWSConnections(t *testing.T) {
 	}
 }
 
-// TestStartGame_BotsRegisteredBeforeReady (audit #175): StartGame used to
+// TestStartGame_BotsRegisteredBeforeReady: StartGame used to
 // close gameStarted first and only then register the built-in bots. The
 // round loop wakes on that channel, signals ready and arms the first turn,
 // so the operator could see "Game started." while most participants had not
@@ -829,14 +829,14 @@ func TestStartGame_BotsRegisteredBeforeReady(t *testing.T) {
 	}
 }
 
-// TestStartGameReadyWaitsUseStoppableTimers (audit #153): the Ready() waits
+// TestStartGameReadyWaitsUseStoppableTimers: the Ready() waits
 // in StartGame used time.After(5s) — on the success path the unused timer
 // stays in the runtime timer heap until it fires (the same rule the turn
-// timer follows via armTurnTimer/stopTurnTimer, audit #39). The waste is
+// timer follows via armTurnTimer/stopTurnTimer). The waste is
 // invisible at runtime, so the rule is pinned at the source level: StartGame
 // must arm time.NewTimer and Stop it on return.
 //
-// Since audit #175 the wait is shared by the with-config and no-config paths
+// Since the wait is shared by the with-config and no-config paths
 // (bots are registered before gameStarted is closed), so one arm is the
 // expected count — the point of the pin is "stoppable timer, stopped on
 // return", not the number of branches.

@@ -36,7 +36,7 @@ func TestNewHTTPServerTimeouts(t *testing.T) {
 }
 
 // TestResolveTurnDelay pins the operator-facing name of the turn-period
-// variable (audit #200 renamed TURN_TIMEOUT_SECONDS to TURN_DELAY_SECONDS,
+// variable (renamed TURN_TIMEOUT_SECONDS to TURN_DELAY_SECONDS
 // because turn_delay is now the turn period rather than a wait ceiling):
 // TURN_DELAY_SECONDS overrides turn_delay from config.json, an unset variable
 // keeps the configured value, a non-positive or unparsable one falls back to
@@ -69,7 +69,7 @@ func TestResolveTurnDelay(t *testing.T) {
 	}
 }
 
-// TestResolvePort pins the single PORT reading (audit #221): PORT overrides
+// TestResolvePort pins the single PORT reading: PORT overrides
 // the configured port, and an unset, unparsable or non-positive PORT keeps it.
 // The config-less startup used to read PORT as a string, so PORT=abc produced
 // the listen address ":abc" and PORT=0 bound a random port, while the
@@ -183,7 +183,7 @@ func isTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// TestWithCORS_PreflightIsAnsweredBeforeRouting (audit #158): the spec §1
+// TestWithCORS_PreflightIsAnsweredBeforeRouting: the spec §1
 // now declares that OPTIONS on any path gets 204 from the CORS wrapper
 // before routing. The wrapper answers preflight without consulting the
 // router, so token and localhost checks never see it; every response keeps

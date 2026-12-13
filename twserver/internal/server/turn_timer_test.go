@@ -8,7 +8,7 @@ import (
 )
 
 // newRecordingRoundManager builds a RoundManager whose run loop records the
-// result of every turn-timer Stop() (audit #39). The gameStarted channel is
+// result of every turn-timer Stop(). The gameStarted channel is
 // left OPEN: run() sits in the waiting phase and cannot arm any turn timer
 // until the test closes it, so enabling recording here happens-before every
 // loop read of the flag.
@@ -21,7 +21,7 @@ func newRecordingRoundManager(t *testing.T, cfg game.Config) (*RoundManager, *ga
 	// The run loop is live from NewRoundManager on and may write a results
 	// file into the test's TempDir; without this it outlives the test and
 	// TempDir's cleanup removes the directory under it ("directory not
-	// empty", audit #205). Registered after SetResultsDir on purpose: cleanups
+	// empty"). Registered after SetResultsDir on purpose: cleanups
 	// run LIFO, so the loop is shut down before the TempDir is removed.
 	t.Cleanup(rm.Shutdown)
 	rm.mu.Lock()
@@ -73,8 +73,8 @@ func awaitGameOver(t *testing.T, outbound chan game.Event) {
 
 // TestRun_TurnTimersAreStoppedOnRearm: every re-arm of the turn deadline
 // must Stop the previous timer — an unstopped timer stays armed in the
-// runtime heap until it fires (audit #39). A turn now resolves exactly when
-// its deadline fires (turn_delay is the turn period, audit #200), so the
+// runtime heap until it fires. A turn now resolves exactly when
+// its deadline fires (turn_delay is the turn period), so the
 // timer being replaced at a re-arm has already fired and Stop() reports
 // false; the invariant this test pins is that every armed timer is stopped
 // exactly once and none leaks. The still-armed case (Stop() reports true) is
@@ -124,7 +124,7 @@ func TestRun_TurnTimersAreStoppedOnRearm(t *testing.T) {
 }
 
 // TestPause_StopsTurnTimerImmediately: entering pause must Stop the armed
-// turn timer, not just forget its channel (audit #39). TurnDelay is 1s and
+// turn timer, not just forget its channel. TurnDelay is 1s and
 // the pause happens at 200ms, so the recorded Stop() at pause time must
 // report true. After Resume the remaining-window timer fires normally
 // (next recorded stop: false), and the loop exit stops the armed next-turn

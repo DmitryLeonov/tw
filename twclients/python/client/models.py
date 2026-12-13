@@ -142,7 +142,7 @@ class Observation:
         """Return cells owned by this player."""
         return [c for c in self.cells if c.owner == self.player_id]
 
-    # No adjacency helper here on purpose (audit #212): the engine wraps the
+    # No adjacency helper here on purpose: the engine wraps the
     # map (toroidal, see twserver/internal/game/engine.go), and a convenience
     # helper that scans raw x±1/y±1 silently returns wrong neighbours on the
     # border. The strategy computes adjacency with the modulo wrap it can see

@@ -21,7 +21,7 @@ import (
 	"twclient/internal/models"
 )
 
-// TestReconnectDelayParity (audit #102): all three reference clients
+// TestReconnectDelayParity: all three reference clients
 // must space failed reconnect attempts by the same 2 s — the C#
 // DefaultReconnectDelay and Python RECONNECT_DELAY_SECONDS tests pin
 // the same value. With max_retries=10 every client then exits ~20 s
@@ -57,7 +57,7 @@ func TestIsFatalJoinError(t *testing.T) {
 		`match is full`,
 		`player name "bot" already registered as p1`,
 		`game already started — new players can join only before the start`,
-		// Audit #238: the operator's console removal reserves the name until
+		// The operator's console removal reserves the name until
 		// the match is restarted — the re-join verdict will not lift.
 		`player name "S" was removed by the operator — re-registration is closed until the match is restarted`,
 	}
@@ -78,7 +78,7 @@ func TestIsFatalJoinError(t *testing.T) {
 	}
 }
 
-// TestPrintFinalStateMalformedLeaderboard (audit #56): the shutdown path
+// TestPrintFinalStateMalformedLeaderboard: the shutdown path
 // must not panic on a malformed leaderboard entry and its output must
 // go through the logger so it reaches the log file. The old code did an
 // unchecked m["score"].(float64) — a missing score panicked — and wrote
@@ -113,13 +113,13 @@ func TestPrintFinalStateMalformedLeaderboard(t *testing.T) {
 	}
 }
 
-// TestRejoinInheritsHTTPTimeout (audit #56): the re-join client must use
+// TestRejoinInheritsHTTPTimeout: the re-join client must use
 // the configured http_timeout, not the built-in default. The mock join
 // endpoint answers slower than the configured timeout: with the fix the
 // re-join times out and the error reports it; the old default-10s
 // joinClient succeeded and the error came from the later dial instead.
 // The state endpoint answers 401 — re-join is only attempted when the
-// token is invalidated (AGENTS §13.2, audit #145).
+// token is invalidated (AGENTS §13.2).
 func TestRejoinInheritsHTTPTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -152,7 +152,7 @@ func TestRejoinInheritsHTTPTimeout(t *testing.T) {
 	}
 }
 
-// TestRejoinUsesSharedHTTPClient (audit #144): AGENTS §9 «Не создавать новый
+// TestRejoinUsesSharedHTTPClient: AGENTS §9 «Не создавать новый
 // HTTP-клиент для каждого запроса» / §10.3 «Переиспользовать http.Client».
 // The old connectOrReconnect called api.New(...) per re-join attempt — a new
 // http.Client per attempt, up to max_retries per reconnect (the Python and
@@ -360,7 +360,7 @@ func TestNonObservationEventsDoNotAdvanceTurn(t *testing.T) {
 	if strings.Contains(logBuf.String(), "connection lost") {
 		t.Errorf("ordinary events were treated as a connection problem:\n%s", logBuf.String())
 	}
-	// The ERROR verdict must stay diagnosable (audit #89).
+	// The ERROR verdict must stay diagnosable.
 	if !strings.Contains(logBuf.String(), "server rejected action") ||
 		!strings.Contains(logBuf.String(), "stale turn") {
 		t.Errorf("ERROR event was not logged:\n%s", logBuf.String())
@@ -498,7 +498,7 @@ func TestEventBudgetRestartsOnEveryEvent(t *testing.T) {
 }
 
 // TestSilentEventStreamWithFailingSliceReconnects is the client-side half of
-// audit #198. Measured against a real server behind a one-way black hole
+// Measured against a real server behind a one-way black hole
 // (netns + DROP on the server→client direction), the pre-refactoring
 // HTTP-polling loop logged "failed to get observation during polling" 17
 // times, never reconnected and stayed a zombie forever, because a failing
@@ -553,7 +553,7 @@ func TestSilentEventStreamWithFailingSliceReconnects(t *testing.T) {
 	}
 }
 
-// TestRunLogsRejectedAction (audit #89): the WebSocket read loop used to
+// TestRunLogsRejectedAction: the WebSocket read loop used to
 // look only at GAME_OVER — a rejected action (ERROR event: stale turn,
 // duplicate, not enough energy) vanished without a trace while the main
 // loop still logged "action submitted". Lost turns were undiagnosable.
@@ -607,7 +607,7 @@ func TestRunLogsRejectedAction(t *testing.T) {
 	}
 }
 
-// TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping (audit #90): the
+// TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping: the
 // reconnect counter was reset to 0 after every successful dial, so a
 // server that accepts the upgrade and immediately drops the socket made
 // max_reconnects unreachable — the loop ran forever. The counter now
@@ -637,7 +637,7 @@ func TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping(t *testing.T) {
 	defer cancel()
 	err := l.Run(ctx)
 
-	// Audit #138 (AGENTS §13.1.7): exhausting the reconnect budget is the
+	// (AGENTS §13.1.7): exhausting the reconnect budget is the
 	// designed ~20 s stop — Python returns from run() and C# breaks the
 	// loop, both exiting with code 0. The Go client must not exit 1 for
 	// the same scenario, so Run returns nil here.
@@ -646,7 +646,7 @@ func TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping(t *testing.T) {
 	}
 }
 
-// TestBackoffIsInterruptible (audit #215, AGENTS §13.1.5/§13.1.7): Ctrl+C is
+// TestBackoffIsInterruptible (AGENTS §13.1.5/§13.1.7): Ctrl+C is
 // the documented stop path, but the reconnect loop slept through it with
 // time.Sleep, so a stop pressed during the backoff looked like a hang for up
 // to 2 s — inconsistent with waitForNextGame in the same file, which already
@@ -700,7 +700,7 @@ func TestBackoffIsInterruptible(t *testing.T) {
 	}
 }
 
-// TestEventWindowExpiryDoesNotReconnect (audit #90): a paused game (or a
+// TestEventWindowExpiryDoesNotReconnect: a paused game (or a
 // long pre-start wait) does not advance the turn and the server only sends
 // STILL_ALIVE. Treating that as fatal dropped a healthy WebSocket and
 // reconnected in a churn loop. The client keeps waiting on the same
@@ -751,7 +751,7 @@ func TestEventWindowExpiryDoesNotReconnect(t *testing.T) {
 	}
 }
 
-// TestRunSurvivesWebSocketGameOverAndRejoins (audit #166, AGENTS §13.4):
+// TestRunSurvivesWebSocketGameOverAndRejoins (AGENTS §13.4):
 // the primary game-over trajectory — a GAME_OVER event on the WebSocket
 // must print the final state but must NOT end the client. The client
 // waits for the server to reset the match (token invalidated → 401),
@@ -911,7 +911,7 @@ func TestFinalSnapshotComesFromHTTP(t *testing.T) {
 	}
 }
 
-// TestRunSurvivesHTTPGameOverAndRejoins (audit #166, AGENTS §13.4): the
+// TestRunSurvivesHTTPGameOverAndRejoins (AGENTS §13.4): the
 // second game-over trajectory — the HTTP state reports game_over (the WS
 // GAME_OVER event raced the wait, or StopGame's cleanupAll dropped the
 // socket). The client must print the final state, wait for the reset,
@@ -987,7 +987,7 @@ func TestRunSurvivesHTTPGameOverAndRejoins(t *testing.T) {
 	}
 }
 
-// TestRunWaitsWhenGameAlreadyOver (audit #166, AGENTS §13.4): joining a
+// TestRunWaitsWhenGameAlreadyOver (AGENTS §13.4): joining a
 // finished match. The canonical client always dials first — the state
 // channel is the state source — and the server refuses the WS handshake
 // after a natural game over (api-spec §11), so the §13.2 state check is
@@ -1046,12 +1046,12 @@ func TestRunWaitsWhenGameAlreadyOver(t *testing.T) {
 	}
 }
 
-// TestRunStopsAtMaxReconnectsWhileWaitingForNextGame (audit #166,
+// TestRunStopsAtMaxReconnectsWhileWaitingForNextGame (
 // AGENTS §13.4/§13.1.5): the wait state must not turn the client immortal.
 // When the server process disappears (state 401 + join connection errors,
 // non-fatal), the failure budget applies: max_retries polls with the 2 s
 // backoff, then the client stops cleanly — exit code 0, nil error, parity
-// with the reconnect-budget stop (audit #102/#138).
+// with the reconnect-budget stop.
 func TestRunStopsAtMaxReconnectsWhileWaitingForNextGame(t *testing.T) {
 	var stateCalls int32
 	var joins int32
@@ -1112,7 +1112,7 @@ func TestRunStopsAtMaxReconnectsWhileWaitingForNextGame(t *testing.T) {
 	}
 }
 
-// TestRunStopsImmediatelyOnFatalJoinRejection (audit #127): a fatal re-join
+// TestRunStopsImmediatelyOnFatalJoinRejection: a fatal re-join
 // rejection ("game stopped — restart to play again") is classified by
 // connectOrReconnect, but Run treated every connect error as reconnectable —
 // the client retried a condition the server will never lift, max_retries
@@ -1124,7 +1124,7 @@ func TestRunStopsImmediatelyOnFatalJoinRejection(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/state":
 			// Token invalidated — the only condition under which the
-			// client re-joins (§13.2, audit #145).
+			// client re-joins (§13.2).
 			w.WriteHeader(http.StatusUnauthorized)
 			io.WriteString(w, `{"error":"invalid or missing token"}`)
 		case "/api/v1/join":
@@ -1161,7 +1161,7 @@ func TestRunStopsImmediatelyOnFatalJoinRejection(t *testing.T) {
 	}
 }
 
-// TestReconnectKeepsValidToken (audit #145): a transient WebSocket failure
+// TestReconnectKeepsValidToken: a transient WebSocket failure
 // during a match must not trigger a re-join. The server keeps a
 // disconnected player registered with its token alive (twserver/AGENTS
 // §15), so a fresh join answers 409 "player name ... already registered"
@@ -1213,7 +1213,7 @@ func TestReconnectKeepsValidToken(t *testing.T) {
 	}
 }
 
-// TestRunGameOverDuringReconnectWaitsForNextGame (audit #183, AGENTS
+// TestRunGameOverDuringReconnectWaitsForNextGame (AGENTS
 // §13.2/§13.4): the socket drops at the end of a naturally finished match.
 // The server keeps the token valid but refuses the /ws handshake (api-spec
 // §11) and answers join with the fatal "game already started" until the
@@ -1244,7 +1244,7 @@ func TestRunGameOverDuringReconnectWaitsForNextGame(t *testing.T) {
 			io.WriteString(w, `{"leaderboard":[{"player_id":"p1","score":42}]}`)
 		default:
 			// /ws: after a natural game over the handshake is refused
-			// (api-spec §11, audit #177).
+			// (api-spec §11).
 			atomic.AddInt32(&wsAttempts, 1)
 			w.WriteHeader(http.StatusConflict)
 			io.WriteString(w, `{"error":"game over — press Enter to stop the match"}`)

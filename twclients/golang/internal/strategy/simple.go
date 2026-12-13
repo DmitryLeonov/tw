@@ -94,7 +94,7 @@ func (s *SimpleStrategy) Decide(obs *models.Observation) *models.Action {
 		// available target") and the Python/C# reference strategies take the
 		// first enemy their scan finds. Picking by health here would make
 		// the Go client play differently from the other references
-		// (AGENTS §18.3, audit #184).
+		// (AGENTS §18.3).
 		target := attackTargets[0]
 		s.logger.Info("deciding attack", "turn", obs.Turn, "x", target.X, "y", target.Y, "health", target.Health)
 		return &models.Action{Type: "attack", Target: &models.Point{X: target.X, Y: target.Y}}

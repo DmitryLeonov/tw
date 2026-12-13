@@ -27,7 +27,7 @@ public class ConfigTests
     // The JSON source is registered with optional: true, so an absent file
     // (or a --config path that does not exist) must fall back to the
     // defaults instead of throwing — the behaviour the Python client
-    // adopted in audit #187.
+    // already has.
     [Fact]
     public void Load_MissingJsonFileFallsBackToDefaults()
     {
@@ -168,7 +168,7 @@ public class ConfigTests
         Assert.Equal(Path.Combine("logs", "Bob.log"), cfg.LogFilePath);
     }
 
-    // --- audit #231: the --config path has one anchor, the current directory
+    // ---: the --config path has one anchor, the current directory
     // (Go: os.Open, Python: open()). ConfigurationBuilder anchors a relative
     // path at AppContext.BaseDirectory, where the project copies its own
     // config.json, while the "file not found" notice used File.Exists — the
@@ -219,7 +219,7 @@ public class ConfigTests
 
             // The settings and the "was the file found" answer must come from
             // the same resolved path — a split is what made a mistyped
-            // --config silent (audit #187) and a relative one misapplied.
+            // --config silent and a relative one misapplied.
             Assert.True(sources.ConfigFileFound);
             Assert.Equal("RelativeBot", cfg.PlayerName);
         }

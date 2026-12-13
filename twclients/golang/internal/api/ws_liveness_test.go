@@ -66,8 +66,8 @@ func dialRaw(t *testing.T, server *httptest.Server) *websocket.Conn {
 	return raw
 }
 
-// TestReadDeadlineDetectsSilentPeer is the Go half of audit #198. Measured
-// against a real server in a network namespace with the server→client direction
+// TestReadDeadlineDetectsSilentPeer is the Go half of the keepalive parity
+// check. Measured against a real server in a network namespace with the server→client direction
 // DROPped: the old polling loop logged "failed to get observation during
 // polling" 17 times, never reconnected and stayed a zombie forever, because
 // gorilla's read blocked without a deadline and the server's own close frame
@@ -115,7 +115,7 @@ func TestReadDeadlineDetectsSilentPeer(t *testing.T) {
 	}
 }
 
-// TestOwnPingKeepsIdleConnectionAlive is the other half of audit #198: the
+// TestOwnPingKeepsIdleConnectionAlive is the other half of: the
 // read deadline alone would kill a healthy connection that simply has nothing
 // to send, so the client must run its own ping. The peer here sends no data
 // frames and no pings but does answer pings with pongs — exactly a server
@@ -163,7 +163,6 @@ func TestOwnPingKeepsIdleConnectionAlive(t *testing.T) {
 // The drop is the OLDEST event, not the incoming one (§6.2/§19.2, same policy
 // as the C# channel's DropOldest): the loop acts on the newest state, so
 // keeping the tail of the stream is what preserves the usable information
-// (audit #223).
 func TestEventBufferOverflowKeepsConnectionAlive(t *testing.T) {
 	const sent = wsEventBuffer + 50
 
@@ -246,7 +245,7 @@ func TestEventBufferOverflowKeepsConnectionAlive(t *testing.T) {
 	}
 }
 
-// TestOverLimitFrameStopsReadPump (audit #255): без SetReadLimit read-pump
+// TestOverLimitFrameStopsReadPump: без SetReadLimit read-pump
 // принимал кадры любого размера, тогда как Python-привязка ограничена
 // дефолтным max_size=1 MiB у websockets. Сбойный или враждебный сервер
 // обязывает читателя остановиться на лимите: Events закрывается, а Err()
@@ -290,7 +289,7 @@ func TestOverLimitFrameStopsReadPump(t *testing.T) {
 	}
 }
 
-// TestUndecodableFrameIsSkipped (audit #256) — паритет с python
+// TestUndecodableFrameIsSkipped — паритет с python
 // TestUndecodableEventFrames: кадр, который не является JSON, логируется и
 // пропускается; сокет и следующий кадр остаются рабочими, и это не ошибка
 // соединения.

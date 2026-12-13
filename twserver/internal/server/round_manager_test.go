@@ -108,11 +108,11 @@ func TestDisconnect_StaleGenerationIgnored(t *testing.T) {
 	}
 }
 
-// TestDisconnect_ReturnsWhetherGenerationWasCurrent (audit #150): the
+// TestDisconnect_ReturnsWhetherGenerationWasCurrent: the
 // bool return lets the WS handler fence its deferred SetConnected(false)
 // on the same generation check as Disconnect — true only while the
 // caller still owns the player's connection, false once a reconnect has
-// superseded it. Audit #165 refined the already-closed sub-case: an
+// superseded it. refined the already-closed sub-case: an
 // entry closed by the server (cleanupAll, enqueue overflow) still
 // belongs to its own handler, so Disconnect keeps returning true for it
 // and the handler clears the connected flag.
@@ -137,7 +137,7 @@ func TestDisconnect_ReturnsWhetherGenerationWasCurrent(t *testing.T) {
 	}
 }
 
-// TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent (audit #165):
+// TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent:
 // both server-initiated teardown paths — cleanupAll (natural game over,
 // StopGame, run() exit) and the outbound-queue overflow disconnect
 // (twserver/AGENTS §16.6) — close the entry before the WS handler's
@@ -164,14 +164,14 @@ func TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent(t *testing.T) {
 		t.Error("Disconnect after an overflow disconnect must return true (audit #165)")
 	}
 
-	// The #150 fence must survive both: a reconnect supersedes the handler.
+	// The fence must survive both: a reconnect supersedes the handler.
 	_, gen3 := rm.Connect("p03")
 	if rm.Disconnect("p03", gen3-1) {
 		t.Error("Disconnect for a superseded generation must stay false after a teardown (audit #150)")
 	}
 }
 
-// TestConnect_GenerationIsAtomicWithRegistration (audit #38): the WS
+// TestConnect_GenerationIsAtomicWithRegistration: the WS
 // handler used to read the generation back in a second call after Connect.
 // A concurrent reconnect between the two calls handed the old handler the
 // NEW connection's generation, and its deferred Disconnect then evicted
@@ -210,7 +210,7 @@ func TestConnect_GenerationIsAtomicWithRegistration(t *testing.T) {
 	_ = outbound1
 }
 
-// TestDropConnection_FencesHandlerCleanup (audit #237): the operator's
+// TestDropConnection_FencesHandlerCleanup: the operator's
 // removal endpoint closes a connection without holding the generation the
 // WS handler captured at Connect, so it fences rm.gen instead. The handler's
 // deferred cleanup must then find no entry — DisconnectAndForget and
@@ -248,7 +248,7 @@ func TestDropConnection_FencesHandlerCleanup(t *testing.T) {
 	if rm.DisconnectAndForget("p01", gen) {
 		t.Error("DisconnectAndForget after DropConnection must stay false")
 	}
-	// Disconnect keeps its audit #165 semantics: a server-deleted entry is
+	// Disconnect keeps its semantics: a server-deleted entry is
 	// still owned by its generation (the handler may clear the engine
 	// connected flag), only a superseded handler gets false.
 	if !rm.Disconnect("p01", gen) {
@@ -307,7 +307,7 @@ func TestSubmitAction_SendsEvent(t *testing.T) {
 func TestSubmitAction_GameOver(t *testing.T) {
 	// The turn resolves when its deadline expires, not when both players
 	// have submitted, so TurnDelay stays far below the collectors' idle
-	// window below (audit #200).
+	// window below.
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
 		MaxTurns:   1,
@@ -595,7 +595,7 @@ func TestShutdown_StopsEventLoop(t *testing.T) {
 
 // TestEnqueue_FullQueue: when a client's outbound queue is full, enqueue
 // must disconnect it — close the channel, stop delivering, and fence the
-// generation so a reconnect cannot inherit this connection's slot (audit #35).
+// generation so a reconnect cannot inherit this connection's slot.
 func TestEnqueue_FullQueue(t *testing.T) {
 	// Open gameStarted channel: the run loop stays parked before the main
 	// loop, so no turn events interfere while the queue is filled.
@@ -856,7 +856,7 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 	}
 }
 
-// --- Pause / Resume turn clock (audit #34) ---
+// --- Pause / Resume turn clock ---
 
 // TestPause_FreezesTurnClock: while paused the pending turn deadline must not
 // fire and must not be carried over into the resumed game — after Resume the
@@ -908,7 +908,7 @@ func TestPause_FreezesTurnClock(t *testing.T) {
 
 // TestPause_QueuedActionsStayValid: an action submitted while paused is
 // processed against the turn that was current when the pause began — the
-// frozen clock keeps that turn open (audit #34).
+// frozen clock keeps that turn open.
 func TestPause_QueuedActionsStayValid(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -938,7 +938,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 	// The queued action must be accepted for turn 0, not rejected as stale.
 	// After Resume the turn still has its deadline to serve, so
 	// TURN_RESOLVED follows ACTION_ACCEPTED once that window expires; the
-	// wait below is bounded well above TurnDelay (audit #200).
+	// wait below is bounded well above TurnDelay.
 	sawAccepted := false
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
@@ -962,7 +962,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 
 // TestPause_HeartbeatKeepsClientsAlive: connected clients must keep receiving
 // STILL_ALIVE while the match is paused, otherwise they disconnect on their
-// own liveness timeout (audit #34).
+// own liveness timeout.
 func TestPause_HeartbeatKeepsClientsAlive(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -997,7 +997,7 @@ func TestPause_HeartbeatKeepsClientsAlive(t *testing.T) {
 	t.Fatal("no STILL_ALIVE heartbeat was sent while paused")
 }
 
-// --- Generation fence on disconnect (audit #35) ---
+// --- Generation fence on disconnect ---
 
 // TestDisconnect_GenerationFence: an action that entered actionCh from a
 // connection which then died must never be attributed to the player's next
@@ -1072,7 +1072,7 @@ func TestDisconnect_GenerationFence(t *testing.T) {
 	}
 }
 
-// --- Turn resolution driven by the run loop (audit #78) ---
+// --- Turn resolution driven by the run loop ---
 
 // waitForCond polls cond until it holds or the deadline expires.
 func waitForCond(t *testing.T, d time.Duration, cond func() bool, what string) {
@@ -1230,8 +1230,8 @@ resolveEvents:
 }
 
 // TestMatchStarted_MatchPaused: the read-only lifecycle flags the viewer
-// classifies its Status from (audit #232). They must follow the event loop,
-// not the registration window, and pause must stay match-scoped (audit #82).
+// classifies its Status from. They must follow the event loop
+// not the registration window, and pause must stay match-scoped.
 func TestMatchStarted_MatchPaused(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,

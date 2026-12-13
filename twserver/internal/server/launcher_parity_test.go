@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestLauncherParity_ReadinessAndMenu (audit #194): run.sh and run.cmd are
+// TestLauncherParity_ReadinessAndMenu: run.sh and run.cmd are
 // the same launcher on two platforms (§17.1 requires parity of commands,
 // flags and launch behaviour), but they had drifted — the readiness wait
 // was 10 s against 20 s, --force-start used curl -m 5 against -m 10, the
@@ -116,7 +116,7 @@ func dedup(sorted []string) []string {
 	return out
 }
 
-// TestLauncherParity_WtRelaunchKeepsFlags (audit #249): run.cmd reopens
+// TestLauncherParity_WtRelaunchKeepsFlags: run.cmd reopens
 // itself in a Windows Terminal window when wt exists; the reopened command
 // line must carry the user's flags (%*), otherwise every flag is silently
 // lost on Windows 11 where wt is installed by default. run.sh has no such
@@ -137,7 +137,7 @@ func TestLauncherParity_WtRelaunchKeepsFlags(t *testing.T) {
 	}
 }
 
-// TestLauncherParity_SummaryReportsStartedClients (audit #259): the final
+// TestLauncherParity_SummaryReportsStartedClients: the final
 // summary must list only the client groups that actually started — run.sh
 // prints one line per non-empty PID list, and run.cmd must gate its lines
 // on the same RUN_* state (--no-* flags, uv guard, C# build failure).

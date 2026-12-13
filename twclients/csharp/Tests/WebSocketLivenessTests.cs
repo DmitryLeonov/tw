@@ -21,10 +21,10 @@ namespace TerritoryWarsClient.Tests;
 /// <summary>
 /// Liveness and transport rules of the state channel (twclients/AGENTS §6.1,
 /// §13.3): the WebSocket carries the game state, so the client must notice a
-/// dead peer by itself instead of waiting for a frame that never comes
-/// (audit #198), must not lose a healthy idle connection, must not grow
+/// dead peer by itself instead of waiting for a frame that never comes,
+/// must not lose a healthy idle connection, must not grow
 /// memory when the loop stops consuming, and must release the socket it
-/// replaces (audit #126) without ever hanging on teardown (audit #51).
+/// replaces without ever hanging on teardown.
 ///
 /// This is the C# counterpart of the Go client's internal/api/ws_liveness_test.go
 /// and ws_write_test.go; the protocol rules are identical, only the transport
@@ -120,7 +120,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// Keepalive parity of the three bindings (AGENTS §13.3, audit #198): the
+    /// Keepalive parity of the three bindings (AGENTS §13.3): the
     /// Python binding is configured with websockets(ping_interval=20,
     /// ping_timeout=10), the Go binding pings every 20 s and puts a read
     /// deadline of ping+pong on every receive, and the C# binding sets
@@ -154,7 +154,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// The C# half of audit #198. Measured against a real server in a network
+    /// The C# half of the keepalive parity check. Measured against a real server in a network
     /// namespace with the server→client direction DROPped: the old client
     /// never noticed — its HTTP polling loop logged the failing state reads and
     /// kept polling, so it stayed a zombie that was still registered but never
@@ -198,7 +198,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// The other half of audit #198: a deadline alone would kill a healthy
+    /// The other half of: a deadline alone would kill a healthy
     /// connection that simply has nothing to send, so the deadline has to be
     /// reset by peer activity. The real server broadcasts STILL_ALIVE every 3 s
     /// in every wait state — the registration window, a pause and the game
@@ -350,7 +350,7 @@ public class WebSocketLivenessTests
             Assert.True(ReferenceEquals(arrived, actionArrived.Task),
                 "the mock never received the action — the socket was unusable after the drop");
             var frame = await actionArrived.Task;
-            // The wire format the loop is expected to produce (§15, audit #143):
+            // The wire format the loop is expected to produce (§15):
             // camelCase, and pass without a target key.
             Assert.Contains("\"type\":\"pass\"", frame);
             Assert.DoesNotContain("target", frame);
@@ -362,7 +362,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// Audit #126: ConnectWebSocketAsync overwrote the socket field with the
+    /// ConnectWebSocketAsync overwrote the socket field with the
     /// new connection, so the ClientWebSocket of the previous one stayed open
     /// until the finalizer ran — one leaked TCP descriptor per reconnect. The
     /// mock server counts the connections it has seen torn down at the TCP
@@ -396,7 +396,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// Audit #248: the test above could not see the CloseAsync defect — the
+    /// The test above could not see the CloseAsync defect — the
     /// loop's real exit sequence is CloseAsync (GameLoop.RunOnConnectionAsync
     /// finally) followed by ConnectWebSocketAsync on the next reconnect, and
     /// CloseAsync used to consume the disposal flag, so both its own Dispose()
@@ -444,7 +444,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// Audit #51/#57: Dispose runs on the application-exit path, where waiting
+    /// Dispose runs on the application-exit path, where waiting
     /// for a peer that never answers the close frame used to hang the client
     /// forever. The exit path aborts instead of performing the handshake.
     /// </summary>
@@ -532,7 +532,7 @@ public class WebSocketLivenessTests
     /// neither the message queue nor the action-verdict machinery nor the
     /// manual token adoption of the previous C# design is reachable. A second
     /// path for actions or for state is exactly the divergence that made half
-    /// of the audit findings language-specific.
+    /// of the client defects language-specific.
     /// </summary>
     [Fact]
     public void GameApiClient_ExposesNoActionSubmitterNoQueueNoTokenAdoption()

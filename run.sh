@@ -129,7 +129,7 @@ else
   # The generated config lives next to the server's own config.json: relative
   # paths inside it (results_dir, default "results") resolve against the
   # config file's directory, so match records land in twserver/results for
-  # both launcher paths instead of the temp directory (audit #103).
+  # both launcher paths instead of the temp directory.
   cat > "$SERVER_DIR/server_nobots.json" <<EOF
 {
   "port": 8080,
@@ -152,7 +152,7 @@ fi
 # log file (twserver/logs/server.log, twclients/*/logs/<name>.log), and without
 # an explicit redirect nohup prints "ignoring input and appending output to
 # 'nohup.out'" — asynchronously, so those notices landed in the console AFTER
-# the menu (audit #132). The redirect hides an immediate startup failure too,
+# the menu. The redirect hides an immediate startup failure too
 # so verify the server is actually alive before going on.
 sleep 1
 for pid in "${SERVER_PIDS[@]}"; do
@@ -281,7 +281,7 @@ while true; do
   # The guard is not cosmetic: on EOF (redirected stdin, CI, background
   # run) read returns non-zero and leaves cmd empty, so the case below
   # falls to "Unknown command" and the loop spins at full CPU forever
-  # (audit #133). Exiting the console leaves the already-started
+  # Exiting the console leaves the already-started
   # processes running — they were started with nohup+disown, and only
   # "q" stops them on purpose.
   read -r -p "Command [1-6/q]: " cmd || {

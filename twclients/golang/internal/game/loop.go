@@ -17,7 +17,7 @@ import (
 // three reference clients use the same 2 s backoff (C# GameLoop.cs,
 // Python game_loop.py) so that with the default max_retries=10 every
 // client exits ~20 s after the server disappears — none of them can
-// survive into the next server run (audit #102).
+// survive into the next server run.
 const reconnectDelay = 2 * time.Second
 
 // defaultEventTimeout bounds one wait for the next OBSERVATION on the state
@@ -28,13 +28,13 @@ const reconnectDelay = 2 * time.Second
 // (twserver/internal/server/round_manager.go) — so a healthy connection
 // always has traffic. Silence for longer than this means the event channel
 // stopped delivering even though the TCP socket may still look alive, and the
-// loop switches to the HTTP state slice instead of waiting forever (audit
-// #198). The same 10 s budget is the Python binding's recv timeout.
+// loop switches to the HTTP state slice instead of waiting forever
+// The same 10 s budget is the Python binding's recv timeout.
 const defaultEventTimeout = 10 * time.Second
 
 // errFatalJoin marks a re-join rejection that the server will never lift for
 // this match (AGENTS §13.2). Run stops on it instead of spending the whole
-// reconnect budget on a fatal condition (audit #127).
+// reconnect budget on a fatal condition.
 var errFatalJoin = errors.New("join rejected")
 
 // gameOverFound reports that the §13.2 HTTP state check inside
@@ -43,7 +43,7 @@ var errFatalJoin = errors.New("join rejected")
 // burned ~20 s of backoff against a /ws handshake the server will not accept
 // until the operator stops the match (api-spec §11) and then exited, while
 // the explicit game-over branch of the same client waits for the next match.
-// §13.4 requires both paths to land in the same wait state (audit #183).
+// §13.4 requires both paths to land in the same wait state.
 // The final observation travels with it so Run can print it.
 type gameOverFound struct {
 	obs *models.Observation
@@ -79,7 +79,7 @@ type Loop struct {
 	maxRetries int
 	// eventTimeout bounds one "waiting for the next observation" window.
 	// Expiry is informational only (the game may be paused or waiting to
-	// start) — see awaitNextObservation, audit #90.
+	// start) — see awaitNextObservation.
 	eventTimeout time.Duration
 }
 
@@ -169,7 +169,7 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 			}
 			// The §13.2 state check found the match already finished:
 			// this is a game over, not a connection failure — the
-			// wait-for-next-game state is Run's job (§13.4, audit #183).
+			// wait-for-next-game state is Run's job (§13.4).
 			var over *gameOverFound
 			if errors.As(err, &over) {
 				return over.obs, true, nil
@@ -177,7 +177,7 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 			// A fatal re-join rejection will not change between attempts:
 			// retrying it burns the whole reconnect budget (~20 s of backoff)
 			// and exits with the wrong reason. Stop now, like Python/C# do
-			// (AGENTS §13.2, audit #127).
+			// (AGENTS §13.2).
 			if errors.Is(err, errFatalJoin) {
 				l.logger.Error("re-join rejected by server, stopping", "error", err)
 				return obs, false, err
@@ -191,7 +191,6 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 				// a clean exit — Python returns from run() and C# breaks
 				// the loop, both with code 0. Returning an error here made
 				// main() exit 1 for the same scenario (AGENTS §13.1.7,
-				// audit #138).
 				return obs, false, nil
 			}
 			if !sleepBackoff(ctx, reconnectDelay) {
@@ -199,7 +198,7 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 			}
 			continue
 		}
-		// Audit #90: the counter is NOT reset here. A server that accepts
+		// The counter is NOT reset here. A server that accepts
 		// the upgrade and immediately drops the socket used to reset it on
 		// every dial, so max_reconnects was unreachable and the loop ran
 		// forever. Only real progress (the turn advanced) resets it.
@@ -245,12 +244,12 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 		if reconnects >= maxReconnects {
 			l.logger.Info("max reconnects reached, stopping", "max_reconnects", maxReconnects)
 			// Same canonical exit as the connect-failure branch above
-			// (AGENTS §13.1.7, audit #138): budget exhaustion is the
+			// (AGENTS §13.1.7): budget exhaustion is the
 			// designed ~20 s stop, Python returns from run() and C#
 			// breaks the loop — both with code 0.
 			return obs, false, nil
 		}
-		// Backoff parity with the connect-failure path (#90): the
+		// Backoff parity with the connect-failure path: the
 		// "connection lost" path used to hammer the server.
 		if !sleepBackoff(ctx, reconnectDelay) {
 			return obs, false, ctx.Err()
@@ -262,7 +261,7 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 // sleepBackoff waits out the reconnect backoff (§13.1.5) but returns early
 // when the context is cancelled: an uncancelled time.Sleep kept the process
 // alive for the whole delay after Ctrl+C, so a stop pressed during the
-// backoff looked like a hang (audit #215). It reports whether the wait
+// backoff looked like a hang. It reports whether the wait
 // finished normally.
 func sleepBackoff(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
@@ -286,7 +285,7 @@ func sleepBackoff(ctx context.Context, d time.Duration) bool {
 //     per §13.2; success means the next game window is open;
 //   - a fatal join rejection or an exhausted failure budget stops the
 //     client — a server process that disappears is still fatal within
-//     max_retries×reconnectDelay ≈ 20 s (§13.1.5, audit #102).
+//     max_retries×reconnectDelay ≈ 20 s (§13.1.5).
 //
 // Returns true when the client may resume playing with the current token.
 func (l *Loop) waitForNextGame(ctx context.Context) (bool, error) {
@@ -342,7 +341,7 @@ func (l *Loop) waitForNextGame(ctx context.Context) (bool, error) {
 // during a match (twserver/AGENTS §15), so a valid token means the failure
 // was transient and the dial is simply retried with the SAME token — an
 // unconditional re-join would hit "player name ... already registered" and
-// kill the client after one recoverable disconnect (audit #47, audit #145).
+// kill the client after one recoverable disconnect.
 // Only an invalidated token (StopGame/game reset invalidates all tokens)
 // triggers a re-join for a fresh one.
 func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error) {
@@ -375,7 +374,7 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 	// and adopts the new token/wsURL on success (a failed join leaves
 	// them untouched), so no throwaway http.Client is needed. The old
 	// code built a fresh api.Client (and http.Client) for every attempt —
-	// a new client for every reconnect (AGENTS §9, §10.3, audit #144;
+	// a new client for every reconnect (AGENTS §9, §10.3
 	// the Python client re-joins through its shared client too).
 	l.logger.Info("state check failed, re-joining game with fresh token", "error", checkErr)
 	joinResp, joinErr := l.api.Join(ctx, l.api.PlayerName())
@@ -483,7 +482,7 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *api.WSConnection, obs 
 		}
 		if next == nil {
 			// Nothing new arrived while the connection stayed alive: the
-			// match is paused or waiting to start. Audit #90: this is not an
+			// match is paused or waiting to start.: this is not an
 			// error and must not drop a healthy WebSocket — keep waiting on
 			// the same connection.
 			continue
@@ -507,13 +506,13 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *api.WSConnection, obs 
 // the turn's queue, TURN_RESOLVED announces the verdicts and the OBSERVATION
 // that follows it, and ERROR is the verdict of one rejected action — the turn
 // resolves on the server clock regardless, so none of them ends the wait
-// (audit #86 is the same rule in the Python client).
+// (is the same rule in the Python client).
 //
 // If the event stream stays silent for eventTimeout, exactly one HTTP state
 // slice is taken — the fallback of §6.1, not a polling loop. A slice that
 // fails means the peer is gone even though the socket looks alive: that is
 // reported as a lost connection so the caller runs the §13.2 recovery
-// (audit #198 — the old HTTP-polling loop logged such failures and kept
+// (the old HTTP-polling loop logged such failures and kept
 // polling, which left the client a zombie on a half-open connection).
 //
 // Returns:
@@ -570,7 +569,7 @@ func (l *Loop) awaitNextObservation(ctx context.Context, conn *api.WSConnection,
 			case "ERROR":
 				// A rejected action (stale turn, duplicate, not enough
 				// energy) must stay diagnosable: the loop logs every send,
-				// accepted or not (audit #89).
+				// accepted or not.
 				l.logger.Error("server rejected action",
 					"message", evt.Message, "turn", evt.Turn)
 
@@ -632,7 +631,7 @@ func (l *Loop) finalState(ctx context.Context) (*models.Observation, error) {
 // printFinalState prints the final game state including leaderboard.
 // Output goes through the logger so it reaches both stdout and the log
 // file (twclients/AGENTS §12.1), and the leaderboard fetch respects the
-// caller's context instead of an uncancellable background one (#56).
+// caller's context instead of an uncancellable background one.
 func (l *Loop) printFinalState(ctx context.Context, obs *models.Observation) {
 	l.logger.Info("========== GAME OVER ==========")
 	l.logger.Info("final state",

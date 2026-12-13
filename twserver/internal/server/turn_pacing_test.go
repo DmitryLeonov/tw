@@ -7,7 +7,7 @@ import (
 	"twserver/internal/game"
 )
 
-// TestRun_TurnDelayPacesTheMatch is the regression test for audit #200: a turn
+// TestRun_TurnDelayPacesTheMatch is the regression test for: a turn
 // is exactly TurnDelay long, so a match of max_turns turns lasts
 // max_turns × turn_delay whatever the participants do. Two clients submit their
 // action for every turn as soon as the turn opens — the fastest behaviour a

@@ -8,7 +8,7 @@ import (
 )
 
 // The viewer page offers an action button (start / pause / resume depending
-// on the phase, audit #233 and #235) and a stop button. They call the console
+// on the phase) and a stop button. They call the console
 // endpoints, which are localhost-only: the page hides the buttons on a
 // non-loopback host, but the server-side check is the only real restriction,
 // so these tests pin that check down for every command the page can send.
@@ -139,7 +139,7 @@ func TestViewerHTML_MatchControlsMarkup(t *testing.T) {
 	}
 
 	// Player-style glyphs instead of text labels; one action button plus stop
-	// (audit #235 merged start into it).
+	// (merged start into it).
 	for _, want := range []string{
 		`id="mc-action" title="Start match" aria-label="Start match" disabled>▶</button>`,
 		`id="mc-stop" title="Stop match" aria-label="Stop match" disabled>⏹</button>`,
@@ -222,7 +222,7 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 	}
 
 	// The tooltip text comes from the same field the button applies
-	// (audit #237): phaseAction used to hand out "label" while the button
+	// PhaseAction used to hand out "label" while the button
 	// read "title", so the hover text rendered as "undefined".
 	start := strings.Index(s, "function phaseAction(phase) {")
 	if start < 0 {
@@ -247,7 +247,7 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 	}
 }
 
-// TestViewerHTML_StopButtonGlyphFollowsPhase (audit #236): while the match is
+// TestViewerHTML_StopButtonGlyphFollowsPhase: while the match is
 // running the second button stops it (⏹). After a regular finish the match is
 // already over, and pressing the button only closes it and reopens the
 // registration window — so in the "stopped" phase the same command is shown as
@@ -316,7 +316,7 @@ func TestViewerHTML_StopButtonGlyphFollowsPhase(t *testing.T) {
 	}
 }
 
-// TestViewerHTML_ClientRemoveButtons (audit #237): every connected human
+// TestViewerHTML_ClientRemoveButtons: every connected human
 // client in the plain legend list gets a ✕ that removes it, but only while
 // the match has not started and only on a live loopback page. The crosses
 // belong to the legend, not to the results table, and the id reaches the
@@ -360,7 +360,7 @@ func TestViewerHTML_ClientRemoveButtons(t *testing.T) {
 	}
 
 	// The crosses belong to the legend only: the results table rows must
-	// not grow a remove control (audit #237 — the list, not the table).
+	// not grow a remove control (the list, not the table).
 	// The legend update lives inside updatePlayersTable, so the table part
 	// is everything before it.
 	table := strings.Index(s, "function updatePlayersTable() {")
@@ -439,17 +439,17 @@ func TestSnapshotHTML_MatchControlsStayHidden(t *testing.T) {
 }
 
 // TestViewerHTML_TypeBadgeGlyphs: the results table and the player legend
-// mark participants with glyphs instead of the words Bot/Human (audit #240).
+// mark participants with glyphs instead of the words Bot/Human.
 // The pair is chosen by where the player runs, not by who types: 💻 for a
 // built-in bot (it lives inside the server process), 🌐 for an external
 // client (it connects over the network — a client is a bot of another kind,
 // not necessarily a person). The table is rebuilt in two places (normal
 // update and the sort re-render) and saved results snapshots use the very
-// same page, so the markup is pinned for all of them. Audit #241: the glyph
+// same page, so the markup is pinned for all of them. The glyph
 // stands on its own — the coloured badge background is gone (the glyph
 // carries the meaning now), and the legend puts the glyph BEFORE the name so
-// the icons line up vertically across rows of different name lengths. Audit
-// #246: the table has no separate type column any more — the glyph sits
+// the icons line up vertically across rows of different name lengths.
+// The table has no separate type column any more — the glyph sits
 // inside the player cell right after the colour swatch, in the same order as
 // in the legend. The engine/API terminology (bot/human) stays untouched —
 // glyphs are only presentation.
@@ -475,11 +475,11 @@ func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 }
 
 // TestViewerHTML_ResultsTableColumns: column layout of the results table
-// (audit #242). The observer-facing columns are row number (#), player,
-// territory, energy, status (audit #246) — the type glyph lives inside the
+// The observer-facing columns are row number (#), player
+// territory, energy, status — the type glyph lives inside the
 // player cell after the colour swatch and there is no separate type column;
 // Score is hidden (it carries little information for an observer; the API
-// state keeps the field). Headers follow their column (#244); numeric cells
+// state keeps the field). Headers follow their column; numeric cells
 // align right, glyph cells center. The Territory and Energy headers are
 // single glyphs (🚩, ⚡) with a title tooltip so the meaning survives; the
 // Status header is an empty cell with a tooltip only. The # column is not
@@ -496,20 +496,20 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	if strings.Contains(s, `data-sort="score"`) {
 		t.Error("the Score column must be hidden from the results table")
 	}
-	// Audit #246: the separate Type column is gone — the glyph moved into
+	// The separate Type column is gone — the glyph moved into
 	// the player cell — and its header is gone with it.
 	if strings.Contains(s, `title="Type"`) || strings.Contains(s, ">Type</th>") {
 		t.Error("the separate Type column and its header must be gone (audit #246)")
 	}
 	// The first column is a plain row number: header "#", no data-sort,
-	// cells carry the loop position (audit #246).
+	// cells carry the loop position.
 	if !strings.Contains(s, "<th>#</th>") {
 		t.Error("the row number column header must be a plain # without sorting")
 	}
 	if n := strings.Count(s, "<td>${i + 1}</td>"); n != 2 {
 		t.Errorf("row number cells must exist in both rebuild sites, got %d", n)
 	}
-	// The name header is titled Player (audit #246).
+	// The name header is titled Player.
 	if !strings.Contains(s, `<th data-sort="name">Player</th>`) {
 		t.Error("the name header must be titled Player")
 	}
@@ -518,7 +518,7 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	}
 	// Column order # -> player -> territory in both rebuild sites: the
 	// player cell (swatch, glyph, name) sits between the row number and
-	// the territory number (audit #246).
+	// the territory number.
 	for _, order := range []string{
 		"<td>${i + 1}</td>\n        <td><span class=\"player-dot\"",
 		"<td>${i + 1}</td>\n          <td><span class=\"player-dot\"",
@@ -531,7 +531,7 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	}
 	// The Status header carries no word: the cells are self-describing
 	// glyphs and the column is not sortable, so only the tooltip keeps the
-	// name available (audit #243).
+	// name available.
 	if !strings.Contains(s, `<th title="Status"></th>`) {
 		t.Error("the Status header must be an empty cell with a tooltip")
 	}
@@ -555,7 +555,7 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 		"#players-table td:nth-child(3) { text-align: right; }",  // territory
 		"#players-table td:nth-child(4) { text-align: right; }",  // energy
 		"#players-table td:nth-child(5) { text-align: center; }", // status
-		// Headers follow their column (audit #244): Player left, numeric
+		// Headers follow their column: Player left, numeric
 		// headers right; the # and status headers stay centered.
 		"#players-table th:nth-child(2) { text-align: left; }",
 		"#players-table th:nth-child(3) { text-align: right; }",
@@ -568,7 +568,7 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 
 	// Sort arrows of the right-aligned headers sit on the left of the
 	// glyph, and the base-text extraction strips arrows from both ends so
-	// the arrow side can flip without stacking arrows (audit #244).
+	// the arrow side can flip without stacking arrows.
 	if !strings.Contains(s, "const arrowLeftSorts = { territory: true, energy: true };") {
 		t.Error("the arrow side map for right-aligned headers must exist")
 	}
@@ -581,7 +581,7 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 }
 
 // TestViewerHTML_SortArrowMatchesOrder pins the arrow↔order agreement
-// (audit #250): the comparator reads sortDir=true as DESCENDING, so the
+// The comparator reads sortDir=true as DESCENDING, so the
 // rendered arrow for sortDir=true must be '↓', and the static markup's
 // initial '↓ 🚩' must agree with the initial sortDir={territory:true} —
 // otherwise the first SSE frame flips the arrow without any click.
@@ -608,7 +608,7 @@ func TestViewerHTML_SortArrowMatchesOrder(t *testing.T) {
 	}
 }
 
-// TestViewerHTML_HistorySelection pins the history highlight (audit #260):
+// TestViewerHTML_HistorySelection pins the history highlight:
 // the selection key is turn+player_id (one entry per player action per
 // turn), only the clicked entry is highlighted, and the highlight is
 // restored when updateHistory rebuilds the list on every SSE frame.

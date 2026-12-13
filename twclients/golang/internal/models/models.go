@@ -78,7 +78,7 @@ type Event struct {
 // Result is a single action result in a turn.
 // Mirrors the server's Result (twserver/internal/game/types.go): the
 // action itself is a nested object, not a flat "action_type" string
-// (audit #55 — the old tag never matched any server field).
+// (the old tag never matched any server field).
 type Result struct {
 	Turn     int    `json:"turn"`
 	PlayerID string `json:"player_id"`

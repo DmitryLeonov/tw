@@ -12,7 +12,7 @@ namespace TerritoryWarsClient.Tests;
 /// The game-loop tests feed the mock API hand-written JSON with empty
 /// "cells"/"players" arrays, so nothing pinned that a real observation —
 /// snake_case keys, omitted "owner", omitted "turn", omitted "target" —
-/// decodes into the model properties at all (audit #186). The options
+/// decodes into the model properties at all. The options
 /// mirror GameApiClient/GameLoop (PropertyNameCaseInsensitive = true),
 /// because that is what makes the un-attributed properties (Turn, Cells,
 /// Token, Health) match their lowercase wire keys.
@@ -114,7 +114,7 @@ public class ModelSerializationTests
     [Fact]
     public void ServerEvent_TurnOmittedMeansTurnZero()
     {
-        // api-spec §11 / audit #118: "turn" is omitted for turn 0 and a
+        // api-spec §11 /: "turn" is omitted for turn 0 and a
         // missing key must read as turn 0, not as "no turn information".
         var evt = JsonSerializer.Deserialize<ServerEvent>(
             """{"type":"ACTION_ACCEPTED","message":"ok"}""", WireOptions);

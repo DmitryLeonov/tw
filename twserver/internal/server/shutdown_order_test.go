@@ -30,7 +30,7 @@ func (a *gatedAgent) Name() string     { return a.name }
 func (a *gatedAgent) Strategy() string { return "simple" }
 
 // TestShutdown_ReleasesBotsParkedOnTheActionQueue pins the shutdown order
-// inside Server.Shutdown (audit #202): the event loop goes down before the
+// inside Server.Shutdown: the event loop goes down before the
 // bots.
 //
 // A bot loop blocks in RoundManager.SubmitAction writing into the shared

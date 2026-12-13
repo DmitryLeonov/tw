@@ -9,7 +9,7 @@ namespace TerritoryWars.Tests;
 /// AGENTS §13.1.7 pins it to a graceful exit with code 0. Before the
 /// fix only Ctrl+C was handled: SIGTERM hit the default disposition and
 /// killed the process (143) without closing connections or flushing the
-/// log (audit #139).
+/// log.
 /// </summary>
 public class SignalTests
 {

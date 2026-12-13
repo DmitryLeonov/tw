@@ -154,7 +154,7 @@ func TestBotManager_LogEntries(t *testing.T) {
 
 // TestBotLogger_LogBoundedWindow: the history is copied whole into every
 // viewer SSE snapshot and previously grew without a bound across match
-// restarts (audit #45). Log must keep a sliding window of recent entries.
+// restarts. Log must keep a sliding window of recent entries.
 func TestBotLogger_LogBoundedWindow(t *testing.T) {
 	bl := &botLogger{}
 	total := 2 * maxBotLogEntries
@@ -179,7 +179,7 @@ func TestBotLogger_LogBoundedWindow(t *testing.T) {
 
 // TestBotManager_ResetContextClearsHistory: the bot action history
 // belongs to a match; a new match (ResetContext after StopGame) must not
-// inherit the previous match's entries (audit #45).
+// inherit the previous match's entries.
 func TestBotManager_ResetContextClearsHistory(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 4,
@@ -308,7 +308,7 @@ func TestBotHistory_ReflectsEngineVerdicts(t *testing.T) {
 }
 
 // TestBotManager_StartBotsOnDemand_CountExceedsAgents: asking for more bots
-// than there are pre-built agents must clamp, not panic (audit #31a).
+// than there are pre-built agents must clamp, not panic (a).
 func TestBotManager_StartBotsOnDemand_CountExceedsAgents(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 10,
@@ -343,8 +343,8 @@ func TestBotManager_StartBotsOnDemand_CountExceedsAgents(t *testing.T) {
 // for a reason other than a taken name (here: the engine rejects the name
 // outright), the whole call must be undone — no engine orphan, no
 // RoundManager bookkeeping, no live decision loop, no bookkeeping entry
-// (audit #31b-g). A taken name alone no longer reaches this path: it only
-// skips that agent (audit #247), see TestBotManager_StartBotsOnDemand_NameCollisionSkips.
+// (b-g). A taken name alone no longer reaches this path: it only
+// skips that agent, see TestBotManager_StartBotsOnDemand_NameCollisionSkips.
 func TestBotManager_StartBotsOnDemand_Rollback(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 4,
@@ -427,7 +427,7 @@ func TestBotManager_StartBotsOnDemand_Rollback(t *testing.T) {
 // TestBotManager_StartBotsOnDemand_NameCollisionSkips: a human who
 // registered a name from the bot rotation before the match started must
 // only displace that one agent — the remaining bots still start and the
-// call reports no error (audit #247). Before the fix the collision failed
+// call reports no error. Before the fix the collision failed
 // the whole call all-or-nothing and the match started with no bots at all.
 func TestBotManager_StartBotsOnDemand_NameCollisionSkips(t *testing.T) {
 	engine := game.NewEngine(game.Config{

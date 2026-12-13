@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestClientLaunchers_FlagsMatchUsage (audit #193): the C# client's run.cmd
+// TestClientLaunchers_FlagsMatchUsage: the C# client's run.cmd
 // parsed --name/--config/--strategy while its run.sh ignored argv entirely,
 // so the same command line behaved differently on the two platforms
 // (§17.1 requires parity of commands, flags and launch behaviour). The flag
@@ -83,7 +83,7 @@ func contains(haystack []string, needle string) bool {
 	return false
 }
 
-// TestRootLauncher_UnknownFlagRefused (audit #257): §17.1 requires both root
+// TestRootLauncher_UnknownFlagRefused: §17.1 requires both root
 // launchers to reject an unknown flag instead of silently running the full
 // configuration — a typo like "run.cmd --no-bot" must not start bots.
 func TestRootLauncher_UnknownFlagRefused(t *testing.T) {
@@ -104,10 +104,10 @@ func TestRootLauncher_UnknownFlagRefused(t *testing.T) {
 	}
 }
 
-// TestClientLaunchers_CSharpRunCmd_UnknownOptionRefused (audit #258): the
+// TestClientLaunchers_CSharpRunCmd_UnknownOptionRefused: the
 // C# run.cmd loop used an unconditional double shift, so an unknown token
 // swallowed the following option too ("run.cmd foo --name X" kept the
-// config name). Both READMEs advertise the refusal fixed in #193.
+// config name). Both READMEs advertise the refusal they describe.
 func TestClientLaunchers_CSharpRunCmd_UnknownOptionRefused(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "twclients", "csharp", "run.cmd")
 	data, err := os.ReadFile(path)

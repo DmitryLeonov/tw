@@ -3,7 +3,7 @@
 #
 # Launches the built Go client (build it first with ./build.sh).
 # The option set is deliberately the same as run.cmd: the two launchers
-# must accept the same flags (twclients/AGENTS §17.1, audit #193). The
+# must accept the same flags (twclients/AGENTS §17.1). The
 # client itself accepts more flags — run them directly, see README.
 set -e
 cd "$(dirname "$0")"

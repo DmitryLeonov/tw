@@ -42,7 +42,7 @@ for (var i = 0; i < commandArgs.Length; i++)
 // path at the executable's directory (where the project copies config.json)
 // while File.Exists anchors it at the current directory, so the two used to
 // disagree and a relative --config was applied without any warning
-// (AGENTS §11.4, audit #231).
+// (AGENTS §11.4).
 var sources = ConfigLoader.LoadSources(configPath);
 var configuration = sources.Configuration;
 
@@ -61,8 +61,8 @@ Logger.Init(cfg.LogFilePath);
 // the defaults apply (AGENTS §11.4, same rule as the Go client). Reported
 // after the dual writer opens so the notice reaches the log file as well:
 // a mistyped --config path used to change server, name and timeouts
-// without any trace (audit #187). The answer comes from the same resolved
-// path the JSON source was registered with (audit #231).
+// without any trace. The answer comes from the same resolved
+// path the JSON source was registered with.
 if (!sources.ConfigFileFound)
     Logger.WriteLine($"[CONFIG] Warning: config file {configPath} not found — using defaults.");
 
@@ -82,7 +82,7 @@ Console.CancelKeyPress += (sender, e) =>
 };
 
 // SIGTERM = the launcher's stop path (`kill`): same graceful shutdown as
-// Ctrl+C, exit code 0 (AGENTS §13.1.7, audit #139).
+// Ctrl+C, exit code 0 (AGENTS §13.1.7).
 using var sigTerm = ShutdownSignals.RegisterTer(cts);
 
 // Register strategy (a config mistake must exit gracefully, not crash)
@@ -159,7 +159,7 @@ var apiClient = new GameApiClient(
     joinResult.Token,
     timeoutSeconds,
     name,
-    // The endpoint the server reported at join (api-spec §3, audit #142).
+    // The endpoint the server reported at join (api-spec §3).
     joinResult.WebsocketUrl);
 
 var exitCode = 0;
@@ -173,7 +173,7 @@ try
     var outcome = await gameLoop.RunAsync(cts.Token);
     // A fatal join verdict (§13.2) is a failure the operator has to see in the
     // exit code; a clean stop — Ctrl+C or an exhausted reconnect budget — is
-    // not (AGENTS §13.1.7, audit #206: all three clients agree on 1).
+    // not (AGENTS §13.1.7,: all three clients agree on 1).
     if (outcome == GameLoop.GameOutcome.Fatal)
         exitCode = 1;
 }

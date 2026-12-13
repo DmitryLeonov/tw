@@ -101,7 +101,7 @@ func (bm *BotManager) SetDecisionTimeout(d time.Duration) {
 
 // ResetContext creates a fresh context for bots after Shutdown. The bot
 // action history belongs to a match, so it starts empty with the new
-// context (audit #45).
+// context.
 func (bm *BotManager) ResetContext() {
 	ctx, cancel := context.WithCancel(context.Background())
 	bm.mu.Lock()
@@ -117,7 +117,7 @@ func (bm *BotManager) ResetContext() {
 //
 // A name already held by another player (a human who legitimately took a
 // name from the bot rotation, or an operator reservation) only skips that
-// one agent — the rest of the roster still starts (audit #247).
+// one agent — the rest of the roster still starts.
 //
 // For every other registration failure the operation is all-or-nothing:
 // everything this call did is undone — the started decision loops are
@@ -152,7 +152,7 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 		// A human may have registered this exact name before the match
 		// started — /join does not forbid names from the bot rotation.
 		// Such a collision skips just this agent; the rest of the roster
-		// still starts (audit #247). The pre-check is race-free: both
+		// still starts. The pre-check is race-free: both
 		// /join and StartGame hold the server mutex.
 		if bm.engine.NameTaken(agent.Name()) {
 			log.Printf("Bot %s skipped: name already taken", agent.Name())
@@ -166,7 +166,6 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 		}
 		// Bots are participants too, so the log has to show their
 		// registration the same way it shows a REST join (AGENTS §12,
-		// audit #119).
 		log.Printf("Player %s (%s) registered (bot)", player.ID, agent.Name())
 
 		bm.roundManager.ConnectBot(player.ID)

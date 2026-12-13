@@ -14,7 +14,7 @@ import (
 
 // newFullHandlerServer mounts the production routing table (Server.Handler)
 // on an httptest server — unlike newTestServer's trimmed mux, it includes
-// the viewer catch-all, so route-precedence bugs are visible (audit #43).
+// the viewer catch-all, so route-precedence bugs are visible.
 func newFullHandlerServer(t *testing.T) (*httptest.Server, func()) {
 	t.Helper()
 	engine := game.NewEngine(game.Config{
@@ -116,7 +116,7 @@ func TestHandler_RegisteredRoutesKeepPrecedence(t *testing.T) {
 }
 
 // TestHandler_HealthAcceptsAnyMethod pins the api-spec §2 contract that
-// /health does not check the request method (audit #120). Unlike the
+// /health does not check the request method. Unlike the
 // read-only API endpoints (§4-§6), which answer 405 for the wrong method,
 // the health probe answers 200 to any method — monitors and launcher scripts
 // poll it with whatever they have at hand. The behaviour is documented; this
@@ -146,7 +146,7 @@ func TestHandler_HealthAcceptsAnyMethod(t *testing.T) {
 	}
 }
 
-// TestHandler_UnknownViewerAPIPathReturnsJSON404 (audit #115): the whole
+// TestHandler_UnknownViewerAPIPathReturnsJSON404: the whole
 // "/api/v1/viewer/" subtree is mounted on the viewer handler, so unknown
 // paths under it never reach the "/api/v1/" → NotFound pattern — the
 // handler answered them with the viewer HTML page (200), while api-spec §1
@@ -200,7 +200,7 @@ func TestHandler_UnknownViewerAPIPathReturnsJSON404(t *testing.T) {
 	}
 }
 
-// TestHandler_LeaderboardRejectsNonGET (audit #85): the read-only API
+// TestHandler_LeaderboardRejectsNonGET: the read-only API
 // endpoints answer GET only. Results already returned 405 for other
 // methods; Leaderboard accepted everything (POST → 200), diverging from
 // api-spec §5 and from its sibling handler.

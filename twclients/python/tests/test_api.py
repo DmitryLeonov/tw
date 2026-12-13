@@ -37,7 +37,7 @@ class TestUrlConstruction:
         ws_url = client._build_ws_url()
         assert ws_url == "ws://localhost:9090/ws?token=token1"
     def test_websocket_url_from_join_response_is_used(self):
-        """Audit #88: the WS path must come from the join response (as in
+        """The WS path must come from the join response (as in
         the Go client), not from a hardcoded /ws."""
         client = GameApiClient(base_url="http://localhost:8080", token="abc",
                                websocket_url="/ws/v2")
@@ -64,7 +64,7 @@ class TestUrlConstruction:
 
 
 class TestWsUrlLogging:
-    """connect() must not write the player token into the logs (audit #46)."""
+    """connect() must not write the player token into the logs."""
 
     def test_redact_ws_url_hides_token_value(self):
         assert (
@@ -104,7 +104,7 @@ class TestWsUrlLogging:
 
 
 class TestJoinStatusCodes:
-    """api-spec §3 fixes the join success set as 200/201 (audit #196).
+    """api-spec §3 fixes the join success set as 200/201.
 
     The Go client used to require 201 exactly and C# accepted any 2xx; the
     pin keeps all three on the same pair.
@@ -143,7 +143,7 @@ class TestJoinStatusCodes:
 
 
 class TestWsHandshakeTimeout:
-    """WS handshake must obey http_timeout, not the library default (audit #185).
+    """WS handshake must obey http_timeout, not the library default.
 
     twclients/AGENTS §13.1.8 requires every network wait to be bounded by the
     configured timeout. websockets.connect defaults open_timeout to 10s, so a
@@ -199,7 +199,7 @@ class TestKeepaliveParity:
     20 s/10 s pair. The parity is what detects a half-open connection: the
     missing pong fails recv(), receive_event reports the dead peer and the
     loop runs the §13.2 recovery instead of sitting on a zombie socket
-    (audit #198)."""
+    """
 
     def test_ping_pair_matches_the_other_bindings(self, monkeypatch):
         seen = connect_kwargs(monkeypatch)
@@ -248,7 +248,7 @@ class TestCanonicalTransport:
 
 
 class TestUndecodableEventFrames:
-    """AGENTS §4/§6.1 (audit #210): a frame the models cannot decode is bad
+    """AGENTS §4/§6.1: a frame the models cannot decode is bad
     data, not a reason to end the process. Decoding used to sit outside the
     error handling of receive_event, so one odd payload — a heartbeat written
     by an older server, a truncated frame, a payload without "type" — raised

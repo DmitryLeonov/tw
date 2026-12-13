@@ -22,7 +22,7 @@ public class GameApiClient : IDisposable
 
     // WebSocket endpoint reported by the server in the join response. The
     // server owns this path (api-spec §3); hardcoding "/ws" broke clients
-    // against a server configured with a different endpoint (audit #142) —
+    // against a server configured with a different endpoint
     // Go stores JoinResponse.WebsocketURL and Python keeps
     // GameApiClient.websocket_url, both fall back to "/ws" when the field
     // is empty.
@@ -40,7 +40,6 @@ public class GameApiClient : IDisposable
         _playerName = playerName;
         // Endpoint from the join response that created this client — the
         // initial join happens in Program.cs, before the client exists
-        // (audit #142).
         _wsPath = string.IsNullOrWhiteSpace(websocketUrl) ? "/ws" : websocketUrl!;
 
         _httpTimeout = TimeSpan.FromSeconds(timeoutSeconds);
@@ -151,7 +150,7 @@ public class GameApiClient : IDisposable
         // remember it for ConnectWebSocketAsync instead of assuming "/ws"
         // (parity with Go's c.wsURL and Python's self.websocket_url: the
         // join response always wins, an empty value falls back to "/ws" at
-        // dial time — audit #142).
+        // dial time).
         //
         // A successful join also adopts the new token on this client, so the
         // recovery path needs no separate UpdateToken round-trip: the join
@@ -175,7 +174,7 @@ public class GameApiClient : IDisposable
     /// Success is the pair 200/201 fixed by api-spec §3, not "any 2xx":
     /// the server always answers 201, and a proxy that rewrites the code to
     /// 202/204 must surface as a join error instead of an empty response
-    /// (audit #196, parity with Go and Python).
+    /// (parity with Go and Python).
     /// </summary>
     public static JoinResponse ParseJoinResponse(int statusCode, string body)
     {
@@ -219,7 +218,7 @@ public class GameApiClient : IDisposable
         // Release the previous connection before creating the new one: only
         // the newest one is reachable from Dispose, so every reconnect used
         // to leave the abandoned socket (and its TCP descriptor) open until
-        // the finalizer ran (audit #126).
+        // the finalizer ran.
         if (_wsConnection != null)
         {
             try
@@ -237,8 +236,8 @@ public class GameApiClient : IDisposable
         var wsBase = _baseUrl.Replace("http://", "ws://").Replace("https://", "wss://");
         wsBase = wsBase.TrimEnd('/');
 
-        // Endpoint from the join response, not a hardcoded "/ws" (audit
-        // #142, api-spec §3). Normalised as in Go (client.go) and Python
+        // Endpoint from the join response, not a hardcoded "/ws"
+        // (api-spec §3). Normalised as in Go (client.go) and Python
         // (_build_ws_url): empty falls back to "/ws", a leading slash is
         // added when the server reports a bare path.
         var wsPath = string.IsNullOrWhiteSpace(_wsPath) ? "/ws" : _wsPath;
@@ -251,7 +250,7 @@ public class GameApiClient : IDisposable
 
         var socket = new ClientWebSocket();
 
-        // Keepalive parity (§13.3, audit #198): ClientWebSocket pings at
+        // Keepalive parity (§13.3): ClientWebSocket pings at
         // KeepAliveInterval and answers the server's pings, but the library
         // default is 30 s while the Go and Python clients ping every 20 s.
         // The interval is therefore set explicitly, and WebSocketConnection
@@ -260,7 +259,7 @@ public class GameApiClient : IDisposable
         socket.Options.KeepAliveInterval = WebSocketConnection.WsPingInterval;
 
         // The handshake gets its own deadline (AGENTS §9 «использовать
-        // таймауты сетевых операций», audit #141): the caller's token has no
+        // таймауты сетевых операций»): the caller's token has no
         // deadline, so a server that accepts the TCP connection but never
         // completes the upgrade hung the client forever. Go sets
         // Dialer.HandshakeTimeout and Python relies on websockets'
@@ -298,7 +297,7 @@ public class GameApiClient : IDisposable
         // The binding starts the read pump: every server frame becomes a
         // ServerEvent on its channel, and the events of a previous connection
         // cannot leak into this one because this connection owns a fresh
-        // channel (audit #51 — the old shared queue had to be drained).
+        // channel (the old shared queue had to be drained).
         _wsConnection = new WebSocketConnection(socket);
         return _wsConnection;
     }
@@ -312,7 +311,7 @@ public class GameApiClient : IDisposable
 
         // No close handshake here: this runs on the application-exit path,
         // and waiting for a peer that never answers the close frame used to
-        // hang Dispose forever (audit #51, audit #57). WebSocketConnection.
+        // hang Dispose forever. WebSocketConnection.
         // Dispose aborts the socket instead; the loop's normal exit path
         // calls CloseAsync, which does send the close frame under a deadline.
         _wsConnection?.Dispose();

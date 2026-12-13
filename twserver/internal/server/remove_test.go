@@ -29,7 +29,7 @@ func channelClosed(ch chan game.Event, timeout time.Duration) bool {
 	}
 }
 
-// POST /api/v1/remove (audit #237): the operator drops a registered
+// POST /api/v1/remove: the operator drops a registered
 // participant from the viewer page while the registration window is open.
 // The endpoint is a console command — localhost only, like start/stop/pause/
 // resume — and refuses a match that has already started: during a match a
@@ -167,7 +167,7 @@ func TestRemoveHTTP_RemovesConnectedClient(t *testing.T) {
 		t.Error("DisconnectAndForget after DropConnection must be fenced to false")
 	}
 	// Disconnect (the started-match cleanup path) still reports true per
-	// audit #165 — the entry was server-deleted, not superseded — but the
+	// — the entry was server-deleted, not superseded — but the
 	// handler's SetConnected(false) behind it is a no-op: the player is
 	// gone from the engine, and the removal itself must not happen twice.
 	if !srv.rounds.Disconnect(victim.ID, gen) {
@@ -271,7 +271,7 @@ func TestRemoveHTTP_RefusesAfterStart(t *testing.T) {
 	}
 }
 
-// TestRemoveHTTP_ReservesNameUntilStop (audit #238): the removal reserves
+// TestRemoveHTTP_ReservesNameUntilStop: the removal reserves
 // the participant's name for the rest of the match — the dropped client's
 // reconnect re-join under the same name gets the fatal 409 verdict the
 // reference clients match (twclients/AGENTS §13.2) instead of registering

@@ -108,7 +108,7 @@
   #legend .swatch {
     width: 14px; height: 14px; border-radius: 2px; border: 1px solid #555;
   }
-  /* Remove-client button (audit #237) */
+  /* Remove-client button*/
   #legend .client-remove {
     background: none;
     border: 1px solid var(--border);
@@ -213,14 +213,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* Column alignment (audit #242): numbers read against the right edge,
+  /* Column alignment: numbers read against the right edge
      glyph columns sit centered. Column order is fixed by the thead and
      both row rebuilds: row number, player, territory, energy, status —
      the type glyph lives inside the player cell after the colour swatch,
      mirroring the Players legend (swatch, glyph, name), there is no
      separate type column, the # column carries plain row positions
-     (audit #246), and the score column is hidden from the observer.
-     Headers follow their column (audit #244): Player left, numeric
+, and the score column is hidden from the observer.
+     Headers follow their column: Player left, numeric
      headers right above their numbers, the rest centered. */
   #players-table td:nth-child(1) { text-align: center; }
   #players-table td:nth-child(3) { text-align: right; }
@@ -260,7 +260,7 @@
   #status-dot.disconnected { background: #f44336; }
   #status-dot.stale { background: #ff9800; }
 
-  /* Match control buttons (audit #233) — player-style glyphs for the
+  /* Match control buttons — player-style glyphs for the
      console commands. The endpoints they call accept requests from localhost
      only, so the page shows them only when it was loaded from a loopback
      host; that check is UX, the server-side check is the real gate. Hidden
@@ -300,7 +300,7 @@
       <span>Players: <strong id="player-count">—</strong></span>
       <span>Bots: <strong id="bot-count">—</strong></span>
       <span>Status: <strong id="game-status">—</strong></span>
-      <!-- Match controls (audit #233, merged action button #235): shown only
+      <!-- Match controls (merged action button): shown only
            when the page is loaded from a loopback host; the first button
            sends start / pause / resume depending on the phase the server
            reports in state.phase, the second one stops the match. -->
@@ -384,7 +384,6 @@
   let hoveredCell = null;
   // Key of the selected history entry ("turn:player_id"), kept across the
   // full list rebuild every SSE frame does not drop the highlight
-  // (audit #260).
   let selectedHistoryKey = null;
   let eventSource = null;
 
@@ -429,7 +428,7 @@
   // Player-controlled strings (names, rejection reasons) are interpolated
   // into innerHTML templates below — they must be escaped or a crafted
   // name executes script in the operator's browser, including inside the
-  // saved results snapshot (audit #114).
+  // saved results snapshot.
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, c => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -549,7 +548,7 @@
     gameStatusEl.className = 'phase-' + phase;
   }
 
-  // --- Match controls (audit #233, merged into one action button #235) ---
+  // --- Match controls (merged into one action button) ---
   // One button sends the command that fits the current phase — start in the
   // registration window, pause while the match runs, resume while it is
   // paused — and shows the glyph of that command. The second button stops the
@@ -566,7 +565,7 @@
   // Set once at init: a live page loaded from a loopback host. The console
   // commands (start/pause/resume/stop/remove) are answered from localhost
   // only, so every control that sends one — buttons and client-remove
-  // crosses alike — is offered only when this flag is set (audit #233/#237).
+  // crosses alike — is offered only when this flag is set.
   let controlsEnabled = false;
 
   function pageIsLoopback() {
@@ -578,7 +577,6 @@
   // over but not closed yet: there is nothing to start, pause or resume —
   // only stop applies, so the action button has no command there. The paused
   // phase shows ⏯ rather than ▶ so "resume" is not confused with "start"
-  // (audit #235).
   function phaseAction(phase) {
     if (phase === 'waiting') return { path: '/api/v1/start', glyph: '▶', title: 'Start match' };
     if (phase === 'playing') return { path: '/api/v1/pause', glyph: '⏸', title: 'Pause match' };
@@ -589,7 +587,6 @@
   // The stop button in "stopped" closes a match that is already over, and the
   // server returns to the registration window — that reads as a restart (↻)
   // rather than a stop (⏹), even though the command is the same
-  // (audit #236).
   function stopAction(phase) {
     if (phase === 'playing' || phase === 'paused') {
       return { glyph: '⏹', title: 'Stop match' };
@@ -656,7 +653,7 @@
   });
   stopBtn.addEventListener('click', () => sendCommand('/api/v1/stop'));
 
-  // Remove a registered client before the match starts (audit #237): the
+  // Remove a registered client before the match starts: the
   // server closes its connection and undoes the registration. Same console
   // contract as the other commands — POST from localhost only — so the
   // crosses are rendered only when controlsEnabled and the phase is waiting.
@@ -733,7 +730,7 @@
       const div = document.createElement('div');
       div.className = 'player-color';
       div.innerHTML = `<span class="swatch" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || id)}`;
-      // Remove-client cross (audit #237): only for human clients, only while
+      // Remove-client cross: only for human clients, only while
       // the match has not started, and only on a live loopback page — the
       // endpoint refuses everyone else. Built as an element rather than
       // markup so the id goes through the handler, never through innerHTML.
@@ -759,7 +756,6 @@
       const li = document.createElement('li');
       // One entry per player action per turn, so turn+player_id identifies
       // it exactly — the turn alone highlighted every action of the turn
-      // (audit #260).
       li.dataset.key = entry.turn + ':' + entry.player_id;
       li.textContent = `Turn ${entry.turn}: ${entry.player_name || entry.player_id} → ${entry.action_type}`;
       li.addEventListener('click', () => showHistoryDetail(entry));
@@ -770,7 +766,7 @@
 
   function showHistoryDetail(entry) {
     selectedHistoryKey = entry.turn + ':' + entry.player_id;
-    // Highlight only the clicked entry (audit #260).
+    // Highlight only the clicked entry.
     const items = historyList.querySelectorAll('li');
     items.forEach(li => li.classList.toggle('selected', li.dataset.key === selectedHistoryKey));
 
@@ -919,7 +915,7 @@
   let sortKey = 'territory';
   let sortDir = { territory: true };
   // Store base header texts (without arrows) for stable arrow updates.
-  // The arrow can sit on either side of the text (audit #244), so it is
+  // The arrow can sit on either side of the text, so it is
   // stripped from both ends.
   const headerBaseTexts = {};
   document.querySelectorAll('#players-table th[data-sort]').forEach(th => {
@@ -927,13 +923,13 @@
   });
   // Right-aligned headers carry the sort arrow on the LEFT, so the glyph
   // stays flush with the column's right edge above the right-aligned
-  // numbers; other headers keep the arrow after the text (audit #244).
+  // numbers; other headers keep the arrow after the text.
   const arrowLeftSorts = { territory: true, energy: true };
   function updateArrows() {
     document.querySelectorAll('#players-table th[data-sort]').forEach(th => {
       const k = th.dataset.sort;
       // The comparator treats sortDir[k] === true as DESCENDING (vb - va,
-      // audit #250), so the arrow must follow that same reading: true → ↓.
+      // so the arrow must follow that same reading: true → ↓.
       // The static markup's initial '↓ 🚩' matches the initial
       // sortDir={territory:true} and is no longer flipped on first paint.
       const desc = sortDir[k];
@@ -996,7 +992,7 @@
   } else {
     // Live mode: offer the match-control buttons only to a page loaded from a
     // loopback host, because the commands they send are accepted from
-    // localhost only (audit #233). The results snapshot above keeps them
+    // localhost only. The results snapshot above keeps them
     // hidden — there is no live server to command.
     if (pageIsLoopback()) controlsEl.className = 'visible';
     controlsEnabled = pageIsLoopback();

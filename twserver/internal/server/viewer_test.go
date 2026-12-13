@@ -357,7 +357,7 @@ func TestBuildViewerState_GameOver(t *testing.T) {
 		t.Errorf("expected game_over true, got %v", state["game_over"])
 	}
 	// A match that finished on its own but has not been stopped by the
-	// operator yet is the "stopped" window (audit #232).
+	// operator yet is the "stopped" window.
 	if state["phase"] != "stopped" {
 		t.Errorf("expected phase stopped after game over, got %v", state["phase"])
 	}
@@ -632,7 +632,7 @@ func TestBuildViewerState_ConcurrentWithClearPlayers(t *testing.T) {
 	wg.Wait()
 }
 
-// TestViewerSPAFallbackCarriesNoCacheHeaders (audit #160): api-spec §12.1
+// TestViewerSPAFallbackCarriesNoCacheHeaders: api-spec §12.1
 // declares the no-cache header set for the viewer page, and the SPA
 // fallback serves the same page on unknown non-API paths. The fallback
 // used its own write path without those headers, so a browser could cache
@@ -666,7 +666,7 @@ func TestViewerSPAFallbackCarriesNoCacheHeaders(t *testing.T) {
 	}
 }
 
-// --- Match phase (audit #232) ---
+// --- Match phase ---
 
 // TestViewerMatchPhaseLifecycle walks the phases the way an operator drives
 // them: registration window → running match → pause → resume → the match

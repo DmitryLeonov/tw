@@ -17,7 +17,7 @@ import (
 // generation counter that invalidates stale connections on reconnect.
 // The socket itself is owned by the WS handler in server.go: RoundManager
 // only closes the outbound queue, and the handler's writer goroutine drains
-// it, sends the close frame and closes the connection (audit #148).
+// it, sends the close frame and closes the connection.
 type clientState struct {
 	outbound   chan game.Event
 	generation int64
@@ -94,11 +94,11 @@ type RoundManager struct {
 	// resultsSaved records that the CURRENT match already has its results
 	// printed and saved by the game-over path (broadcastGameOver). StopGame
 	// and Shutdown use it to add the same record for a match stopped before
-	// its natural end without writing a second file (audit #104). Restart
+	// its natural end without writing a second file. Restart
 	// clears it together with the other match-scoped state.
 	//
 	// saveMu guards the whole "check the flag -> write the record -> keep the
-	// flag" sequence, not just the flag (audit #111): the write is file IO,
+	// flag" sequence, not just the flag: the write is file IO
 	// so it must not run under mu, and without a dedicated lock two callers
 	// (REST stop racing with a console quit, or a natural game over racing
 	// with a stop) both see the flag clear and record the same match twice.
@@ -118,7 +118,7 @@ type RoundManager struct {
 	// turnTimer is the current turn deadline timer. Only the run()
 	// goroutine arms/stops it (armTurnTimer/stopTurnTimer); every re-arm
 	// and the loop exit Stop() the previous timer — an unstopped timer
-	// stays armed in the runtime heap until it fires (audit #39).
+	// stays armed in the runtime heap until it fires.
 	turnTimer *time.Timer
 
 	// Test instrumentation: when recordTurnTimer is set (before the loop
@@ -286,7 +286,7 @@ func (rm *RoundManager) ConnectBot(playerID string) int64 {
 // channel together with the generation stamped into it. Callers must use
 // this generation for Disconnect/DisconnectAndForget: reading it back
 // afterwards is racy — a concurrent reconnect replaces the entry and the
-// stale handler would then evict the live connection (audit #38).
+// stale handler would then evict the live connection.
 func (rm *RoundManager) register(playerID string, bot bool) (chan game.Event, int64) {
 	rm.mu.Lock()
 
@@ -322,10 +322,10 @@ func (rm *RoundManager) register(playerID string, bot bool) (chan game.Event, in
 // overflow closed the entry) — false only when a newer connection
 // superseded it. The WS handler defers SetConnected(false) behind this
 // return: a stale handler whose player already reconnected gets false
-// and must leave that state alone (audit #150, same fence as
-// DisconnectAndForget from audit #80), but a handler whose connection
+// and must leave that state alone (same fence as
+// DisconnectAndForget), but a handler whose connection
 // the server itself closed must still clear the engine connected flag
-// (audit #165 — after a natural game over every external player stayed
+// (after a natural game over every external player stayed
 // "connected" in the viewer, Observation.players and the leaderboard).
 func (rm *RoundManager) Disconnect(playerID string, gen int64) bool {
 	rm.mu.Lock()
@@ -333,14 +333,14 @@ func (rm *RoundManager) Disconnect(playerID string, gen int64) bool {
 	cs := rm.clients[playerID]
 	if cs == nil {
 		// cleanupAll wiped the client map (natural game over, StopGame,
-		// or the run() exit of audit #152) and no reconnect replaced the
+		// or the run() exit) and no reconnect replaced the
 		// entry: the teardown was server-initiated, the flag belongs to
-		// this handler (audit #165).
+		// this handler.
 		return true
 	}
 	if cs.generation != gen {
 		// Superseded by a reconnect — the live connection owns the
-		// player state now (audit #150).
+		// player state now.
 		return false
 	}
 	if !cs.closed {
@@ -350,7 +350,7 @@ func (rm *RoundManager) Disconnect(playerID string, gen int64) bool {
 		// (run() validates actions against them), so without bumping rm.gen a
 		// later Connect would hand the new clientState the SAME generation and
 		// actions from the dead connection still sitting in actionCh would pass
-		// the generation gate and be attributed to the new client (audit #35).
+		// the generation gate and be attributed to the new client.
 		// Do NOT delete from rm.clients — the run() loop checks
 		// rm.clients[pa.playerID] to validate actions. If the entry
 		// is removed, subsequent actions from this playerID are silently
@@ -360,7 +360,7 @@ func (rm *RoundManager) Disconnect(playerID string, gen int64) bool {
 	}
 	// Generation still current even when the entry was already closed: that
 	// close was server-initiated for this very connection (enqueue overflow,
-	// §16.6) — nobody else owns the flag (audit #165).
+	// §16.6) — nobody else owns the flag.
 	return true
 }
 
@@ -381,9 +381,9 @@ func (rm *RoundManager) Forget(playerID string) {
 	}
 	delete(rm.clients, playerID)
 	// Fence the generation: a registration for the same playerID must never
-	// inherit this connection's generation. Engine IDs are monotonic now
-	// (audit #105), so this is defence in depth rather than the primary
-	// guard it was when IDs were reused after RemovePlayer (audit #35).
+	// inherit this connection's generation. Engine IDs are monotonic now,
+	// so this is defence in depth rather than the primary
+	// guard it was when IDs were reused after RemovePlayer.
 	rm.gen++
 }
 
@@ -405,7 +405,7 @@ func (rm *RoundManager) enqueue(playerID string, event game.Event) {
 	default:
 		// Queue full — disconnect this player. Fence the generation like
 		// Disconnect does: the kept entry must not let a reconnect inherit
-		// this connection's generation (audit #35).
+		// this connection's generation.
 		cs.closed = true
 		close(cs.outbound)
 		rm.gen++
@@ -417,7 +417,7 @@ func (rm *RoundManager) enqueue(playerID string, event game.Event) {
 // armTurnTimer stops the previous turn deadline timer and arms a new one
 // for d. Every re-arm in the run loop goes through it so no turn timer is
 // ever left armed in the runtime heap after the loop has moved on
-// (audit #39). Only the run() goroutine calls it.
+// Only the run() goroutine calls it.
 func (rm *RoundManager) armTurnTimer(d time.Duration) <-chan time.Time {
 	rm.stopTurnTimer()
 	rm.turnTimer = time.NewTimer(d)
@@ -446,7 +446,7 @@ func (rm *RoundManager) run() {
 	// after that wait, and turnTimer is owned by exactly one run() at a
 	// time. Whatever exit path the loop takes, the last armed turn timer
 	// must be stopped — until Go 1.23 an unstopped timer stays in the
-	// runtime timer heap until it fires (audit #39).
+	// runtime timer heap until it fires.
 	defer rm.wg.Done()
 	defer rm.stopTurnTimer()
 
@@ -488,7 +488,7 @@ func (rm *RoundManager) run() {
 			// only after their queue is closed and drained, so returning
 			// without cleanupAll left connections hanging until the pong
 			// deadline (wsPongWait) — a console quit in this window only
-			// looked clean because os.Exit killed the process (audit #152).
+			// looked clean because os.Exit killed the process.
 			rm.cleanupAll()
 			return
 		case <-heartbeat.C:
@@ -525,10 +525,10 @@ mainLoop:
 			// clock is shifted by the pause duration on resume, so the turn
 			// still gets its remaining window and actions queued during
 			// the pause stay valid for the still-current turn instead of
-			// arriving stale into an immediately resolved turn (audit #34).
+			// arriving stale into an immediately resolved turn.
 			// Heartbeats keep connected clients from timing out while
 			// paused.
-			rm.stopTurnTimer() // audit #39: stop it, do not just forget it
+			rm.stopTurnTimer() // Stop it, do not just forget it
 			timeoutCh = nil
 			pauseStart := time.Now()
 
@@ -577,7 +577,7 @@ mainLoop:
 			// Pause/Resume state changed: re-evaluate at the top of the
 			// loop. Without this case a Pause arriving while the loop is
 			// blocked below would only take effect when the turn deadline
-			// fires — the pause would not freeze anything (audit #34).
+			// fires — the pause would not freeze anything.
 			continue
 
 		case pa, ok := <-rm.actionCh:
@@ -633,13 +633,13 @@ mainLoop:
 			// here: a turn is resolved only when its TurnDelay deadline fires
 			// (case <-timeoutCh below). turn_delay is the turn period, so the
 			// participant that submits first does not accelerate the match and
-			// the others keep their whole window (audit #200).
+			// the others keep their whole window.
 
 		case _, ok := <-turnSignal:
 			// The engine signals resolution by CLOSING the channel, so a
 			// firing here is always that close (ok==false — a closed
 			// channel never carries values, making any ok==true branch
-			// and any "drain" unreachable, audit #40). Every resolution
+			// and any "drain" unreachable). Every resolution
 			// is executed by run() itself and each resolution site
 			// re-fetches the (turn, signal) pair immediately, so this
 			// case only re-syncs the pair; TURN_RESOLVED broadcasts
@@ -722,10 +722,10 @@ func (rm *RoundManager) broadcastResolvedTurn(resolvedTurn int) {
 
 func (rm *RoundManager) broadcastGameOver() {
 	// Print results to stdout and record that this match is saved, so a
-	// later StopGame does not write the same match twice (audit #104). The
+	// later StopGame does not write the same match twice. The
 	// save goes through recordResults so it is serialized with the StopGame
 	// and Shutdown paths — a game over racing with a stop used to record the
-	// match twice (audit #111).
+	// match twice.
 	rm.recordResults()
 
 	players := rm.engine.Leaderboard()
@@ -761,7 +761,7 @@ func (rm *RoundManager) resultsText() (string, bool) {
 	sb.WriteString("\n=== Game Results ===\n")
 	// Turns actually resolved by the engine (engine.turn only advances on
 	// resolution), so a match stopped early shows fewer than the configured
-	// maximum instead of looking like a finished game (audit #104).
+	// maximum instead of looking like a finished game.
 	sb.WriteString(fmt.Sprintf("Turns played: %d of %d\n", st.Turn, st.MaxTurns))
 	gameOver := "no"
 	if st.GameOver {
@@ -798,18 +798,18 @@ func (rm *RoundManager) resultsText() (string, bool) {
 }
 
 // PrintResults prints the leaderboard to stdout and saves to a file.
-// Single implementation of the printed results table (audit #83): the
+// Single implementation of the printed results table: the
 // game-over save and the console "results" command share it, so the
 // operator always sees the same columns (Territory, Score, Mark).
 //
 // Callers that must honour the one-record-per-match contract go through
 // recordResults (save paths) or ShowResults (console): calling PrintResults
 // directly mints a new record per invocation and races the other save
-// paths inside uniqueResultsPath (audit #151).
+// paths inside uniqueResultsPath.
 //
 // The error reports whether the TEXT record made it to disk — that is the
 // record the results directory is consumed through. A snapshot failure does
-// not invalidate it and returns nil (audit #112).
+// not invalidate it and returns nil.
 func (rm *RoundManager) PrintResults() error {
 	text, ok := rm.resultsText()
 	if !ok {
@@ -824,7 +824,7 @@ func (rm *RoundManager) PrintResults() error {
 	rm.mu.Unlock()
 
 	// One timestamp for the whole record: the text table and the HTML
-	// snapshot of the viewer page belong to the same match (audit #112).
+	// snapshot of the viewer page belong to the same match.
 	// Seconds matter — with the old minute granularity two matches ending
 	// in the same minute overwrote each other's record.
 	stamp := resultsTimestamp()
@@ -867,10 +867,10 @@ func (rm *RoundManager) PrintResults() error {
 // contract — recordResults claims the one-record-per-match flag under
 // saveMu, so repeated presses no longer mint a file per keypress and
 // cannot race the game over/stop saves inside uniqueResultsPath
-// (audit #151). When the match was already recorded (by this command or
+// When the match was already recorded (by this command or
 // the game over/stop path) only the table is printed again.
 //
-// Only a finished match is recorded (audit #181): resultsSaved is
+// Only a finished match is recorded: resultsSaved is
 // match-scoped, so a `results` press during the match used to claim the
 // flag with a partial table and the real end-of-match record was never
 // written — the results directory then held one file saying
@@ -885,7 +885,7 @@ func (rm *RoundManager) ShowResults() {
 }
 
 // recordResults writes the results record of the current match at most once
-// (audit #111). saveMu makes the flag check, the file write and the flag
+// SaveMu makes the flag check, the file write and the flag
 // update one critical section: StopGame, Shutdown and the natural game-over
 // path can otherwise all observe "not saved yet" while the first of them is
 // still doing the IO, and one match ends up with two or three records.
@@ -927,7 +927,7 @@ func (rm *RoundManager) cleanupAll() {
 	// (including the GAME_OVER enqueued by broadcastGameOver just before
 	// this call), sends the close frame and only then the connection is
 	// closed (server.go). Closing here discarded the pending GAME_OVER
-	// and left clients with an abnormal 1006 close (audit #148).
+	// and left clients with an abnormal 1006 close.
 	// On the Stop path no GAME_OVER is queued — clients get
 	// "unauthorized" on reconnect because tokens were invalidated by Stop().
 	for _, cs := range rm.clients {
@@ -939,7 +939,6 @@ func (rm *RoundManager) cleanupAll() {
 	rm.clients = make(map[string]*clientState)
 	// Fence the generation so actions queued by the old connections can
 	// never match the generation of clients registered after the wipe
-	// (audit #35).
 	rm.gen++
 }
 
@@ -947,7 +946,7 @@ func (rm *RoundManager) cleanupAll() {
 // channel is closed, the clientState entry is deleted (not kept as in
 // Disconnect) and the generation is fenced. Returns true only when the
 // given generation is still the current one — a stale handler must never
-// evict a player who already reconnected (audit #80).
+// evict a player who already reconnected.
 func (rm *RoundManager) DisconnectAndForget(playerID string, gen int64) bool {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
@@ -968,7 +967,7 @@ func (rm *RoundManager) DisconnectAndForget(playerID string, gen int64) bool {
 // the operator-facing removal endpoint has no such handle, so it fences rm.gen
 // instead. The consequence is the same fence in the other direction: the
 // closing handler's deferred cleanup finds no entry, DisconnectAndForget
-// returns false and the player is not removed twice (audit #237). Player IDs
+// returns false and the player is not removed twice. Player IDs
 // are never reused (§3 rule 7), so the deleted entry cannot be picked up by a
 // later participant either. Returns false when the player has no connection
 // registered (registered through /join but never opened a WebSocket).
@@ -1053,7 +1052,7 @@ func (rm *RoundManager) Stop() {
 // SaveResultsOnStop records the outcome of a match that ends without the
 // natural game-over path — StopGame or a console quit while turns were still
 // being played. Any stop of a running match has to leave the same results
-// record as a match that finished on its own (audit #104).
+// record as a match that finished on its own.
 //
 // It is a no-op when the match never entered the main loop (stopping during
 // registration would save an untouched board) or when this match's results
@@ -1073,7 +1072,7 @@ func (rm *RoundManager) SaveResultsOnStop() bool {
 	if !running {
 		return false
 	}
-	// One critical section for check + write + flag (audit #111): StopGame
+	// One critical section for check + write + flag: StopGame
 	// and Shutdown may run concurrently, and the write is file IO.
 	return rm.recordResults()
 }
@@ -1085,12 +1084,12 @@ func (rm *RoundManager) Restart() {
 	ctx, cancel := context.WithCancel(context.Background())
 	rm.setLoopContext(ctx, cancel)
 	rm.mu.Lock()
-	// Pause is match-scoped (audit #82): StopGame tears the match down,
+	// Pause is match-scoped: StopGame tears the match down
 	// so a pause from the previous match must not freeze the next one.
 	// The new run() reads this flag on its first iteration.
 	rm.paused = false
 	// Results are match-scoped too: the next match has to produce its own
-	// results file, whether it ends naturally or is stopped (audit #104).
+	// results file, whether it ends naturally or is stopped.
 	rm.resultsSaved = false
 	// Fresh ready channel with the Once re-armed: the closing run() must be
 	// able to signal the new loop, and a stale close must never panic.
@@ -1108,11 +1107,11 @@ func (rm *RoundManager) Shutdown() {
 }
 
 // ClearPause drops a pause left over from the registration window so a new
-// match always starts running. Pause is match-scoped (audit #82): Restart
+// match always starts running. Pause is match-scoped: Restart
 // performs the same reset when the previous match is torn down, but a
 // `pause` pressed while the server waits for the first start had no reset —
 // the event loop entered the match already paused, froze before turn 0 and
-// waited for a Resume nobody knew to send (audit #176).
+// waited for a Resume nobody knew to send.
 func (rm *RoundManager) ClearPause() {
 	rm.mu.Lock()
 	rm.paused = false
@@ -1127,7 +1126,7 @@ func (rm *RoundManager) Pause() {
 	if !rm.paused {
 		rm.paused = true
 		// Wake the run loop: a select blocked on the turn deadline must
-		// not run the whole window just to notice the pause (audit #34).
+		// not run the whole window just to notice the pause.
 		rm.wakeLoopLocked()
 	}
 }
@@ -1193,7 +1192,7 @@ func (rm *RoundManager) MatchStarted() bool {
 
 // MatchPaused reports whether the operator paused the match. Read-only part
 // of the same viewer-facing lifecycle contract; pause stays match-scoped,
-// so this is false again after Restart (audit #82).
+// so this is false again after Restart.
 func (rm *RoundManager) MatchPaused() bool {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()

@@ -27,14 +27,14 @@ func TestLoadConfig_DefaultValues(t *testing.T) {
 	if cfg.MaxTurns != 200 {
 		t.Errorf("expected max_turns 200, got %d", cfg.MaxTurns)
 	}
-	// results_dir has no "off" switch (audit #103): omitting it keeps the
+	// results_dir has no "off" switch: omitting it keeps the
 	// default, anchored to the config file's directory like any relative value.
 	if cfg.ResultsDir != filepath.Join(tmp, DefaultResultsDir) {
 		t.Errorf("expected results_dir %s, got %s", filepath.Join(tmp, DefaultResultsDir), cfg.ResultsDir)
 	}
 }
 
-// TestLoadConfig_MaxPlayersClampToDefault (audit #65): a missing or
+// TestLoadConfig_MaxPlayersClampToDefault: a missing or
 // non-positive max_players resolves to the single default constant —
 // the same value the env-only startup path in main.go uses.
 func TestLoadConfig_MaxPlayersClampToDefault(t *testing.T) {
@@ -275,7 +275,7 @@ func TestLoadConfig_TurnDelayOverride(t *testing.T) {
 
 // TestLoadConfig_TurnDelayInvalid: "1" has no unit and is not a duration;
 // the old code accepted it and main.go's parse fallback silently used the
-// built-in 15s instead (audit #42). Non-positive durations must fail too.
+// built-in 15s instead. Non-positive durations must fail too.
 func TestLoadConfig_TurnDelayInvalid(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "config.json")

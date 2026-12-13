@@ -138,7 +138,7 @@ func TestConsole_EnterAfterGameOverStopsServer(t *testing.T) {
 	}
 }
 
-// TestConsole_GameOverWording (audit #167): the game-over messages promised
+// TestConsole_GameOverWording: the game-over messages promised
 // "Press Enter to stop the server" and logged "Server stopped. Waiting for
 // start." although the server process keeps running — Enter runs StopGame
 // and switches the server into the waiting-for-the-next-match state
@@ -246,7 +246,7 @@ func TestConsole_StdinClosedStopsGameOnGameOver(t *testing.T) {
 		t.Fatal("console did not mark stdin closed after EOF")
 	}
 
-	// Audit #167: the auto-stop branch must describe the game stop, not a
+	// The auto-stop branch must describe the game stop, not a
 	// server shutdown — the process keeps running in the waiting state.
 	logs := captureLog(t)
 
@@ -321,13 +321,13 @@ func TestConsole_EnterBeforeGameOverIsNoOp(t *testing.T) {
 	}
 }
 
-// TestConsole_ResultsPrintsRoundManagerTable (audit #83): the console
+// TestConsole_ResultsPrintsRoundManagerTable: the console
 // "results" command must reuse the RoundManager table (Territory/Score/Mark
 // columns and the shared file naming), not a second private implementation.
 // The fixture deliberately uses New() (config == nil): the old duplicate
 // dereferenced s.config.ResultsDir and panicked on this path.
 //
-// Since audit #181 the printed table is what the command owes the operator
+// Since the printed table is what the command owes the operator
 // during a match — the record file belongs to the finished match — so the
 // columns are checked in stdout, and the shared file naming is checked after
 // the stop.
@@ -349,7 +349,7 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 	}
 	// The match has to enter the game loop, otherwise its stop is not a
 	// record-worthy teardown (SaveResultsOnStop skips a match that never
-	// started, audit #111).
+	// started).
 	if started, err := srv.StartGame(); !started || err != nil {
 		t.Fatalf("start: started=%v err=%v", started, err)
 	}
@@ -408,7 +408,7 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 	}
 
 	// Stopping the match writes the record with the same columns and the
-	// shared file naming (audit #112: text record plus HTML snapshot).
+	// shared file naming (text record plus HTML snapshot).
 	srv.StopGame()
 	var content []byte
 	deadline := time.Now().Add(5 * time.Second)
@@ -417,7 +417,7 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 		if err == nil {
 			for _, e := range entries {
 				// Text record only: each save also writes a paired HTML
-				// snapshot (audit #112) which sorts first by name.
+				// snapshot which sorts first by name.
 				if !strings.HasSuffix(e.Name(), ".txt") {
 					continue
 				}
@@ -442,14 +442,14 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 	}
 }
 
-// TestConsole_ResultsKeepsSingleRecordPerMatch (audit #151, reworked for
-// #181): the console "results" command used to call PrintResults directly,
+// TestConsole_ResultsKeepsSingleRecordPerMatch: the console "results" command
+// used to call PrintResults directly
 // outside the shared save contract — every keypress minted a new record file
 // for the same match, and a press racing the game over/stop save could
 // collide inside uniqueResultsPath (stat-then-truncate). The command must go
 // through recordResults: one record per match, whatever save path claims it
 // first. A record also describes a finished match, so presses made while the
-// match is running must leave the results directory alone (audit #181).
+// match is running must leave the results directory alone.
 func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -479,14 +479,14 @@ func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 	}
 
 	// The presses print the current table but write nothing: the match is
-	// still running (audit #181), and three presses must not mint three
-	// files (audit #151).
+	// still running, and three presses must not mint three
+	// files.
 	time.Sleep(500 * time.Millisecond)
 	if files := listResultsTexts(t, resultsDir); len(files) != 0 {
 		t.Errorf("3 mid-match results presses left %d record files, want 0: %v", len(files), files)
 	}
 
-	// Stopping the match produces its single record (audit #111), and a later
+	// Stopping the match produces its single record, and a later
 	// press must not add another one.
 	srv.StopGame()
 	time.Sleep(300 * time.Millisecond)
@@ -502,7 +502,7 @@ func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 	}
 }
 
-// TestConsole_QuitRunsShutdownHook (audit #154): quit used to be
+// TestConsole_QuitRunsShutdownHook: quit used to be
 // s.Shutdown() followed by os.Exit(0) — in-flight HTTP/SSE responses were
 // cut mid-write and the log file was never closed. The process owner
 // (cmd/server) registers a shutdown hook that must run after the game
@@ -554,7 +554,7 @@ func TestConsole_QuitRunsShutdownHook(t *testing.T) {
 	}
 }
 
-// TestConsole_CommandsListedBeforeEveryPrompt (audit #171): the command
+// TestConsole_CommandsListedBeforeEveryPrompt: the command
 // list must be re-printed before every input wait, not only once in the
 // startup banner — in the Windows Terminal server tab the game logs scroll
 // the banner away long before the operator types the next command.

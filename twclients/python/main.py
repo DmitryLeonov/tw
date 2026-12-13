@@ -33,7 +33,7 @@ def _sigterm_as_keyboard_interrupt(signum, frame):
     twclients/AGENTS §13.1.7 pins SIGTERM as a documented stop with exit
     code 0 (run.sh stops clients with `kill` = SIGTERM). The default
     disposition killed the process with status 143 and no cleanup
-    (audit #139). Raising KeyboardInterrupt here unwinds the running
+    Raising KeyboardInterrupt here unwinds the running
     coroutine; main() catches it and exits 0 like for Ctrl+C.
     """
     raise KeyboardInterrupt
@@ -47,13 +47,13 @@ def load_config(path: str) -> Dict[str, Any]:
     DefaultConfig() and C# adds the JSON source with optional: true.
     Python raised FileNotFoundError, so a mistyped --config path killed the
     process with a traceback before the log file was even opened
-    (audit #187).
+
     """
     config_path = Path(path)
     if not config_path.exists():
         logger.warning("config file %s not found — using defaults", path)
         return {}
-    # audit #254: битый или не-объектный JSON ронял процесс с трейсбеком
+    # Битый или не-объектный JSON ронял процесс с трейсбеком
     # (JSONDecodeError у обрезанного файла, TypeError у `[1, 2, 3]` в
     # config.update). Go при ошибке разбора печатает «Error loading config»
     # и продолжает на значениях по умолчанию — здесь тот же фолбэк.
@@ -96,7 +96,7 @@ examples:
     parser.add_argument(
         "--config",
         type=str,
-        # audit #253: Go и C# без флага читают ./config.json (дефолт флага
+        # Go и C# без флага читают ./config.json (дефолт флага
         # `--config` у Go, optional-источник JSON у C#). У Python дефолта не
         # было, и тот же каталог с config.json давал в двух клиентах настройки
         # из файла, а в третьем — значения по умолчанию (§11.4).
@@ -107,7 +107,7 @@ examples:
         "--log-level",
         type=str,
         default=None,
-        # audit #252: choices= отклонял «debug» с кодом выхода 2 ещё до
+        # Choices= отклонял «debug» с кодом выхода 2 ещё до
         # setup_logging, тогда как Go принимает любой регистр, а §11 для
         # недопустимого значения закрепляет откат на INFO с предупреждением —
         # именно его и реализует setup_logging. Ограничение остаётся только
@@ -118,7 +118,7 @@ examples:
 
 
 def _positive_number(key: str, value: Any, default: float, integer: bool = False) -> float:
-    """Keep only usable numbers from the config file (§11.4, audit #211).
+    """Keep only usable numbers from the config file (§11.4).
 
     Go's config.Load replaces `<= 0` with the default and C#'s ConfigLoader
     uses ParsePositiveInt, so a malformed or non-positive number falls back
@@ -174,7 +174,7 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 # Accepted log_level values — the shared log_level key must mean the same
-# thing in the Go and Python clients (twclients/AGENTS §11, audit #147).
+# thing in the Go and Python clients (twclients/AGENTS §11).
 # WARN is accepted as an alias of WARNING (the Go/slog name); anything
 # else falls back to INFO with a warning instead of the old getattr()
 # lookup that silently accepted CRITICAL/NOTSET and silently swallowed
@@ -234,7 +234,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
         return 1
 
     # Create API client (the join response carries the WebSocket path —
-    # the client must use it, not a hardcoded one, audit #88).
+    # the client must use it, not a hardcoded one).
     api_client = GameApiClient(
         base_url=server_url,
         token=join.token,
@@ -244,7 +244,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
     )
 
     # Build strategy — the API client exists already, so it must be
-    # closed on this error path too (audit #88).
+    # closed on this error path too.
     try:
         strategy = build_strategy(strategy_name)
     except ValueError as exc:
@@ -256,7 +256,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
     # signal lands while a synchronous call is running (the HTTP client is
     # sync — §19.9); when it lands during an await, asyncio.run cancels the
     # task instead and re-raises the signal itself — main() catches that
-    # half (audit #137).
+    # half.
     loop = GameLoop(api_client=api_client, strategy=strategy, max_retries=max_retries)
     try:
         await loop.run()
@@ -265,7 +265,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
     except FatalRejoinError as exc:
         # §13.2: the server refused a re-join with a verdict it will not lift.
         # Exit code 1, like the Go client's errFatalJoin and the C#
-        # GameOutcome.Fatal (§13.1.7, audit #206). Logged without a traceback:
+        # GameOutcome.Fatal (§13.1.7). Logged without a traceback:
         # the server's own message is the diagnosis.
         logger.error("Join rejected by the server, stopping: %s", exc)
         return 1
@@ -296,11 +296,11 @@ def main() -> int:
     strategy_name = config.get("strategy", "simple")
     max_retries = config.get("max_retries", 10)
 
-    # SIGTERM parity (twclients/AGENTS §13.1.7, audit #139): see
+    # SIGTERM parity (twclients/AGENTS §13.1.7): see
     # _sigterm_as_keyboard_interrupt.
     signal.signal(signal.SIGTERM, _sigterm_as_keyboard_interrupt)
 
-    # Ctrl+C parity (twclients/AGENTS §13.1.7, audit #137): when the signal
+    # Ctrl+C parity (twclients/AGENTS §13.1.7): when the signal
     # lands during an await, asyncio.run cancels the coroutine — the loop
     # body sees CancelledError, not KeyboardInterrupt — and runners.py then
     # re-raises KeyboardInterrupt itself. Without this handler the process

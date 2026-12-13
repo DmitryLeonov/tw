@@ -16,7 +16,7 @@ REM a brand-new wt window ("wt -w new"): that console tab (with the menu) is
 REM created first (tab 0), the server and every client open in further tabs of
 REM the same window, and the SERVER tab (tab 1) is the active one after
 REM startup — the operator sees the game-over prompt there and can press Enter
-REM without switching tabs (audit #168 decision; the Enter-wait behavior
+REM without switching tabs (decision; the Enter-wait behavior
 REM itself is intentional). Inside a terminal tab "wt -w 0" always
 REM addresses the window hosting that tab, which is more reliable than window
 REM names (microsoft/terminal#17799: name lookup can miss and open stray
@@ -56,7 +56,7 @@ set RUN_BROWSER=true
 REM Parse flags (skip if no arguments). Unknown flags are refused with a
 REM usage line: silently ignoring a typo like --no-bot would start the full
 REM configuration the operator did not ask for (parity with run.sh,
-REM twclients/AGENTS §17.1, audit #257). FLAG_KNOWN is reset per loop
+REM twclients/AGENTS §17.1). FLAG_KNOWN is reset per loop
 REM iteration; delayed expansion is enabled above.
 if "%*" neq "" (
     for %%a in (%*) do (
@@ -111,7 +111,6 @@ if not defined RUN_IN_WT (
         echo Reopening in a Windows Terminal window...
         REM %* must be carried over: dropping it silently lost every user
         REM flag (--no-bots, --force-start, ...) in the reopened instance
-        REM (audit #249).
         "%WT%" -w new new-tab --title "TW Console" -d "%SCRIPT_DIR%" cmd /k call "%~f0" --in-wt %*
         exit /b 0
     )
@@ -143,7 +142,7 @@ if "%RUN_CSHARP%"=="true" (
     )
 )
 
-REM Launch guard (audit #169, parity with run.sh): never start a stale or
+REM Launch guard (parity with run.sh): never start a stale or
 REM missing published DLL - without it the C# clients are skipped even if
 REM the build step above somehow passed.
 if "%RUN_CSHARP%"=="true" if not exist "%CLIENTS_DIR%\csharp\bin\Release\net10.0\publish\TerritoryWars.Client.dll" (
@@ -167,13 +166,13 @@ if "%RUN_BOTS%"=="true" (
 if "!USE_WT!"=="true" (
     REM Server tab becomes the active tab: -w 0 is the window hosting this
     REM console tab, the server tab is created as tab 1, and focus-tab -t 1
-    REM keeps it active (audit #168 decision).
+    REM keeps it active.
     "%WT%" -w 0 new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\twserver.exe -config "!SERVER_CONFIG!" ; focus-tab -t 1
 ) else (
     start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
 )
 
-REM Server liveness guard (parity with run.sh, audit #194): the detached
+REM Server liveness guard (parity with run.sh): the detached
 REM start hides an immediate startup failure, so the operator would sit in
 REM the menu waiting for a server that is already gone. cmd cannot own the
 REM PID of a start/wt child, so the guard matches the image name - coarse on
@@ -185,7 +184,7 @@ tasklist /FI "IMAGENAME eq twserver.exe" 2>nul | find /i "twserver.exe" >nul || 
 )
 
 REM Wait for server. 10 attempts x 1s is the same 10s budget as run.sh
-REM (20 x sleep 0.5), audit #194.
+REM (20 x sleep 0.5).
 echo Waiting for server to be ready...
 for /l %%i in (1,1,10) do (
     curl -s -m 2 http://localhost:8080/health >nul 2>&1 && goto :server_ready
@@ -200,7 +199,7 @@ REM Open the viewer in the default browser once the server answers.
 if "%RUN_BROWSER%"=="true" start "" http://localhost:8080
 
 :start_clients
-REM uv guard (parity with run.sh, audit #259): without uv every Python
+REM uv guard (parity with run.sh): without uv every Python
 REM client window or tab dies instantly, so skip them with a message
 REM instead of pretending they started. Runs before the wt branch because
 REM both launch paths use uv.
@@ -213,7 +212,7 @@ if "%RUN_PYTHON%"=="true" (
 
 REM In wt mode all client tabs are created in ONE wt call ending with
 REM "focus-tab -t 1": client tabs appear in the background and the server
-REM tab (tab 1, created above) stays active (audit #168 decision).
+REM tab (tab 1, created above) stays active (decision).
 if "!USE_WT!"=="true" goto :start_clients_wt
 
 REM Start Go clients
@@ -293,7 +292,7 @@ echo === All processes started ===
 echo Server:        started
 REM Only report what actually started: --no-* flags, the uv guard and the
 REM C# build failure all set RUN_* to false, and unconditional lines here
-REM promised instances that never launched (audit #259, parity with run.sh
+REM promised instances that never launched (parity with run.sh
 REM which prints one line per non-empty PID list).
 if "%RUN_GO%"=="true"     (echo Go clients:    %NUM_GO% instances)
 if "%RUN_PYTHON%"=="true" (echo Python clients: %NUM_PYTHON% instances)
@@ -354,7 +353,7 @@ goto :console_loop
 :cmd_state
 REM /api/v1/state needs a player Bearer token; the viewer snapshot is
 REM the auth-free read-only view of the same board. Pretty-printed like
-REM run.sh (audit #194): json.tool when a Python launcher is available,
+REM run.sh: json.tool when a Python launcher is available
 REM raw JSON otherwise - the same fallback run.sh has for python3.
 curl -s -m 10 !SERVER_URL!/api/v1/viewer/state | py -3 -m json.tool 2>nul || curl -s -m 10 !SERVER_URL!/api/v1/viewer/state
 goto :console_loop

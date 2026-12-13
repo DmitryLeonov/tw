@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestJoin_NameLengthValidation (audit #117): api-spec §3 declares "name —
+// TestJoin_NameLengthValidation: api-spec §3 declares "name
 // not more than 4096 bytes", but nothing enforced it. An oversized name
 // only failed indirectly — the 4096-byte MaxBytesReader truncated the body,
 // the JSON decode failed, and the client got the misleading plain-text 400
@@ -50,7 +50,7 @@ func TestJoin_NameLengthValidation(t *testing.T) {
 	}
 }
 
-// TestJoin_RejectsControlCharacters (audit #119): names are printed verbatim
+// TestJoin_RejectsControlCharacters: names are printed verbatim
 // into the server log (registration, disconnect) and into the results files,
 // so a name carrying a newline forges an extra log line — "Vasya" followed by
 // a fabricated "Results saved to ..." record — and corrupts the results
@@ -89,7 +89,7 @@ func TestJoin_RejectsControlCharacters(t *testing.T) {
 	}
 }
 
-// TestJoin_RegistrationLogged (audit #119): twserver/AGENTS §12 requires
+// TestJoin_RegistrationLogged: twserver/AGENTS §12 requires
 // logging participant registration. The server logged disconnects but never a
 // join, so the log could not show who took part in a match and when they
 // arrived.
