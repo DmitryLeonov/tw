@@ -183,13 +183,13 @@ func main() {
 //
 // WriteTimeout bounds one request, not one flush: net/http arms the write
 // deadline once when the request starts and does not re-arm it on every
-// flush. So the viewer SSE stream is closed when the window expires (60 s by
-// default, see httpWriteTimeout) and the browser's EventSource reconnects —
-// the viewer page treats that as an ordinary reconnect. The floor is kept
-// well above the viewer_update_interval broadcast gap so a healthy stream is
-// not cut for a trivial idle gap; a stream that must never be cut would need
-// http.NewResponseController(w).SetWriteDeadline(time.Time{}) in the SSE
-// handler (audit #122).
+// flush. That used to cut the viewer SSE stream when the window expired
+// (60 s by default) — the page flashed "Disconnected" once a minute for the
+// EventSource retry window. ServeEvents now releases the deadline for its
+// own response (http.NewResponseController(w).SetWriteDeadline(time.Time{}),
+// audit #239), so long-lived streams are not cut; the floor stays well above
+// the viewer_update_interval broadcast gap for every other response (audit
+// #122).
 var (
 	httpReadHeaderTimeout = 10 * time.Second
 	httpReadTimeout       = 30 * time.Second

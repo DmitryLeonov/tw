@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -381,6 +382,20 @@ func (v *Viewer) ServeEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
+	}
+
+	// Audit #239: net/http arms the write deadline once per request and
+	// does NOT re-arm it on every flush, so the server-wide WriteTimeout
+	// (>= 60 s, main.go) cut every SSE stream on a schedule — the page
+	// showed "Disconnected" for the EventSource retry window once a
+	// minute, in any phase. The stream is long-lived by design: clear the
+	// deadline for this response only. The other timeouts keep guarding
+	// every ordinary request, and client death is still detected — the
+	// browser closes the stream itself and r.Context() cancels.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+		// A wrapper without deadline support keeps the ordinary timeout:
+		// degraded (periodic reconnect), not broken.
+		log.Printf("viewer SSE: write deadline could not be cleared: %v", err)
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
