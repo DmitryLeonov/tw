@@ -246,10 +246,13 @@ func TestSubmitAction_SendsEvent(t *testing.T) {
 }
 
 func TestSubmitAction_GameOver(t *testing.T) {
+	// The turn resolves when its deadline expires, not when both players
+	// have submitted, so TurnDelay stays far below the collectors' idle
+	// window below (audit #200).
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
 		MaxTurns:   1,
-		TurnDelay:  500 * time.Millisecond,
+		TurnDelay:  100 * time.Millisecond,
 		Width:      20,
 		Height:     20,
 	})
@@ -851,7 +854,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
 		MaxTurns:   10,
-		TurnDelay:  1 * time.Second,
+		TurnDelay:  300 * time.Millisecond,
 		Width:      10,
 		Height:     10,
 	})
@@ -867,18 +870,18 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 
 	rm.Pause()
 	rm.SubmitAction("p01", game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
-	time.Sleep(1200 * time.Millisecond) // TurnDelay elapses while paused
+	time.Sleep(500 * time.Millisecond) // longer than the whole TurnDelay
 	if turn := engine.Turn(); turn != 0 {
 		t.Fatalf("turn advanced during pause (turn=%d)", turn)
 	}
 	rm.Resume()
 
 	// The queued action must be accepted for turn 0, not rejected as stale.
-	// Note: with one participant the pass resolves turn 0 inline, so
-	// ACTION_ACCEPTED may already carry the post-resolution turn number;
-	// the TURN_RESOLVED event below proves the action belonged to turn 0.
+	// After Resume the turn still has its deadline to serve, so
+	// TURN_RESOLVED follows ACTION_ACCEPTED once that window expires; the
+	// wait below is bounded well above TurnDelay (audit #200).
 	sawAccepted := false
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case ev := <-outbound:
@@ -891,7 +894,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 			if ev.Type == "ERROR" {
 				t.Fatalf("action queued during pause rejected: %s", ev.Message)
 			}
-		case <-time.After(1 * time.Second):
+		case <-time.After(2 * time.Second):
 			t.Fatal("action queued during pause was never processed after Resume")
 		}
 	}

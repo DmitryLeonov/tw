@@ -67,16 +67,18 @@ func awaitGameOver(t *testing.T, outbound chan game.Event) {
 
 // TestRun_TurnTimersAreStoppedOnRearm: every re-arm of the turn deadline
 // must Stop the previous timer — an unstopped timer stays armed in the
-// runtime heap until it fires (audit #39). All turns resolve early (the
-// player submits immediately) while TurnDelay is far longer than the match,
-// so every turn timer is still armed when the loop replaces it: each
-// recorded Stop() must report true. The old code never called Stop() and
-// armed a fresh timer per turn, so it recorded nothing at all.
+// runtime heap until it fires (audit #39). A turn now resolves exactly when
+// its deadline fires (turn_delay is the turn period, audit #200), so the
+// timer being replaced at a re-arm has already fired and Stop() reports
+// false; the invariant this test pins is that every armed timer is stopped
+// exactly once and none leaks. The still-armed case (Stop() reports true) is
+// pinned by TestPause_StopsTurnTimerImmediately. The old code never called
+// Stop() and armed a fresh timer per turn, so it recorded nothing at all.
 func TestRun_TurnTimersAreStoppedOnRearm(t *testing.T) {
 	rm, engine, gameStarted := newRecordingRoundManager(t, game.Config{
 		MaxPlayers: 1,
 		MaxTurns:   10,
-		TurnDelay:  5 * time.Second,
+		TurnDelay:  20 * time.Millisecond,
 		Width:      10,
 		Height:     10,
 	})
@@ -109,8 +111,8 @@ func TestRun_TurnTimersAreStoppedOnRearm(t *testing.T) {
 		t.Fatalf("expected 10 recorded timer stops, got %d: %v", len(stops), stops)
 	}
 	for i, wasArmed := range stops {
-		if !wasArmed {
-			t.Errorf("stop #%d: turn timer had already fired before being replaced", i)
+		if wasArmed {
+			t.Errorf("stop #%d: turn timer was replaced before it fired — a turn must live its full TurnDelay", i)
 		}
 	}
 }

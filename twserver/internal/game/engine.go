@@ -277,6 +277,17 @@ type SubmitResult struct {
 	RejectError error
 }
 
+// Submit queues one action of the current turn. It never resolves the turn:
+// Config.TurnDelay is the turn period, not only a ceiling. A turn is resolved
+// exclusively when its deadline expires (ResolveExpiredTurn, armed by the
+// RoundManager), so a match lasts max_turns × turn_delay no matter how fast
+// participants submit — a client that sends its action 5 ms after the
+// Observation does not accelerate the match, and a match whose participants
+// never act still advances one turn per TurnDelay. Resolving early once every
+// active player had submitted (audit #41) made the turn duration depend on the
+// fastest participant and turned turn_delay into an unused ceiling: with
+// event-driven clients a 200-turn match ran in seconds instead of 200 ×
+// turn_delay.
 func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -288,8 +299,9 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 	}
 	if e.players[playerID].Eliminated {
 		// Eliminated players are skipped by the resolver, so accepting
-		// their actions would only fake an "accepted" response and, with
-		// the early-resolution count below, stall the turn (audit #41).
+		// their actions would only fake an "accepted" response and put an
+		// action into pending that no Result is ever produced for
+		// (audit #41).
 		return &SubmitResult{Turn: e.turn, RejectError: errors.New("player is eliminated")}
 	}
 	if msg.Type != "ACTION" {
@@ -308,22 +320,6 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 	action := msg.Actions[0]
 	e.pending[playerID] = action
 
-	// If all players that can still act have submitted, resolve
-	// immediately. Eliminated players never submit again (rejected above),
-	// so counting them in the total would disable early resolution for
-	// the rest of the match — every turn would wait the full TurnDelay
-	// (audit #41). active == 0 cannot submit, so it stays on the timeout
-	// path.
-	active := 0
-	for _, p := range e.players {
-		if !p.Eliminated {
-			active++
-		}
-	}
-	if active > 0 && len(e.pending) == active {
-		e.resolveTurnLocked()
-	}
-
 	return &SubmitResult{
 		Turn:     e.turn,
 		Action:   action,
@@ -333,6 +329,10 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 
 // ResolveExpiredTurn resolves the current turn if the timeout has elapsed.
 // Returns true if a resolution actually happened (prevents double-resolution).
+// This is the only path that advances a turn: Submit only queues actions, so
+// the deadline doubles as the turn period — the guard below refuses to resolve
+// a turn that has not lived its full TurnDelay even when every participant has
+// already acted.
 // A turn with NO submitted actions resolves as well: players that did not act
 // simply pass. A turn must never wait forever for the first action — an idle
 // game would otherwise deadlock the event loop (twserver AGENTS §5).
@@ -359,6 +359,22 @@ func (e *Engine) BeginRound() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.roundStarted = time.Now()
+}
+
+// RemainingTurnWindow returns the time left before the current turn expires,
+// measured on the engine's round clock, and never a negative value. The event
+// loop asks it when its deadline fired early: the engine clock can start later
+// than the timer (Engine.Join restarts it when the first participant appears),
+// so re-arming with a full TurnDelay would silently stretch that turn to up to
+// two TurnDelays.
+func (e *Engine) RemainingTurnWindow() time.Duration {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	remaining := e.cfg.TurnDelay - time.Since(e.roundStarted)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
 }
 
 // ResumeRoundClock shifts the round start timestamp forward by the time the

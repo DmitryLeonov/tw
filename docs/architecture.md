@@ -42,9 +42,10 @@ Engine — единственный источник истины о состо�
 | `Authenticate(token string) (*Player, bool)` | Идентификация по токену |
 | `SetConnected(playerID string, connected bool)` | Обновление статуса подключения |
 | `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока |
-| `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия с валидацией (ресурсы, координаты, допустимость); результат — `SubmitResult` |
+| `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия с валидацией (ресурсы, координаты, допустимость); только ставит действие в очередь текущего хода, ход не разрешает; результат — `SubmitResult` |
 | `BeginRound()` | Отмечает начало раунда: обновляет метку `roundStarted` (первый ход получает полное окно `TurnDelay`); действия не трогает |
-| `ResolveExpiredTurn() bool` | Принудительное разрешение хода по истечении TurnDelay (незавершённые игроки просто не участвуют) |
+| `ResolveExpiredTurn() bool` | Единственный путь, продвигающий ход: разрешает ход, если он прожил полное окно `TurnDelay` (незавершённые игроки просто не участвуют); раньше окна отказывает |
+| `RemainingTurnWindow() time.Duration` | Остаток окна текущего хода по часам движка (не отрицательный); нужен event loop для перезапуска таймера, сработавшего раньше окна |
 | `ResumeRoundClock(pausedFor time.Duration) time.Duration` | Возобновление часов хода после паузы, возвращает остаток окна |
 | `ExpandTargets/AttackTargets/FortifyTargets(playerID string) []Point` | Допустимые цели действий (публичный контракт Observation) |
 | `Leaderboard() []PublicPlayer` | Публичные снимки игроков |
@@ -140,6 +141,15 @@ RoundManager — единственный координатор раундов.
    отбрасывает действия с устаревшим поколением.
 4. Bounded outbound queue (capacity 256) — переполнение → disconnect.
 5. `cleanupAll()` — закрывает все WS-соединения при `StopGame`.
+6. Ход длится ровно `TurnDelay`: `run()` взводит дедлайн при входе в ход и
+   разрешает ход только по его истечении (`Engine.ResolveExpiredTurn`) —
+   `Submit` ход не разрешает, досрочного разрешения нет. Если дедлайн
+   сработал раньше окна движка (часы хода стартуют позже таймера: `Engine.Join`
+   перезапускает их для первого участника), таймер перезапускается на остаток
+   окна (`Engine.RemainingTurnWindow`), а не на полное `TurnDelay`. Пауза
+   снимает таймер, `Resume` взводит его на остаток (`Engine.ResumeRoundClock`).
+   Каждый перезапуск `Stop()`-ит предыдущий таймер. Итог: матч длится
+   `max_turns × turn_delay` независимо от скорости клиентов (audit #200).
 
 ### 3.3 HTTP-сервер
 
@@ -415,9 +425,9 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 }
 ```
 
-Боты добивают свободные слоты до `max_players` при `StartGame` (число ботов не настраивается отдельно), стратегии назначаются последовательной ротацией. `bot_seed` — базовый seed генераторов ботов (бот i получает `bot_seed + i`; по умолчанию 42). `bot_decision_timeout` — ограничение одного вызова стратегии бота (по умолчанию 5s). `viewer_update_interval` — период периодических SSE-рассылок состояния (по умолчанию 5s).
+Боты добивают свободные слоты до `max_players` при `StartGame` (число ботов не настраивается отдельно), стратегии назначаются последовательной ротацией. `bot_seed` — базовый seed генераторов ботов (бот i получает `bot_seed + i`; по умолчанию 42). `bot_decision_timeout` — ограничение одного вызова стратегии бота (по умолчанию 5s). `viewer_update_interval` — период периодических SSE-рассылок состояния (по умолчанию 5s). `turn_delay` — длительность каждого хода: сервер закрывает ход по истечении этого окна, а не по факту отправки действий, поэтому матч длится `max_turns × turn_delay`.
 
-**Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_TIMEOUT_SECONDS` (таймаут хода в секундах; переопределяет `turn_delay` из config.json).
+**Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_TIMEOUT_SECONDS` (длительность хода в секундах; переопределяет `turn_delay` из config.json).
 
 ### 6.2 Клиенты
 

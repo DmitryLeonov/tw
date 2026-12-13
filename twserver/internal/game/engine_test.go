@@ -698,28 +698,69 @@ func TestResolve_EliminatesPlayerWithoutCells(t *testing.T) {
 	}
 }
 
+// TestSubmit_TurnDelayIsTheTurnPeriod: Submit only queues an action, it never
+// resolves the turn. Once every active participant has acted the turn must
+// still be open, and ResolveExpiredTurn must refuse to resolve it before it
+// has lived its full TurnDelay. That is what makes turn_delay the pace of the
+// match rather than a ceiling the fastest participant ignores: a 200-turn
+// match lasts 200 × turn_delay whatever the clients do (audit #200).
+func TestSubmit_TurnDelayIsTheTurnPeriod(t *testing.T) {
+	const delay = 200 * time.Millisecond
+	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: delay, Width: 10, Height: 10})
+	e.Join("Alice") // p01
+	e.Join("Bob")   // p02
+	e.BeginRound()
+
+	for _, id := range []string{"p01", "p02"} {
+		res := e.Submit(id, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
+		if res.RejectError != nil {
+			t.Fatalf("submit for %s: %v", id, res.RejectError)
+		}
+	}
+	if turn := e.Turn(); turn != 0 {
+		t.Fatalf("turn = %d after the last submission, want 0: the turn must not resolve before its deadline", turn)
+	}
+	if e.ResolveExpiredTurn() {
+		t.Fatal("ResolveExpiredTurn resolved a turn that has not lived its TurnDelay window")
+	}
+
+	time.Sleep(delay)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("turn was not resolved once the TurnDelay deadline elapsed")
+	}
+	if turn := e.Turn(); turn != 1 {
+		t.Fatalf("turn = %d after the deadline, want 1", turn)
+	}
+}
+
+// TestSubmit_EarlyResolutionIgnoresEliminated: an eliminated player must not
+// keep the turn open — their submission is rejected outright, so the pending
+// set only ever holds actions the resolver will actually apply (audit #41).
+// The turn itself still resolves on the deadline, not on the count (audit #200).
 func TestSubmit_EarlyResolutionIgnoresEliminated(t *testing.T) {
-	// With one of two players eliminated, the remaining player's
-	// submission must resolve the turn immediately — the old condition
-	// len(pending) == len(players) counted the eliminated player, so the
-	// turn sat until the full TurnDelay expired (audit #41).
-	e := newTestEngine(t)
+	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: time.Millisecond, Width: 10, Height: 10})
 	e.Join("Alice") // p01
 	e.Join("Bob")   // p02
 	e.players["p02"].Eliminated = true
 
-	res := e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0,
-		Actions: []Action{{Type: "pass"}}})
+	res := e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "expand"}}})
 	if res.RejectError != nil {
 		t.Fatalf("submit: %v", res.RejectError)
 	}
+	if n := len(e.pending); n != 1 {
+		t.Fatalf("pending = %d, want 1 — the eliminated player must not contribute to the turn", n)
+	}
+	time.Sleep(2 * time.Millisecond) // past the turn deadline
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("turn with every active player submitted was not resolved by the deadline")
+	}
 	if turn := e.Turn(); turn != 1 {
-		t.Fatalf("turn = %d after the only active player submitted, want 1 (early resolution must ignore eliminated players)", turn)
+		t.Fatalf("turn = %d, want 1", turn)
 	}
 }
 
 func TestSubmit_EliminatedPlayerRejected(t *testing.T) {
-	e := newTestEngine(t)
+	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: time.Millisecond, Width: 10, Height: 10})
 	e.Join("Alice") // p01
 	e.Join("Bob")   // p02
 	e.players["p02"].Eliminated = true
@@ -730,12 +771,21 @@ func TestSubmit_EliminatedPlayerRejected(t *testing.T) {
 		t.Fatal("eliminated player's submission must be rejected")
 	}
 
-	// The rejected action must not linger in pending: the active
-	// player's submission alone resolves the turn.
+	// The rejected action must not linger in pending: the deadline resolves
+	// the turn with the active player's action only.
 	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0,
 		Actions: []Action{{Type: "pass"}}})
-	if turn := e.Turn(); turn != 1 {
-		t.Fatalf("turn = %d, want 1 — rejected action polluted the pending count", turn)
+	if n := len(e.pending); n != 1 {
+		t.Fatalf("pending = %d, want 1 — rejected action polluted the pending set", n)
+	}
+	time.Sleep(2 * time.Millisecond) // past the turn deadline
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("turn was not resolved by the deadline")
+	}
+	for _, r := range e.ResultsForTurn(0) {
+		if r.PlayerID == "p02" {
+			t.Error("eliminated player must be skipped during action resolution")
+		}
 	}
 }
 
@@ -1017,7 +1067,9 @@ func cellTypesSnapshot(e *Engine) map[Point]string {
 // the base cells of the kept players so the next resolution does not eliminate
 // the whole match (audit #33).
 func TestReset_RestoresTerrainEnergyAndBases(t *testing.T) {
-	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	// One-millisecond turn window: the turn below is resolved explicitly
+	// through the deadline, the only path that advances a turn.
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: time.Millisecond, Width: 20, Height: 20}
 	e := NewEngine(cfg)
 	want := cellTypesSnapshot(NewEngine(cfg))
 
@@ -1036,6 +1088,10 @@ func TestReset_RestoresTerrainEnergyAndBases(t *testing.T) {
 		if res := e.Submit(id, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}}); res.RejectError != nil {
 			t.Fatalf("submit for %s: %v", id, res.RejectError)
 		}
+	}
+	time.Sleep(2 * time.Millisecond) // past the turn deadline
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("turn 0 was not resolved by the deadline")
 	}
 	if lb := e.Leaderboard(); lb[0].Energy <= initialEnergy {
 		t.Fatalf("expected energy income before Reset, got %d", lb[0].Energy)

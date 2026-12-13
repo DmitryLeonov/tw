@@ -14,9 +14,11 @@ func TestTurnSignal_ConsistentPair(t *testing.T) {
 	engine := NewEngine(Config{
 		MaxPlayers: 1,
 		MaxTurns:   10,
-		TurnDelay:  time.Hour,
-		Width:      10,
-		Height:     10,
+		// Minimal turn window: the test resolves the turn through the
+		// deadline, the only path that advances a turn.
+		TurnDelay: time.Millisecond,
+		Width:     10,
+		Height:    10,
 	})
 	p, err := engine.Join("P1")
 	if err != nil {
@@ -28,12 +30,16 @@ func TestTurnSignal_ConsistentPair(t *testing.T) {
 		t.Fatalf("expected turn 0, got %d", turn0)
 	}
 
-	// Resolve turn 0 (single player: the submit resolves immediately).
+	// Resolve turn 0: Submit only queues the action, the deadline resolves it.
 	res := engine.Submit(p.ID, ActionMessage{
 		Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}},
 	})
 	if res.RejectError != nil {
 		t.Fatalf("submit: %v", res.RejectError)
+	}
+	time.Sleep(2 * time.Millisecond) // past the turn deadline
+	if !engine.ResolveExpiredTurn() {
+		t.Fatal("turn 0 was not resolved by the deadline")
 	}
 
 	// The signal that belonged to turn 0 must now be closed.
@@ -83,9 +89,13 @@ func TestTurnSignal_PairIsAtomic(t *testing.T) {
 	engine := NewEngine(Config{
 		MaxPlayers: 1,
 		MaxTurns:   1 << 20,
-		TurnDelay:  time.Second,
-		Width:      10,
-		Height:     10,
+		// One-millisecond turn window: the resolver goroutine below keeps
+		// resolving as fast as the deadline allows, which is what makes
+		// close/swap of the signal channel frequent enough for the stress
+		// loop to be meaningful.
+		TurnDelay: time.Millisecond,
+		Width:     10,
+		Height:    10,
 	})
 	p, err := engine.Join("P1")
 	if err != nil {
@@ -95,9 +105,9 @@ func TestTurnSignal_PairIsAtomic(t *testing.T) {
 	stop := make(chan struct{})
 	var rwg sync.WaitGroup
 
-	// Resolver: every Submit resolves one turn immediately (the single
-	// player has submitted), driving constant turn++ and close/swap of
-	// the signal channel.
+	// Resolver: queues one action and resolves the turn through the deadline
+	// (the only path that advances a turn), driving constant turn++ and
+	// close/swap of the signal channel.
 	rwg.Add(1)
 	go func() {
 		defer rwg.Done()
@@ -110,6 +120,7 @@ func TestTurnSignal_PairIsAtomic(t *testing.T) {
 			engine.Submit(p.ID, ActionMessage{
 				Type: "ACTION", Turn: engine.Turn(), Actions: []Action{{Type: "pass"}},
 			})
+			engine.ResolveExpiredTurn()
 		}
 	}()
 

@@ -24,7 +24,10 @@ Environment variables override config.json values:
 | `MAX_TURNS` | `200` | Maximum turns per game |
 
 `TURN_TIMEOUT_SECONDS` overrides `turn_delay` from `config.json` (it is an integer
-number of seconds). Without a config file it defaults to 15 seconds.
+number of seconds). Without a config file it defaults to 15 seconds. A turn lasts
+exactly `turn_delay`: the server resolves it when that window expires, not when
+the last player submits an action, so a match lasts `max_turns × turn_delay`
+whatever the clients do.
 
 ## Game Lifecycle
 

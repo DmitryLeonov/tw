@@ -629,29 +629,11 @@ mainLoop:
 				Turn: result.Turn,
 			})
 
-			// Check if turn was resolved immediately (all players submitted).
-			// If so, handle it inline.
-			engineTurn, _ := rm.engine.TurnSignal()
-			if engineTurn > currentTurn {
-				resolvedTurn := currentTurn
-				if resolvedTurn > lastResolvedTurn {
-					rm.broadcastResolvedTurn(resolvedTurn)
-					lastResolvedTurn = resolvedTurn
-				}
-
-				if rm.engine.IsGameOver() {
-					rm.broadcastGameOver()
-					rm.cleanupAll()
-					return
-				}
-
-				// Get the next turn's signal channel.
-				currentTurn, signalCh = rm.engine.TurnSignal()
-				turnSignal = signalCh
-
-				// Start timeout for the new turn.
-				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
-			}
+			// Deliberately no "did the last action resolve the turn?" check
+			// here: a turn is resolved only when its TurnDelay deadline fires
+			// (case <-timeoutCh below). turn_delay is the turn period, so the
+			// participant that submits first does not accelerate the match and
+			// the others keep their whole window (audit #200).
 
 		case _, ok := <-turnSignal:
 			// The engine signals resolution by CLOSING the channel, so a
@@ -691,8 +673,12 @@ mainLoop:
 				// Start timeout for the new turn.
 				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
 			} else {
-				// Not resolved — re-arm the timer.
-				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
+				// The deadline fired before the turn had lived its window:
+				// the engine round clock can start later than this timer
+				// (Engine.Join restarts it for the first participant).
+				// Re-arm for the remainder — a full TurnDelay here would
+				// stretch the turn to up to two TurnDelays.
+				timeoutCh = rm.armTurnTimer(rm.engine.RemainingTurnWindow())
 			}
 
 		case <-heartbeat.C:
