@@ -481,8 +481,8 @@ func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	s := viewerPage(t)
 
-	if !strings.Contains(s, `<th data-sort="territory" title="Territory">🚩 ↓</th>`) {
-		t.Error("the Territory header must be the flag glyph with a tooltip")
+	if !strings.Contains(s, `<th data-sort="territory" title="Territory">↓ 🚩</th>`) {
+		t.Error("the Territory header must be the flag glyph with the sort arrow on its left")
 	}
 	if !strings.Contains(s, `<th data-sort="energy" title="Energy">⚡</th>`) {
 		t.Error("the Energy header must be the lightning glyph with a tooltip")
@@ -516,9 +516,27 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 		"#players-table td:nth-child(3) { text-align: center; }", // type
 		"#players-table td:nth-child(4) { text-align: right; }",  // energy
 		"#players-table td:nth-child(5) { text-align: center; }", // status
+		// Headers follow their column (audit #244): name left, numeric
+		// headers right; type and status stay centered by the base rule.
+		"#players-table th:nth-child(1) { text-align: right; }",
+		"#players-table th:nth-child(2) { text-align: left; }",
+		"#players-table th:nth-child(4) { text-align: right; }",
 	} {
 		if !strings.Contains(s, rule) {
 			t.Errorf("missing alignment rule %q", rule)
 		}
+	}
+
+	// Sort arrows of the right-aligned headers sit on the left of the
+	// glyph, and the base-text extraction strips arrows from both ends so
+	// the arrow side can flip without stacking arrows (audit #244).
+	if !strings.Contains(s, "const arrowLeftSorts = { territory: true, energy: true };") {
+		t.Error("the arrow side map for right-aligned headers must exist")
+	}
+	if !strings.Contains(s, `arrow + ' ' + headerBaseTexts[k]`) {
+		t.Error("updateArrows must prefix the arrow for left-arrow headers")
+	}
+	if !strings.Contains(s, `replace(/[↑↓]/g, '')`) {
+		t.Error("header base text must strip arrows from both ends")
 	}
 }

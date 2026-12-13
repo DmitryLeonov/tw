@@ -214,13 +214,18 @@
     text-overflow: ellipsis;
   }
   /* Column alignment (audit #242): numbers read against the right edge,
-     glyph columns sit centered under their centered headers. Column order
-     is fixed by the thead and both row rebuilds: territory, name, type,
-     energy, status (the score column is hidden from the observer). */
+     glyph columns sit centered. Column order is fixed by the thead and
+     both row rebuilds: territory, name, type, energy, status (the score
+     column is hidden from the observer). Headers follow their column
+     (audit #244): name left, numeric headers right above their numbers,
+     the rest centered. */
   #players-table td:nth-child(1) { text-align: right; }
   #players-table td:nth-child(3) { text-align: center; }
   #players-table td:nth-child(4) { text-align: right; }
   #players-table td:nth-child(5) { text-align: center; }
+  #players-table th:nth-child(1) { text-align: right; }
+  #players-table th:nth-child(2) { text-align: left; }
+  #players-table th:nth-child(4) { text-align: right; }
   /* History */
   #history-list { list-style: none; }
   #history-list li {
@@ -331,7 +336,7 @@
           <table id="players-table">
             <thead>
               <tr>
-                <th data-sort="territory" title="Territory">🚩 ↓</th>
+                <th data-sort="territory" title="Territory">↓ 🚩</th>
                 <th data-sort="name">Name</th>
                 <th>Type</th>
                 <th data-sort="energy" title="Energy">⚡</th>
@@ -904,16 +909,25 @@
   let sortKey = 'territory';
   let sortDir = { territory: true };
   // Store base header texts (without arrows) for stable arrow updates.
+  // The arrow can sit on either side of the text (audit #244), so it is
+  // stripped from both ends.
   const headerBaseTexts = {};
   document.querySelectorAll('#players-table th[data-sort]').forEach(th => {
-    headerBaseTexts[th.dataset.sort] = th.textContent.replace(/[↑↓]$/, '').trim();
+    headerBaseTexts[th.dataset.sort] = th.textContent.replace(/[↑↓]/g, '').trim();
   });
+  // Right-aligned headers carry the sort arrow on the LEFT, so the glyph
+  // stays flush with the column's right edge above the right-aligned
+  // numbers; other headers keep the arrow after the text (audit #244).
+  const arrowLeftSorts = { territory: true, energy: true };
   function updateArrows() {
     document.querySelectorAll('#players-table th[data-sort]').forEach(th => {
       const k = th.dataset.sort;
       const asc = sortDir[k];
       if (k === sortKey) {
-        th.textContent = headerBaseTexts[k] + (asc ? ' ↑' : ' ↓');
+        const arrow = asc ? '↑' : '↓';
+        th.textContent = arrowLeftSorts[k]
+          ? arrow + ' ' + headerBaseTexts[k]
+          : headerBaseTexts[k] + ' ' + arrow;
       } else {
         th.textContent = headerBaseTexts[k];
       }
