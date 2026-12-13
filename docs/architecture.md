@@ -221,7 +221,8 @@ type PlayerAgent interface {
 **BotManager:**
 
 - `NewBotManager(engine, rm, agents)` — создание с предсобранным списком агентов.
-- `StartBotsOnDemand(count)` — запуск ботов по требованию (не автоматически).
+- `StartBotsOnDemand(count)` — запуск ботов по требованию (не автоматически); при установленной фабрике агентов пересобирает состав из конфигурации перед выбором.
+- `SetAgentFactory(factory)` — фабрика пересборки списка агентов на каждом старте (production-проводка из `NewWithConfig`).
 - `Shutdown()` — остановка всех ботов.
 - `ResetContext()` — сброс контекста для нового раунда.
 - `Count()` — количество запущенных ботов.
@@ -233,7 +234,7 @@ type PlayerAgent interface {
 
 1. Боты НЕ запускаются автоматически при старте сервера.
 2. Боты запускаются через `StartBotsOnDemand()` при вызове `StartGame()`.
-3. `BuildBotList(cfg *GameConfig)` — при `bots_enabled` создаёт `max_players` агентов с ротацией стратегий (aggressive → defensive → expansion → random → simple) и уникальными seed (base=42, +i).
+3. `BuildBotList(cfg *GameConfig)` — при `bots_enabled` создаёт `max_players` агентов с ротацией стратегий (aggressive → defensive → expansion → random → simple) и уникальными seed (base=42, +i). В production список пересобирается фабрикой (`SetAgentFactory`) на каждом `StartBotsOnDemand`, поэтому каждый матч начинается со свежими агентами и RNG-состояние не переносится между матчами; стартовый вызов в `NewWithConfig` только валидирует конфигурацию ботов.
 4. Имена ботов: `Bot-aggressive-1`, `Bot-defensive-2`, `Bot-expansion-3`, `Bot-random-4`, `Bot-simple-5`.
 5. Боты реализуют `PlayerAgent`, а не `IGameStrategy`.
 
@@ -580,6 +581,7 @@ cd twserver && go test -race -v ./...
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
 | `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, relative/absolute paths |
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown; откат при сбое регистрации (имя с control-символом) и пропуск только занятого имени без отката состава |
+| `bot_rebuild_test.go` | пересборка списка агентов фабрикой на каждом старте матча (свежие объекты и RNG между матчами), прод-проводка `NewWithConfig` |
 | `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка, buildViewerState, client removal, фазы матча `waiting → playing → paused → stopped → waiting` и их поле `phase`, `NotifyChange` вне очереди будит SSE-трансляцию |
 | `viewer_sse_deadline_test.go` | SSE-стрим снимает серверный write-deadline для своего ответа: `ServeEvents` вызывает `SetWriteDeadline(time.Time{})` (пин через `Unwrap`-recorder), а реальный HTTP-сервер с `WriteTimeout` 400 мс продолжает доставлять события в окне 2 с — индикатор `Live` не мигает раз в минуту |
 | `viewer_xss_test.go` | Имена игроков и тексты отказов экранируются в HTML вьюера (в т.ч. в снимке результатов) |
