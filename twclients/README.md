@@ -440,6 +440,7 @@ twclients/
 │   ├── Program.cs
 │   ├── Logger.cs
 │   ├── Config.cs
+│   ├── Wire.cs
 │   ├── ShutdownSignals.cs
 │   ├── Models/
 │   │   ├── Observation.cs
@@ -464,12 +465,15 @@ twclients/
 │       ├── TerritoryWars.Client.Tests.csproj
 │       ├── StrategyTests.cs
 │       ├── ConfigTests.cs
+│       ├── CliArgumentTests.cs
 │       ├── JoinTests.cs
 │       ├── GameLoopTests.cs
 │       ├── WebSocketLivenessTests.cs
 │       ├── WebSocketConnectionTests.cs
 │       ├── ActionSerializationTests.cs
 │       ├── ModelSerializationTests.cs
+│       ├── LoggerTests.cs
+│       ├── ClientProcess.cs
 │       ├── SignalTests.cs
 │       └── ProjectHygieneTests.cs
 └── golang/

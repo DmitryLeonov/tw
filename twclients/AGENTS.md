@@ -847,7 +847,11 @@ cd twclients/python && uv run pytest tests/ -v
 - `Tests/JoinTests.cs` — разбор join-ответов (200 и 201 → player+token, другие
   2xx — 202/204/206 — отказ, 409 с телом ошибки сервера, невалидный JSON),
   классификация фатальных ошибок join
-  («game stopped», «already registered»).
+  («game stopped», «already registered»); auth — по запросу: POST `/join`
+  не несёт `Authorization` — в том числе после потери соединения, где
+  прежний токен уже отозван сервером (условный re-join §13.2), а `/state`
+  и `/leaderboard` несут свежий токен из join-ответа
+  (`JoinAsync_CarriesNoBearer_StateUsesTheFreshToken`).
 - `Tests/GameLoopTests.cs` — игровой цикл на mock-API (§6.1): состояние
   приходит только из потока WS-событий (mock-HTTP отдаёт ход 99 и считает
   обращения — во время матча состояние не читается), `STILL_ALIVE` /
@@ -874,7 +878,12 @@ cd twclients/python && uv run pytest tests/ -v
   `GameOutcome.Stop` при исчерпанном бюджете (код 0), §13.1.7/§13.2,
   game over, найденный в ветке восстановления (WS-хендшей отказан 409 после
   естественного конца матча) — то же состояние ожидания без re-join, `join`
-  не вызывается вовсе (§13.2/§13.4).
+  не вызывается вовсе (§13.2/§13.4); ответ leaderboard без списка (или со
+  значением не-массива) логируется предупреждением
+  «[GAME] Leaderboard response has no list», а не выдаётся молча пустой
+  таблицей, и цикл остаётся в ожидании
+  (`PrintFinalLeaderboard_ResponseWithoutList_WarnsAndKeepsWaiting`, паритет
+  с Go `TestPrintFinalStateLeaderboardWithoutList`).
 - `Tests/WebSocketLivenessTests.cs` — живость канала состояния (§13.3):
   keepalive-числа и бюджет события совпадают с Go и Python;
   молчаливый пир превращается дедлайном чтения в ошибку соединения (иначе
@@ -888,6 +897,15 @@ cd twclients/python && uv run pytest tests/ -v
   handshake; `Dispose()` во время активного приёма ждёт read-pump до обрыва
   сокета и не выставляет failure — штатный стоп и плановый реконнект не пишут
   в лог аварию соединения (`Dispose_DuringActiveReceive_ExitsQuietly`);
+  `Dispose()` с истёкшим окном дренажа — памп ещё жив: сокет уже абортнут,
+  pamп завершается сам, и этот выход остаётся тихим — ни failure, ни
+  «Connection lost» в логе (`Dispose_WhilePumpOutlivesDrain_ExitsQuietly`,
+  окно дренажа инъективно через `pumpDrainTimeout`); окно ObjectDisposedException
+  при этом узкое и недетерминированное, поэтому тот же контракт закрепляет
+  детерминированный source-hygiene-пин: `_pumpCts`/`_writeLock` освобождаются
+  только под guard'ом подтверждённого дренажа, а финальный catch пампа
+  перепроверяет отмену до вердикта «connection lost»
+  (`Dispose_ReleasesPumpResourcesOnlyUnderTheDrainedGuard`);
   `CloseAsync` останавливает канал и отказывает в отправке
   действий; source-hygiene: у `GameApiClient` нет submitter'а действий,
   очереди сообщений и усвоения токена из ответа — у действия один канал (§6.1).
