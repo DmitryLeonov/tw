@@ -280,12 +280,12 @@
       <span>Players: <strong id="player-count">—</strong></span>
       <span>Bots: <strong id="bot-count">—</strong></span>
       <span>Status: <strong id="game-status">—</strong></span>
-      <!-- Match controls (audit #233): shown only when the page is loaded
-           from a loopback host and the server is reachable; availability
-           follows the phase the server reports in state.phase. -->
+      <!-- Match controls (audit #233, merged action button #235): shown only
+           when the page is loaded from a loopback host; the first button
+           sends start / pause / resume depending on the phase the server
+           reports in state.phase, the second one stops the match. -->
       <span id="match-controls">
-        <button id="mc-start" title="Start match" aria-label="Start match" disabled>▶</button>
-        <button id="mc-toggle" title="Pause match" aria-label="Pause match" disabled>⏸</button>
+        <button id="mc-action" title="Start match" aria-label="Start match" disabled>▶</button>
         <button id="mc-stop" title="Stop match" aria-label="Stop match" disabled>⏹</button>
         <span id="mc-msg" aria-live="polite"></span>
       </span>
@@ -385,8 +385,7 @@
   const historyList = document.getElementById('history-list');
   const historyDetail = document.getElementById('history-detail');
   const controlsEl = document.getElementById('match-controls');
-  const startBtn = document.getElementById('mc-start');
-  const toggleBtn = document.getElementById('mc-toggle');
+  const actionBtn = document.getElementById('mc-action');
   const stopBtn = document.getElementById('mc-stop');
   const controlMsg = document.getElementById('mc-msg');
 
@@ -528,13 +527,16 @@
     gameStatusEl.className = 'phase-' + phase;
   }
 
-  // --- Match controls (audit #233) ---
-  // Buttons for the console commands: POST /api/v1/start, /pause, /resume,
-  // /stop. Those endpoints answer only to requests from localhost, so the
-  // page offers them only when it was loaded from a loopback host — a UX
-  // gate, the server-side check stays the only real restriction. Availability
-  // is derived from the phase the server reports; the page never decides
-  // whether a command is legal, the server does, and its refusal is shown.
+  // --- Match controls (audit #233, merged into one action button #235) ---
+  // One button sends the command that fits the current phase — start in the
+  // registration window, pause while the match runs, resume while it is
+  // paused — and shows the glyph of that command. The second button stops the
+  // match. Commands go to the console endpoints: POST /api/v1/start, /pause,
+  // /resume, /stop. Those endpoints answer only to requests from localhost,
+  // so the page offers the buttons only when it was loaded from a loopback
+  // host — a UX gate, the server-side check stays the only real restriction.
+  // The page never decides whether a command is legal: it mirrors the phase
+  // the server reports and shows the server's refusal.
   const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
   let commandInFlight = false;
@@ -545,27 +547,35 @@
     return LOOPBACK_HOSTS.indexOf((location.hostname || '').toLowerCase()) !== -1;
   }
 
+  // What the action button means in each phase. In "stopped" the match is
+  // over but not closed yet: there is nothing to start, pause or resume —
+  // only stop applies, so the action button has no command there. The paused
+  // phase shows ⏯ rather than ▶ so "resume" is not confused with "start"
+  // (audit #235).
+  function phaseAction(phase) {
+    if (phase === 'waiting') return { path: '/api/v1/start', glyph: '▶', label: 'Start' };
+    if (phase === 'playing') return { path: '/api/v1/pause', glyph: '⏸', label: 'Pause' };
+    if (phase === 'paused') return { path: '/api/v1/resume', glyph: '⏯', label: 'Resume' };
+    return null;
+  }
+
   function updateMatchControls() {
     const phase = currentPhase();
     // A phase change makes an earlier refusal message meaningless.
     if (phase !== lastPhase) controlMsg.textContent = '';
     lastPhase = phase;
 
-    // start: registration window only; pause/resume: while the round loop is
-    // running; stop: any match that has started, including the finished one
-    // waiting for the operator to stop it.
-    startBtn.disabled = commandInFlight || phase !== 'waiting';
-    const running = phase === 'playing' || phase === 'paused';
-    toggleBtn.disabled = commandInFlight || !running;
-    stopBtn.disabled = commandInFlight || !(running || phase === 'stopped');
-
-    // One button for pause and resume: it shows the glyph of the action it
-    // would send now.
-    const paused = phase === 'paused';
-    toggleBtn.textContent = paused ? '▶' : '⏸';
-    const word = paused ? 'Resume' : 'Pause';
-    toggleBtn.title = word + ' match';
-    toggleBtn.setAttribute('aria-label', word + ' match');
+    const action = phaseAction(phase);
+    actionBtn.disabled = commandInFlight || !action;
+    if (action) {
+      actionBtn.textContent = action.glyph;
+      actionBtn.title = action.label + ' match';
+      actionBtn.setAttribute('aria-label', action.label + ' match');
+    }
+    // Stop applies to any match that has started, including the finished one
+    // waiting for the operator to close it.
+    const live = phase === 'playing' || phase === 'paused' || phase === 'stopped';
+    stopBtn.disabled = commandInFlight || !live;
   }
 
   function sendCommand(path) {
@@ -589,9 +599,10 @@
       });
   }
 
-  startBtn.addEventListener('click', () => sendCommand('/api/v1/start'));
-  toggleBtn.addEventListener('click', () =>
-    sendCommand(currentPhase() === 'paused' ? '/api/v1/resume' : '/api/v1/pause'));
+  actionBtn.addEventListener('click', function() {
+    const action = phaseAction(currentPhase());
+    if (action) sendCommand(action.path);
+  });
   stopBtn.addEventListener('click', () => sendCommand('/api/v1/stop'));
 
   function updatePlayersTable() {

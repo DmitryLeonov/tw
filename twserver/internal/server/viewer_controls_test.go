@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// The viewer page offers Start / Pause-Resume / Stop buttons (audit #233).
-// They call the console endpoints, which are localhost-only: the page hides
-// the buttons on a non-loopback host, but the server-side check is the only
-// real restriction, so these tests pin that check down for every command the
-// page can send.
+// The viewer page offers an action button (start / pause / resume depending
+// on the phase, audit #233 and #235) and a stop button. They call the console
+// endpoints, which are localhost-only: the page hides the buttons on a
+// non-loopback host, but the server-side check is the only real restriction,
+// so these tests pin that check down for every command the page can send.
 
 // viewerPage returns the embedded viewer page as text.
 func viewerPage(t *testing.T) string {
@@ -138,14 +138,19 @@ func TestViewerHTML_MatchControlsMarkup(t *testing.T) {
 		t.Error("the match controls must sit between the Status field and the connection indicator")
 	}
 
-	// Player-style glyphs instead of text labels.
+	// Player-style glyphs instead of text labels; one action button plus stop
+	// (audit #235 merged start into it).
 	for _, want := range []string{
-		`id="mc-start" title="Start match" aria-label="Start match" disabled>▶</button>`,
-		`id="mc-toggle" title="Pause match" aria-label="Pause match" disabled>⏸</button>`,
+		`id="mc-action" title="Start match" aria-label="Start match" disabled>▶</button>`,
 		`id="mc-stop" title="Stop match" aria-label="Stop match" disabled>⏹</button>`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("viewer.html is missing the control markup %s", want)
+		}
+	}
+	for _, gone := range []string{`id="mc-start"`, `id="mc-toggle"`} {
+		if strings.Contains(s, gone) {
+			t.Errorf("viewer.html still has the separate control button %s", gone)
 		}
 	}
 
@@ -200,18 +205,28 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 	s := viewerPage(t)
 
 	for _, want := range []string{
-		"startBtn.disabled = commandInFlight || phase !== 'waiting';",
-		"const running = phase === 'playing' || phase === 'paused';",
-		"toggleBtn.disabled = commandInFlight || !running;",
-		"stopBtn.disabled = commandInFlight || !(running || phase === 'stopped');",
-		"currentPhase() === 'paused' ? '/api/v1/resume' : '/api/v1/pause'",
+		"if (phase === 'waiting') return { path: '/api/v1/start', glyph: '▶', label: 'Start' };",
+		"if (phase === 'playing') return { path: '/api/v1/pause', glyph: '⏸', label: 'Pause' };",
+		"if (phase === 'paused') return { path: '/api/v1/resume', glyph: '⏯', label: 'Resume' };",
+		"actionBtn.disabled = commandInFlight || !action;",
+		"actionBtn.textContent = action.glyph;",
+		"const live = phase === 'playing' || phase === 'paused' || phase === 'stopped';",
+		"stopBtn.disabled = commandInFlight || !live;",
 		"fetch(path, { method: 'POST' })",
-		"'/api/v1/start'",
-		"'/api/v1/stop'",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("viewer.html is missing the availability rule %q", want)
 		}
+	}
+
+	// In "stopped" the merged button has no command: the match is over and
+	// must be closed, which is what the stop button does.
+	start := strings.Index(s, "function phaseAction(phase) {")
+	if start < 0 {
+		t.Fatal("viewer.html has no phaseAction mapping")
+	}
+	if !strings.Contains(s[start:start+600], "return null;") {
+		t.Error("phaseAction must return no command for the phases the action button cannot handle")
 	}
 
 	// The refusal of a rejected command is reported to the operator.
