@@ -248,6 +248,14 @@ done
 
 Использует Server-Sent Events (SSE) на `/api/v1/viewer/events`.
 
+Поле `Status` показывает фазу матча от сервера: `Waiting`, `Playing`,
+`Paused`, `Stopped`.
+
+При загрузке с `localhost` / `127.0.0.1` / `[::1]` на странице появляются
+кнопки управления матчем (`▶` start, `⏸`/`▶` пауза-возобновление, `⏹` stop),
+вызывающие консольные эндпоинты `/api/v1/start`, `/api/v1/pause`,
+`/api/v1/resume`, `/api/v1/stop` — они принимаются только с localhost.
+
 ## Боты
 
 Сервер автоматически создаёт ботов при `bots_enabled: true` в `twserver/config.json`. Боты создаются с ротацией стратегий и уникальными seed (base=42).

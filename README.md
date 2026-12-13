@@ -251,6 +251,11 @@ Uses Server-Sent Events (SSE) at `/api/v1/viewer/events`.
 The `Status` field of the page shows the match phase from the server:
 `Waiting`, `Playing`, `Paused`, `Stopped`.
 
+Opened from `localhost` / `127.0.0.1` / `[::1]`, the page also shows match
+control buttons (`▶` start, `⏸`/`▶` pause-resume, `⏹` stop) that call the
+localhost-only console endpoints `/api/v1/start`, `/api/v1/pause`,
+`/api/v1/resume`, `/api/v1/stop`.
+
 ## Bots
 
 The server auto-generates bots when `bots_enabled` is true in `twserver/config.json`. Bots are created with rotating strategies and unique seeds (base=42).
