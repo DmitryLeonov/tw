@@ -102,10 +102,11 @@ Supported actions:
 | `POST` | `/api/v1/stop` | Stop the game, reset state, disconnect all clients |
 | `POST` | `/api/v1/pause` | Pause the game (stop turn processing) |
 | `POST` | `/api/v1/resume` | Resume the game (restart turn processing) |
+| `POST` | `/api/v1/remove` | Disconnect a registered client and undo its registration (`{"player_id":"pNN"}`, only while the game has not started; `409` afterwards) |
 
-The control endpoints (`start`/`stop`/`pause`/`resume`) are restricted to
-localhost: requests from any other host get `403 forbidden — console commands
-allowed from localhost only`.
+The control endpoints (`start`/`stop`/`pause`/`resume`/`remove`) are restricted
+to localhost: requests from any other host get `403 forbidden — console
+commands allowed from localhost only`.
 
 ## Viewer
 
@@ -132,6 +133,11 @@ They send `POST` requests to the existing console endpoints `/api/v1/start`,
 `/api/v1/pause`, `/api/v1/resume` and `/api/v1/stop`, which accept requests
 from localhost only; the server's refusal is printed next to the buttons. In
 the saved match record (`results.YYMMDD.HHMMSS.html`) the buttons are hidden.
+While the match waits to start, each connected human client in the player
+legend also gets a `✕` button — `POST /api/v1/remove` for that client: the
+server closes its connection and undoes the registration (the same policy as
+a disconnect before the start). After the match has started the server
+refuses removal with `409`.
 
 ## Game rules in this prototype
 

@@ -170,6 +170,7 @@ RoundManager — единственный координатор раундов.
 | `POST` | `/api/v1/stop` | `Stop` | localhost-only (иначе 403) |
 | `POST` | `/api/v1/pause` | `PauseHTTP` | localhost-only (иначе 403) |
 | `POST` | `/api/v1/resume` | `ResumeHTTP` | localhost-only (иначе 403) |
+| `POST` | `/api/v1/remove` | `RemoveHTTP` | localhost-only (иначе 403) |
 | `GET` | `/ws` | `WebSocket` | `Bearer TOKEN` (query/header) |
 | `GET` | `/`, `/viewer` | `ServeViewerHandler` | Нет |
 | `GET` | `/api/v1/viewer/state` | `ServeState` | Нет |
@@ -310,6 +311,16 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 Кнопки видны только при загрузке страницы с `localhost` / `127.0.0.1` /
 `[::1]` и скрыты в HTML-записи матча. Ограничение по хосту страницы — UX:
 реальную защиту даёт проверка `isLocalhost` в обработчиках HTTP-сервера (§3.3).
+
+В простом списке участников поверх карты (легенда) рядом с каждым
+подключённым не-ботом показывается крестик `✕` — `POST /api/v1/remove` с
+`player_id` клиента (audit #237). Он появляется только в фазе `waiting` и
+только там, где включены кнопки управления (живая страница + loopback):
+после старта матча состав участников заморожен контрактом реконнекта, и
+сервер отвечает `409`. Удаление переиспользует существующий путь отключения
+до старта — `RoundManager.DropConnection` и `Engine.RemovePlayer`, те же
+вызовы, что делает отложенная очистка WS-хендлера; консольной команды
+`remove` нет (решение пользователя).
 
 ## 4. Внешние клиенты
 
@@ -546,7 +557,7 @@ cd twserver && go test -race -v ./...
 | `server/join_name_test.go` | HTTP-валидация имени (длина, управляющие символы), запись регистрации в лог |
 | `turn_signal_test.go` | TurnSignal/WaitForTurn: согласованная пара (ход, канал) под одним RLock |
 | `game/turn_window_test.go` | `Engine.RemainingTurnWindow()`: остаток окна хода при раннем срабатывании таймера цикла, неотрицательный ответ (#200) |
-| `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits, `MatchStarted`/`MatchPaused` — флаги фазы для вьюера, пауза снимается вместе с матчем (#232) |
+| `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits, `MatchStarted`/`MatchPaused` — флаги фазы для вьюера, пауза снимается вместе с матчем (#232), `DropConnection` закрывает соединение без generation и fence'ит отложенную очистку WS-хендлера — двойного удаления нет (#237) |
 | `turn_timer_test.go` | Stop таймера хода при re-arm (без утечек таймеров), Pause останавливает таймер хода сразу |
 | `turn_pacing_test.go` | Темп матча (#200): ход длится ровно `TurnDelay`, разрешения ходов приходят не раньше `TurnDelay` друг от друга, действия участников применяются в каждом ходу |
 | `ws_deadline_test.go` | Молчаливый WS-клиент отключается по write deadline |
@@ -561,7 +572,8 @@ cd twserver && go test -race -v ./...
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown |
 | `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка (audit #160), buildViewerState, client removal, фазы матча `waiting → playing → paused → stopped → waiting` и их поле `phase`, `NotifyChange` вне очереди будит SSE-трансляцию (#232) |
 | `viewer_xss_test.go` | Имена игроков и тексты отказов экранируются в HTML вьюера (в т.ч. в снимке результатов) |
-| `viewer_controls_test.go` | Кнопки управления матчем на странице (#233, одна кнопка действия — #235, символ кнопки стоп по фазе — #236): расположение между `Status` и индикатором, медиа-символы (`▶`/`⏸`/`⏯`, `⏹` и `↻`), доступность по фазе, гейт по loopback-хосту страницы, скрытие в HTML-записи матча; консольные эндпоинты `start`/`stop`/`pause`/`resume` — `403` удалённому адресу и `200` с localhost без влияния на матч |
+| `viewer_controls_test.go` | Кнопки управления матчем на странице (#233, одна кнопка действия — #235, символ кнопки стоп по фазе — #236): расположение между `Status` и индикатором, медиа-символы (`▶`/`⏸`/`⏯`, `⏹` и `↻`), доступность по фазе, гейт по loopback-хосту страницы, скрытие в HTML-записи матча; консольные эндпоинты `start`/`stop`/`pause`/`resume` — `403` удалённому адресу и `200` с localhost без влияния на матч; крестик `✕` удаления клиента в легенде — только не-боты, только фаза `waiting`, только live+loopback, POST `/api/v1/remove` с `player_id`, в таблице результатов и в снимке крестиков нет; подпись кнопки действия берётся тем же полем, которое читает кнопка (`title`), — раньше всплывала `undefined` (#237) |
+| `remove_test.go` | `POST /api/v1/remove` (#237): `403` удалённому адресу, `405` на GET, `400` на кривой JSON и пустой `player_id`, `404` на неизвестный ID; успешное удаление закрывает WS-очередь, гасит токен (`/state` → `401`), снимает регистрацию, не трогает других участников и не удаляет игрока дважды (fence `DisconnectAndForget`); клиент без сокета удаляется с `disconnected: false`; после старта матча — `409` без влияния на состав, токен и соединение |
 | `results_save_race_test.go` | Одновременно вызванные `stop` и `quit` пишут один комплект файлов; ошибка записи освобождает флаг и позволяет повторить; `results` в середине матча не забирает запись у завершённого матча (#111/#151/#181) |
 | `results_snapshot_test.go` | Пара файлов результатов (`txt` + автономный HTML-снимок), разрешение коллизий имён (#112), экранирование payload — токены `<script>` не приходят из данных (#178), записанный матч всегда в фазе `stopped` (#232) |
 | `ws_stop_race_test.go` | Подключение к `/ws` после `StopGame` не оставляет висящей регистрации, реконнект сохраняет игрока подключённым, WS-хендлер после game over снимает флаг `connected` (#150) |
