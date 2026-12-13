@@ -59,8 +59,11 @@ func TestDecide_NoOwnedCellsPasses(t *testing.T) {
 	}
 }
 
-// Priority 1: attack the weakest adjacent enemy cell.
-func TestDecide_AttacksWeakestAdjacentEnemy(t *testing.T) {
+// Priority 1: attack the FIRST adjacent enemy found — parity with the server
+// simpleBot (AttackTargets[0]) and the Python/C# strategies, not the weakest
+// one (AGENTS §18.3, audit #184). Scan order is the dirs list over owned
+// cells: left of (5,5) comes before right.
+func TestDecide_AttacksFirstAdjacentEnemy(t *testing.T) {
 	o := obs(10, 10, 5,
 		cell(5, 5, "p01", 10),
 		cell(4, 5, "p02", 8),
@@ -72,8 +75,8 @@ func TestDecide_AttacksWeakestAdjacentEnemy(t *testing.T) {
 		t.Fatalf("expected attack, got %+v", got)
 	}
 	pt := mustTarget(t, got)
-	if pt.X != 6 || pt.Y != 5 {
-		t.Errorf("expected attack on weakest enemy (6,5), got (%d,%d)", pt.X, pt.Y)
+	if pt.X != 4 || pt.Y != 5 {
+		t.Errorf("expected attack on first enemy found (4,5), got (%d,%d)", pt.X, pt.Y)
 	}
 }
 

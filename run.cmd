@@ -157,13 +157,25 @@ if "!USE_WT!"=="true" (
     start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
 )
 
-REM Wait for server
+REM Server liveness guard (parity with run.sh, audit #194): the detached
+REM start hides an immediate startup failure, so the operator would sit in
+REM the menu waiting for a server that is already gone. cmd cannot own the
+REM PID of a start/wt child, so the guard matches the image name - coarse on
+REM purpose, it only answers "did the server survive its first second".
+timeout /t 1 /nobreak >nul
+tasklist /FI "IMAGENAME eq twserver.exe" 2>nul | find /i "twserver.exe" >nul || (
+    echo ERROR: server exited immediately - see twserver\logs\server.log
+    exit /b 1
+)
+
+REM Wait for server. 10 attempts x 1s is the same 10s budget as run.sh
+REM (20 x sleep 0.5), audit #194.
 echo Waiting for server to be ready...
-for /l %%i in (1,1,20) do (
+for /l %%i in (1,1,10) do (
     curl -s -m 2 http://localhost:8080/health >nul 2>&1 && goto :server_ready
     timeout /t 1 /nobreak >nul
 )
-echo WARNING: server did not answer /health within 20s - it may have failed to start or bind the port.
+echo WARNING: server did not answer /health within 10s - it may have failed to start or bind the port.
 goto :start_clients
 
 :server_ready
@@ -242,7 +254,7 @@ if "%RUN_FORCE_START%"=="true" (
     echo === Waiting for clients to register [15s] ===
     timeout /t 15 /nobreak >nul
     echo === Starting game manually ===
-    curl -s -m 10 -X POST http://localhost:8080/api/v1/start
+    curl -s -m 5 -X POST http://localhost:8080/api/v1/start
     echo.
 )
 
@@ -310,12 +322,14 @@ goto :console_loop
 
 :cmd_state
 REM /api/v1/state needs a player Bearer token; the viewer snapshot is
-REM the auth-free read-only view of the same board.
-curl -s -m 10 !SERVER_URL!/api/v1/viewer/state
+REM the auth-free read-only view of the same board. Pretty-printed like
+REM run.sh (audit #194): json.tool when a Python launcher is available,
+REM raw JSON otherwise - the same fallback run.sh has for python3.
+curl -s -m 10 !SERVER_URL!/api/v1/viewer/state | py -3 -m json.tool 2>nul || curl -s -m 10 !SERVER_URL!/api/v1/viewer/state
 goto :console_loop
 
 :cmd_leaderboard
-curl -s -m 10 !SERVER_URL!/api/v1/leaderboard
+curl -s -m 10 !SERVER_URL!/api/v1/leaderboard | py -3 -m json.tool 2>nul || curl -s -m 10 !SERVER_URL!/api/v1/leaderboard
 goto :console_loop
 
 :cmd_quit

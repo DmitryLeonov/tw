@@ -326,6 +326,11 @@ func TestConsole_EnterBeforeGameOverIsNoOp(t *testing.T) {
 // columns and the shared file naming), not a second private implementation.
 // The fixture deliberately uses New() (config == nil): the old duplicate
 // dereferenced s.config.ResultsDir and panicked on this path.
+//
+// Since audit #181 the printed table is what the command owes the operator
+// during a match — the record file belongs to the finished match — so the
+// columns are checked in stdout, and the shared file naming is checked after
+// the stop.
 func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -342,12 +347,69 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
+	// The match has to enter the game loop, otherwise its stop is not a
+	// record-worthy teardown (SaveResultsOnStop skips a match that never
+	// started, audit #111).
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	if !waitEngineState(engine, func() bool { return engine.Turn() >= 1 }, 5*time.Second) {
+		t.Fatal("turns did not advance")
+	}
+
+	// The results table is printed with fmt to the os.Stdout global. Bracket
+	// the console lifetime so no goroutine reads the global while it is being
+	// replaced: the fake-stdin cleanup registered below ends the loop first
+	// (cleanups run LIFO), then the stream is restored.
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	os.Stdout = w
+	out := &syncBuf{}
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := r.Read(buf)
+			if n > 0 {
+				out.Write(buf[:n])
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		os.Stdout = old
+		w.Close()
+		<-copied
+		r.Close()
+	})
 
 	keys := startConsoleWithFakeStdin(t, srv)
 	if _, err := keys.Write([]byte("results\n")); err != nil {
 		t.Fatalf("write results: %v", err)
 	}
 
+	// The second table of the RoundManager implementation — a private
+	// duplicate printed neither of the two tables.
+	if !waitForLog(out, "=== Results by Name ===", 5*time.Second) {
+		t.Fatal("results command did not print the RoundManager results table")
+	}
+	text := out.String()
+	// The RoundManager table columns — the console duplicate printed neither.
+	for _, want := range []string{"Territory", "Mark"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("results output missing column %q:\n%s", want, text)
+		}
+	}
+
+	// Stopping the match writes the record with the same columns and the
+	// shared file naming (audit #112: text record plus HTML snapshot).
+	srv.StopGame()
 	var content []byte
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -371,23 +433,23 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if content == nil {
-		t.Fatal("results command did not save a results file")
+		t.Fatal("stopping the match did not save a results file")
 	}
-	text := string(content)
-	// The RoundManager table columns — the console duplicate printed neither.
 	for _, want := range []string{"Territory", "Mark"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("results file missing column %q:\n%s", want, text)
+		if !strings.Contains(string(content), want) {
+			t.Errorf("results file missing column %q:\n%s", want, content)
 		}
 	}
 }
 
-// TestConsole_ResultsKeepsSingleRecordPerMatch (audit #151): the console
-// "results" command used to call PrintResults directly, outside the shared
-// save contract — every keypress minted a new record file for the same
-// match, and a press racing the game over/stop save could collide inside
-// uniqueResultsPath (stat-then-truncate). The command must go through
-// recordResults: one record per match, whatever save path claims it first.
+// TestConsole_ResultsKeepsSingleRecordPerMatch (audit #151, reworked for
+// #181): the console "results" command used to call PrintResults directly,
+// outside the shared save contract — every keypress minted a new record file
+// for the same match, and a press racing the game over/stop save could
+// collide inside uniqueResultsPath (stat-then-truncate). The command must go
+// through recordResults: one record per match, whatever save path claims it
+// first. A record also describes a finished match, so presses made while the
+// match is running must leave the results directory alone (audit #181).
 func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -404,32 +466,39 @@ func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 	if _, err := engine.Join("P1"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	if !waitEngineState(engine, func() bool { return engine.Turn() >= 1 }, 5*time.Second) {
+		t.Fatal("turns did not advance")
+	}
 
 	keys := startConsoleWithFakeStdin(t, srv)
 	if _, err := keys.Write([]byte("results\nresults\nresults\n")); err != nil {
 		t.Fatalf("write results: %v", err)
 	}
 
-	// Wait for the first record, then give the other two presses time to
-	// mint extra files (the old code wrote one per keypress).
-	deadline := time.Now().Add(5 * time.Second)
-	for len(listResultsTexts(t, resultsDir)) == 0 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if files := listResultsTexts(t, resultsDir); len(files) == 0 {
-		t.Fatal("results command did not save a results file")
-	}
+	// The presses print the current table but write nothing: the match is
+	// still running (audit #181), and three presses must not mint three
+	// files (audit #151).
 	time.Sleep(500 * time.Millisecond)
-	if files := listResultsTexts(t, resultsDir); len(files) != 1 {
-		t.Errorf("3 results presses left %d record files, want 1: %v", len(files), files)
+	if files := listResultsTexts(t, resultsDir); len(files) != 0 {
+		t.Errorf("3 mid-match results presses left %d record files, want 0: %v", len(files), files)
 	}
 
-	// Stopping the match must not add a second record either — the flag is
-	// match-scoped (audit #111).
+	// Stopping the match produces its single record (audit #111), and a later
+	// press must not add another one.
 	srv.StopGame()
 	time.Sleep(300 * time.Millisecond)
 	if files := listResultsTexts(t, resultsDir); len(files) != 1 {
-		t.Errorf("stop after console results left %d record files, want 1: %v", len(files), files)
+		t.Fatalf("stop after console results left %d record files, want 1: %v", len(files), files)
+	}
+	if _, err := keys.Write([]byte("results\n")); err != nil {
+		t.Fatalf("write results: %v", err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if files := listResultsTexts(t, resultsDir); len(files) != 1 {
+		t.Errorf("results press after the match was recorded left %d record files, want 1: %v", len(files), files)
 	}
 }
 

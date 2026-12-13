@@ -36,16 +36,23 @@ func renderSnapshotHTML(state map[string]interface{}, history interface{}) ([]by
 		"state":   state,
 		"history": history,
 	}
-	// json.Marshal escapes <, > and & so a player name cannot break out of
-	// the script element; the explicit "</" split below additionally keeps
-	// a "</script>" sequence inside a string from closing the block early.
+	// The payload is embedded in a <script> element, so the HTML tokenizer
+	// decides where the element ends — and it does that before the JS
+	// parser ever sees the string literal. json.Marshal's default HTML
+	// escaping (\u003c, \u003e, \u0026) is what keeps a player name from
+	// contributing script tokens: without it a name carrying "</script"
+	// closes the block early, and a name carrying "<!--" plus "<script"
+	// puts the tokenizer into the double-escaped state where the real
+	// "</script>" is no longer a terminator — the rest of the page is
+	// swallowed into the data block and the snapshot stops rendering
+	// (audit #178). Escaping is done by the encoder, not by a post-pass
+	// over the bytes: a "</"-only replacement misses the comment form.
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
 	if err := enc.Encode(payload); err != nil {
 		return nil, fmt.Errorf("encode snapshot state: %w", err)
 	}
-	data := bytes.ReplaceAll(bytes.TrimRight(buf.Bytes(), "\n"), []byte("</"), []byte("<\\/"))
+	data := bytes.TrimRight(buf.Bytes(), "\n")
 
 	block := "<script>\n" +
 		"  // --- Match snapshot (written by the server when the match ended;\n" +

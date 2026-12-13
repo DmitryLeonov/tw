@@ -137,7 +137,7 @@ tw/
 
 - Each player starts with **5 energy** and one **base**
 - **One action per turn**
-- All actions resolve **simultaneously** at the round boundary
+- All actions resolve at the **same round boundary**, applied in a rotating player order
 - Missing action becomes `pass` on timeout
 - Match ends after **MAX_TURNS** (default 200)
 

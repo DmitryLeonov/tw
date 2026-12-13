@@ -1,13 +1,14 @@
 """Tests for API URL construction and model serialization."""
 
 import asyncio
+import inspect
 import json
 import logging
 
 import pytest
 import websockets
 
-from client.api import GameApiClient, redact_ws_url
+from client.api import EVENT_TIMEOUT_SECONDS, GameApiClient, redact_ws_url
 from client.models import Action, ActionMessage, Cell, Observation, Point
 
 
@@ -98,6 +99,150 @@ class TestWsUrlLogging:
         # ...but no log record may contain it.
         assert token not in caplog.text
         assert "Connecting to WebSocket" in caplog.text
+
+
+class TestJoinStatusCodes:
+    """api-spec §3 fixes the join success set as 200/201 (audit #196).
+
+    The Go client used to require 201 exactly and C# accepted any 2xx; the
+    pin keeps all three on the same pair.
+    """
+
+    @staticmethod
+    def _join(client, status):
+        class FakeResp:
+            status_code = status
+            text = '{"error":"unexpected"}'
+
+            @staticmethod
+            def json():
+                return {"player_id": "p1", "token": "fresh",
+                        "websocket_url": "/ws"}
+
+        client._http_client.post = lambda *a, **k: FakeResp()  # type: ignore[assignment]
+        try:
+            return client.join("Bot")
+        finally:
+            client._http_client.close()
+
+    @pytest.mark.parametrize("status", [200, 201])
+    def test_documented_success_codes(self, status):
+        client = GameApiClient(base_url="http://localhost:8080", token="old")
+        result = self._join(client, status)
+        assert result.player_id == "p1"
+        assert client.token == "fresh"
+
+    @pytest.mark.parametrize("status", [202, 204, 206])
+    def test_other_2xx_is_an_error(self, status):
+        client = GameApiClient(base_url="http://localhost:8080", token="old")
+        with pytest.raises(RuntimeError) as exc:
+            self._join(client, status)
+        assert f"join failed with status {status}" in str(exc.value)
+
+
+class TestWsHandshakeTimeout:
+    """WS handshake must obey http_timeout, not the library default (audit #185).
+
+    twclients/AGENTS §13.1.8 requires every network wait to be bounded by the
+    configured timeout. websockets.connect defaults open_timeout to 10s, so a
+    client with http_timeout=30 gave up on the handshake after 10s while its
+    HTTP calls waited 30, and one with http_timeout=3 waited 10.
+    """
+
+    def test_open_timeout_follows_http_timeout(self, monkeypatch):
+        seen = connect_kwargs(monkeypatch, timeout=30.0)
+        assert seen["open_timeout"] == 30.0
+
+    def test_short_http_timeout_shortens_handshake(self, monkeypatch):
+        seen = connect_kwargs(monkeypatch, timeout=3.0)
+        assert seen["open_timeout"] == 3.0
+
+    def test_default_timeout_still_bounds_handshake(self, monkeypatch):
+        """No config: the handshake must not fall back to an open wait."""
+        seen = connect_kwargs(monkeypatch, timeout=10.0)
+        assert seen["open_timeout"] == 10.0
+
+
+def connect_kwargs(monkeypatch, timeout=10.0, base_url="http://localhost:8080"):
+    """Run connect() against a stubbed websockets.connect and return the
+    keyword arguments the client passed to it."""
+    client = GameApiClient(base_url=base_url, token="t", timeout=timeout)
+    seen = {}
+
+    class _FakeWS:
+        async def close(self):
+            pass
+
+    def fake_connect(url, **kwargs):
+        seen.update(kwargs)
+        seen["url"] = url
+
+        async def _resolve():
+            return _FakeWS()
+
+        return _resolve()
+
+    monkeypatch.setattr(websockets, "connect", fake_connect)
+    asyncio.run(client.connect())
+    client._http_client.close()
+    return seen
+
+
+class TestKeepaliveParity:
+    """AGENTS §13.3: all three bindings keep the socket alive with the same
+    numbers — Go runs its own 20 s ping ticker with a 10 s pong budget and a
+    30 s read deadline (internal/api/ws.go), C# sets
+    KeepAliveInterval=20 s plus a per-read deadline
+    (Api/WebSocketConnection.cs), Python asks websockets for the same
+    20 s/10 s pair. The parity is what detects a half-open connection: the
+    missing pong fails recv(), receive_event reports the dead peer and the
+    loop runs the §13.2 recovery instead of sitting on a zombie socket
+    (audit #198)."""
+
+    def test_ping_pair_matches_the_other_bindings(self, monkeypatch):
+        seen = connect_kwargs(monkeypatch)
+        assert seen["ping_interval"] == 20
+        assert seen["ping_timeout"] == 10
+
+    def test_event_budget_is_the_shared_ten_seconds(self):
+        """One wait budget for all three bindings (AGENTS §6.1): Go
+        defaultEventTimeout, C# DefaultEventTimeout and the Python default
+        of receive_event are the same 10 s, so a silent event stream is
+        noticed at the same moment everywhere."""
+        assert EVENT_TIMEOUT_SECONDS == 10.0
+        default = inspect.signature(GameApiClient.receive_event).parameters["timeout"].default
+        assert default == EVENT_TIMEOUT_SECONDS, (
+            "receive_event must default to the shared event budget")
+
+
+class TestCanonicalTransport:
+    """AGENTS §6.1: the WebSocket is both the state channel and the action
+    path; HTTP carries join, the state slice and the leaderboard only."""
+
+    def test_submit_action_writes_to_the_socket_and_makes_no_http_request(self):
+        sent = []
+
+        class _FakeWS:
+            @staticmethod
+            async def send(data):
+                sent.append(data)
+
+        client = GameApiClient(base_url="http://localhost:8080", token="t",
+                               player_name="StudentBot")
+        client._ws = _FakeWS()
+        http_calls = []
+        client._http_client.request = lambda *a, **k: http_calls.append(a)
+        try:
+            ok = asyncio.run(client.submit_action(
+                ActionMessage(type="ACTION", turn=3, actions=[Action(type="pass")])))
+        finally:
+            client._http_client.close()
+
+        assert ok
+        assert len(sent) == 1
+        payload = json.loads(sent[0])
+        assert payload == {"type": "ACTION", "turn": 3, "actions": [{"type": "pass"}]}
+        assert not http_calls, "an action was submitted over HTTP (§6.1 allows one action path)"
 
 
 class TestModelSerialization:

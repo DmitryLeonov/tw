@@ -40,10 +40,19 @@ def _sigterm_as_keyboard_interrupt(signum, frame):
 
 
 def load_config(path: str) -> Dict[str, Any]:
-    """Load a JSON config file."""
+    """Load a JSON config file, falling back to the defaults.
+
+    A missing file is not an error: the resolution order is
+    CLI > config file > defaults (§11.4), the Go client returns
+    DefaultConfig() and C# adds the JSON source with optional: true.
+    Python raised FileNotFoundError, so a mistyped --config path killed the
+    process with a traceback before the log file was even opened
+    (audit #187).
+    """
     config_path = Path(path)
     if not config_path.exists():
-        raise FileNotFoundError(f"Config file not found: {path}")
+        logger.warning("config file %s not found — using defaults", path)
+        return {}
     with open(config_path, "r") as f:
         return json.load(f) or {}
 

@@ -46,7 +46,6 @@ func main() {
 	// env-only and config-file paths cannot diverge (audit #65).
 	players := intEnv("MAX_PLAYERS", server.DefaultMaxPlayers)
 	maxTurns := intEnv("MAX_TURNS", 200)
-	turnTimeout := time.Duration(intEnv("TURN_TIMEOUT_SECONDS", 15)) * time.Second
 	// SSE broadcast gap; widened from the config below so the HTTP write
 	// timeout can stay above it (see newHTTPServer).
 	viewerInterval := 5 * time.Second
@@ -100,13 +99,7 @@ func main() {
 		if mt := env("MAX_TURNS", ""); mt != "" {
 			cfg.MaxTurns = intEnv("MAX_TURNS", cfg.MaxTurns)
 		}
-		if tt := env("TURN_TIMEOUT_SECONDS", ""); tt != "" {
-			turnTimeout = time.Duration(intEnv("TURN_TIMEOUT_SECONDS", 15)) * time.Second
-		} else if t := cfg.TurnDelay; t != "" {
-			if d, err := time.ParseDuration(t); err == nil {
-				turnTimeout = d
-			}
-		}
+		turnDelay := resolveTurnDelay(cfg.TurnDelay)
 		if d, err := time.ParseDuration(cfg.ViewerUpdateInterval); err == nil && d > 0 {
 			viewerInterval = d
 		}
@@ -114,7 +107,7 @@ func main() {
 		engine = game.NewEngine(game.Config{
 			MaxPlayers:    cfg.MaxPlayers,
 			MaxTurns:      cfg.MaxTurns,
-			TurnDelay:     turnTimeout,
+			TurnDelay:     turnDelay,
 			Width:         cfg.Width,
 			Height:        cfg.Height,
 			MarkRate:      cfg.MarkRate,
@@ -129,11 +122,12 @@ func main() {
 		cfg := server.DefaultConfig()
 		cfg.MaxPlayers = players
 		cfg.MaxTurns = maxTurns
-		cfg.TurnDelay = turnTimeout.String()
+		turnDelay := resolveTurnDelay(cfg.TurnDelay)
+		cfg.TurnDelay = turnDelay.String()
 		engine = game.NewEngine(game.Config{
 			MaxPlayers:    cfg.MaxPlayers,
 			MaxTurns:      cfg.MaxTurns,
-			TurnDelay:     turnTimeout,
+			TurnDelay:     turnDelay,
 			Width:         cfg.Width,
 			Height:        cfg.Height,
 			MarkRate:      cfg.MarkRate,
@@ -245,6 +239,31 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// defaultTurnDelaySeconds is the turn period used when neither
+// TURN_DELAY_SECONDS nor a usable turn_delay from config.json is available.
+const defaultTurnDelaySeconds = 15
+
+// resolveTurnDelay returns the turn period for this startup:
+// TURN_DELAY_SECONDS (whole seconds) wins over turn_delay from config.json;
+// an unset variable keeps the configured value, a non-positive or unparsable
+// one falls back to defaultTurnDelaySeconds — the same soft validation the
+// other numeric parameters get (twserver/AGENTS §10).
+//
+// The variable used to be called TURN_TIMEOUT_SECONDS. It was renamed together
+// with the pacing fix (audit #200): a turn is now exactly turn_delay long, so
+// the value is the turn period, not a wait ceiling. The old name is not read
+// any more — a script still setting it gets the configured turn_delay, which
+// is why the name is pinned by TestResolveTurnDelay.
+func resolveTurnDelay(cfgTurnDelay string) time.Duration {
+	if v := os.Getenv("TURN_DELAY_SECONDS"); v != "" {
+		return time.Duration(intEnv("TURN_DELAY_SECONDS", defaultTurnDelaySeconds)) * time.Second
+	}
+	if d, err := time.ParseDuration(cfgTurnDelay); err == nil {
+		return d
+	}
+	return defaultTurnDelaySeconds * time.Second
 }
 
 func intEnv(key string, fallback int) int {

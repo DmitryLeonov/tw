@@ -7,8 +7,11 @@ A Go client for the Territory Wars game server. This client connects to the serv
 This client demonstrates how to interact with the Territory Wars game server API using Go. It handles:
 
 - **Player registration** via HTTP POST to `/api/v1/join`
-- **State polling** via HTTP GET to `/api/v1/state`
-- **Action submission** via WebSocket to `/ws`
+- **Game state and actions** over the WebSocket (`websocket_url` from the join
+  response): the server pushes `OBSERVATION` events, the client writes actions
+  back to the same socket
+- **State snapshots** via HTTP GET to `/api/v1/state` — only for recovery, a
+  silent event stream and the final snapshot of a finished match
 - **Leaderboard queries** via HTTP GET to `/api/v1/leaderboard`
 - **Graceful shutdown** on SIGINT/SIGTERM (exit code 0; real errors exit 1)
 
@@ -26,11 +29,13 @@ This client demonstrates how to interact with the Territory Wars game server API
 ├─────────────────────────────────────────────────┤
 │               internal/models                   │
 │  Data types: Observation, Action, Cell,         │
-│  PublicPlayer, ActionMessage, JoinResponse      │
+│  PublicPlayer, ActionMessage, JoinResponse,     │
+│  Event                                          │
 ├─────────────────────────────────────────────────┤
 │                internal/api                     │
-│  HTTP client for state/leaderboard,             │
-│  WebSocket client for action submission         │
+│  HTTP client (join / state / leaderboard) and   │
+│  the WebSocket connection: event read pump +    │
+│  action writes                                  │
 ├─────────────────────────────────────────────────┤
 │             internal/strategy                   │
 │  Strategy interface + SimpleStrategy            │
@@ -38,9 +43,39 @@ This client demonstrates how to interact with the Territory Wars game server API
 ├─────────────────────────────────────────────────┤
 │               internal/game                     │
 │  Game loop: connect → observe → decide →        │
-│  submit → poll → repeat until game over         │
+│  submit → repeat until game over                │
 └─────────────────────────────────────────────────┘
 ```
+
+### How the client talks to the server
+
+The WebSocket is the state channel and the action path; HTTP is used for
+`join`, the state snapshot and the leaderboard.
+
+1. `POST /api/v1/join` → player id, token, `websocket_url`.
+2. WebSocket connect (`/ws?token=…`) → the server immediately sends
+   `CONNECTED` + `OBSERVATION`, and `TURN_RESOLVED` + `OBSERVATION` after every
+   resolved turn.
+3. The loop plays the turn it has just seen: `strategy.Decide(obs)` →
+   `conn.SubmitAction(msg)` over the same socket.
+4. The next turn is playable when an `OBSERVATION` with a higher `turn`
+   arrives. `STILL_ALIVE`, `ACTION_ACCEPTED`, `TURN_RESOLVED` and `ERROR` are
+   ordinary events, not turn signals, and an `OBSERVATION` of a turn that was
+   already played is ignored — the client never sends a second action for the
+   same turn.
+5. If the event stream stays silent for 10 s, the client takes exactly one
+   `GET /api/v1/state` snapshot: a newer turn means the wait is over, the same
+   turn means the match is paused (keep waiting), a failed request means the
+   connection is half-open and the recovery path runs. That 10 s clock is
+   restarted by every event, `STILL_ALIVE` heartbeats included, so a paused
+   match with a live stream takes no snapshot at all.
+6. At the natural end of the match the last `OBSERVATION` already carries
+   `game_over: true` and the final state. The `GAME_OVER` event itself carries no
+   payload, so if the client learns about the end from it, the final snapshot is
+   read over HTTP. After that the client waits for the next game, not exits.
+
+The same scheme is implemented by the Python and C# reference clients
+(`twclients/AGENTS.md` §6.1).
 
 ### Component Responsibilities
 
@@ -49,7 +84,7 @@ This client demonstrates how to interact with the Territory Wars game server API
 | `cmd/client` | CLI entry point, config loading, signal handling |
 | `config` | JSON config parsing with defaults |
 | `models` | JSON-serializable game data types |
-| `api` | HTTP requests and WebSocket connections |
+| `api` | HTTP requests (join / state / leaderboard) and the WebSocket event channel |
 | `strategy` | Decision logic (pluggable) |
 | `game` | Main game loop orchestration |
 
@@ -138,6 +173,9 @@ Edit `config.json`:
 | `logs_dir` | string | `""` (no file) | Directory for `logs_dir/player_name.log` |
 | `strategy` | string | `simple` | Strategy to use (currently: `simple`) |
 | `max_retries` | int | `10` | Maximum WebSocket reconnects before the client exits |
+
+A missing config file is not an error: the client starts with the defaults
+above and logs a warning naming the path (audit #187).
 
 ### CLI Flag Precedence
 
@@ -289,7 +327,12 @@ go build -o bin/twserver ./cmd/server/
 Error: observation failed with status 401: unauthorized
 ```
 
-**Fix**: Your token may have expired or been invalidated. Restart the client.
+**Fix**: Your token was invalidated (the server does that on `StopGame`). The
+client handles this itself: a failed state read is treated as a lost
+connection, so it re-joins for a fresh token and reconnects the WebSocket.
+Restarting is only needed if the join itself is rejected — `match is full`,
+`already registered`, `game already started` — which the client treats as
+fatal and exits.
 
 ### Stale Turn Error
 
@@ -297,11 +340,12 @@ Error: observation failed with status 401: unauthorized
 stale turn: current turn is 5
 ```
 
-**Fix**: The server rejected your action because the turn has already advanced.
-Actions are submitted over WebSocket, so this is reported as a WebSocket `ERROR`
-event, not an HTTP status code. The Go client does not act on `ERROR` events — it
-re-reads the state with `GET /api/v1/state` and submits a fresh action for the
-current turn. This is normal under high latency.
+**Fix**: The server rejected your action because the turn had already advanced.
+Actions are submitted over the WebSocket, so the rejection arrives as a WS
+`ERROR` event; the client logs it and waits for the `OBSERVATION` of the next
+turn — it never sends a second action for a turn it has already played, which
+the engine would reject with `action already submitted for this turn`. This is
+normal under high latency.
 
 ### Strategy Not Found
 

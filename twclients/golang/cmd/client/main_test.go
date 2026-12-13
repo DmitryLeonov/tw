@@ -131,6 +131,39 @@ func TestRunExitsOneOnMalformedConfig(t *testing.T) {
 	}
 }
 
+// TestRunMissingConfigUsesDefaultsAndSaysSo (audit #187): config.Load falls
+// back to the defaults for an absent file (as the C# client does), but said
+// nothing — an operator who typed --config wron.json silently got the
+// default server, name and timeouts. The client must keep running and say
+// which file it could not read.
+func TestRunMissingConfigUsesDefaultsAndSaysSo(t *testing.T) {
+	// Join answers 409 so run() returns quickly; the point is that it got
+	// as far as the join, i.e. the missing file did not abort the startup.
+	srv := mockGameServer(t, http.StatusConflict)
+	missing := filepath.Join(t.TempDir(), "absent.json")
+
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	code := run(context.Background(), []string{"--config", missing, "--server", srv.URL})
+	os.Stdout = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1 from the join rejection", code)
+	}
+	if !strings.Contains(string(out), "config file not found") {
+		t.Errorf("missing config not reported, stdout=%q", string(out))
+	}
+	if !strings.Contains(string(out), "absent.json") {
+		t.Errorf("warning does not name the file, stdout=%q", string(out))
+	}
+}
+
 // TestSetupLoggerLevelParity (audit #147, AGENTS §11): the shared log_level
 // key must accept the same values in Go and Python — DEBUG, INFO, WARN,
 // WARNING, ERROR. The old setupLogger knew only DEBUG/WARN/ERROR, so the

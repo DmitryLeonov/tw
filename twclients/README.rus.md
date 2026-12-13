@@ -8,9 +8,9 @@
 
 - Подключается к серверу по HTTP API и WebSocket
 - Регистрирует игрока и получает токен сессии
-- Получает состояние игры (Observation)
+- Получает состояние игры (Observation) событиями WebSocket
 - Отправляет действия (Actions) через WebSocket
-- Работает автономно до завершения матча
+- Работает автономно: после окончания матча ждёт следующую игру
 
 ## Общая архитектура
 
@@ -18,14 +18,37 @@
 
 | Компонент | Описание |
 |-----------|----------|
-| **HTTP Client** | Взаимодействие с REST API (регистрация, получение состояния) |
-| **WebSocket Client** | Отправка действий и получение событий в реальном времени |
+| **HTTP Client** | REST API: `join`, снимок состояния, `leaderboard` |
+| **WebSocket Client** | Канал состояния (события сервера) и отправка действий |
 | **API Models** | Структуры данных, соответствующие контракту сервера |
 | **Game Agent** | Алгоритм принятия решений (Strategy) |
 | **Game Loop** | Основной игровой цикл: observe → decide → submit → repeat |
 | **Configuration** | Параметры подключения, имя игрока, таймауты |
 | **Logging** | Информирование о ходе игры |
 | **Error Handling** | Обработка сетевых ошибок, таймаутов, некорректных ответов |
+
+## Как клиент общается с сервером
+
+Все три клиента используют одну схему (спецификация — `AGENTS.md` §6.1):
+
+| Канал | Назначение |
+|-------|-----------|
+| WebSocket | состояние (события сервера) и действия |
+| HTTP | `join`, снимок состояния, `leaderboard` |
+
+- Сразу после WebSocket-хендшейка сервер присылает `CONNECTED` + `OBSERVATION`,
+  а после каждого разрешённого хода — `TURN_RESOLVED` + `OBSERVATION`.
+- Ход играется, когда пришёл `OBSERVATION` с номером больше уже сыгранного.
+  `STILL_ALIVE`, `ACTION_ACCEPTED`, `TURN_RESOLVED` и `ERROR` — обычные события,
+  а не сигналы хода, и второе действие для того же хода не отправляется.
+- Если 10 с не приходит ни одно событие, берётся ровно один снимок
+  `GET /api/v1/state` — это запасной путь, а не опрос по таймеру. Любое событие,
+  включая heartbeat `STILL_ALIVE`, перезапускает этот отсчёт, поэтому матч на
+  паузе с живым потоком состояние по HTTP не читает.
+- При естественном конце матча последний `OBSERVATION` уже несёт
+  `game_over: true` и финальное состояние; событие `GAME_OVER` полезной нагрузки
+  не несёт, поэтому клиент, узнавший о конце из него, читает финальный снимок
+  через HTTP. После этого клиент ждёт следующую игру, а не выходит.
 
 ## HTTP-протокол
 
@@ -330,13 +353,18 @@ ERROR: Failed to connect to server: Connection refused
 ```
 ERROR: Unauthorized — invalid token
 ```
-**Решение:** Токен истёк или неверный. Перезапустите клиента.
+**Решение:** Ничего не нужно — клиент справляется сам: проверяет токен через
+HTTP, делает re-join за новым и переподключает WebSocket. Такое бывает после
+`POST /api/v1/stop`, который инвалидирует все токены.
 
 ### Stale turn
 ```
-ERROR: Stale turn: current turn is 5
+ERROR server rejected action message="stale turn: current turn is 5" turn=5
 ```
-**Решение:** Клиент отправляет действие для старого хода. Проверьте синхронизацию.
+**Решение:** Действие дошло до сервера уже после того, как его ход разрешился,
+поэтому ход потерян. Это строка журнала, а не сбой: цикл продолжает ждать
+следующий `OBSERVATION` и никогда не отправляет повторное действие для того же
+хода.
 
 ### Not enough energy
 ```
@@ -372,7 +400,9 @@ cd twclients/golang
 ./bin/twclient --server http://localhost:8080 --name "GoBot"
 ```
 
-Все три клиента должны зарегистрироваться, получать состояние игры, отправлять действия и дождаться завершения матча.
+Все три клиента должны зарегистрироваться, получать состояние игры событиями
+WebSocket, отправлять действия, напечатать финальный снимок после окончания
+матча и затем дождаться следующей игры.
 
 ## Структура репозитория
 
@@ -382,7 +412,9 @@ twclients/
 ├── README.rus.md                # Русская версия (этот файл)
 ├── python/
 │   ├── README.md
+│   ├── README.rus.md
 │   ├── pyproject.toml
+│   ├── uv.lock
 │   ├── config.json
 │   ├── main.py
 │   ├── client/
@@ -391,18 +423,23 @@ twclients/
 │   │   ├── models.py
 │   │   ├── strategy.py
 │   │   └── game_loop.py
-│   └── tests/
-│       ├── test_models.py
-│       ├── test_strategy.py
-│       ├── test_game_loop.py
-│       └── test_api.py
+│   ├── tests/
+│   │   ├── test_models.py
+│   │   ├── test_strategy.py
+│   │   ├── test_game_loop.py
+│   │   ├── test_api.py
+│   │   ├── test_config.py
+│   │   └── test_main_interrupt.py
+│   └── run.sh / run.cmd
 ├── csharp/
 │   ├── README.md
+│   ├── README.rus.md
 │   ├── TerritoryWars.Client.csproj
 │   ├── config.json
 │   ├── Program.cs
 │   ├── Logger.cs
 │   ├── Config.cs
+│   ├── ShutdownSignals.cs
 │   ├── Models/
 │   │   ├── Observation.cs
 │   │   ├── Cell.cs
@@ -413,32 +450,40 @@ twclients/
 │   │   ├── ServerEvent.cs
 │   │   └── Result.cs
 │   ├── Api/
-│   │   └── GameApiClient.cs
+│   │   ├── GameApiClient.cs
+│   │   └── WebSocketConnection.cs
 │   ├── Strategy/
 │   │   ├── IGameStrategy.cs
 │   │   └── SimpleStrategy.cs
 │   ├── Game/
 │   │   └── GameLoop.cs
+│   ├── build.sh / build.cmd
+│   ├── run.sh / run.cmd
 │   └── Tests/
 │       ├── TerritoryWars.Client.Tests.csproj
 │       ├── StrategyTests.cs
 │       ├── ConfigTests.cs
 │       ├── JoinTests.cs
 │       ├── GameLoopTests.cs
-│       ├── ActionResponseTests.cs
+│       ├── WebSocketLivenessTests.cs
 │       ├── WebSocketConnectionTests.cs
 │       ├── ActionSerializationTests.cs
+│       ├── ModelSerializationTests.cs
 │       ├── SignalTests.cs
 │       └── ProjectHygieneTests.cs
 └── golang/
     ├── README.md
+    ├── README.rus.md
     ├── go.mod
     ├── go.sum
     ├── config.json
+    ├── build.sh / build.cmd
+    ├── run.sh / run.cmd
     ├── cmd/client/main.go
     └── internal/
         ├── api/
-        │   └── client.go
+        │   ├── client.go
+        │   └── ws.go
         ├── models/
         │   └── models.go
         ├── strategy/
@@ -453,7 +498,8 @@ twclients/
 ## Совместимость
 
 Все три клиента:
-- Используют один и тот же HTTP-протокол
+- Используют один и тот же HTTP-протокол и одну схему взаимодействия
+  (спецификация — `AGENTS.md` §6.1)
 - Имеют одинаковые JSON-поля и типы данных
 - Работают с одним сервером без изменений
 - Поддерживают кроссплатформенный запуск (Windows, Linux, macOS)

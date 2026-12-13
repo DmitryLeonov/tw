@@ -127,3 +127,57 @@ func TestRenderSnapshotHTML(t *testing.T) {
 		t.Errorf("embedded snapshot payload is not valid JSON: %v", err)
 	}
 }
+
+// TestRenderSnapshotHTML_ScriptTokensCannotComeFromData (audit #178): the
+// "</" → "<\/" replacement covered the closing tag only. Inside a <script>
+// element the HTML tokenizer first walks the "script data escaped" states:
+// a "<!--" followed by "<script" switches it to the double-escaped state,
+// where "</script>" is data rather than the end of the element. The page's
+// own script block was then swallowed into the snapshot data block and the
+// saved match opened as a blank field — the operator lost the visual record
+// of the match. Encoder-side HTML escaping (\u003c) removes every raw "<"
+// from the payload, so neither form can appear.
+func TestRenderSnapshotHTML_ScriptTokensCannotComeFromData(t *testing.T) {
+	page, err := viewerFS.ReadFile("viewer.html")
+	if err != nil {
+		t.Fatalf("read embedded page: %v", err)
+	}
+	const hostile = `a<!--b<script>alert(1)</script>c`
+	state := map[string]interface{}{
+		"players": []map[string]interface{}{{"id": "p01", "name": hostile}},
+	}
+
+	out, err := renderSnapshotHTML(state, nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if want, n := bytes.Count(page, []byte("<script"))+1, bytes.Count(out, []byte("<script")); n != want {
+		t.Errorf("player name contributed script tokens: %d opening script tags, want %d", n, want)
+	}
+	if want, n := bytes.Count(page, []byte("</script"))+1, bytes.Count(out, []byte("</script")); n != want {
+		t.Errorf("player name contributed closing script tags: %d, want %d", n, want)
+	}
+
+	// Escaping must be lossless: the payload still decodes to the name.
+	start := bytes.Index(out, []byte("window.SNAPSHOT = "))
+	if start < 0 {
+		t.Fatal("snapshot payload not found")
+	}
+	end := bytes.Index(out[start:], []byte(";\n"))
+	if end < 0 {
+		t.Fatal("snapshot payload is unterminated")
+	}
+	var decoded struct {
+		State struct {
+			Players []struct {
+				Name string `json:"name"`
+			} `json:"players"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(out[start+len("window.SNAPSHOT = "):start+end], &decoded); err != nil {
+		t.Fatalf("embedded snapshot payload is not valid JSON: %v", err)
+	}
+	if len(decoded.State.Players) != 1 || decoded.State.Players[0].Name != hostile {
+		t.Errorf("hostile name did not survive the escaping round trip: %+v", decoded.State.Players)
+	}
+}

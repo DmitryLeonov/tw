@@ -54,6 +54,14 @@ var maxRetries = cfg.MaxRetries;
 // Initialize dual writer for Console + log file
 Logger.Init(cfg.LogFilePath);
 
+// A missing config file is not an error — the JSON source is optional and
+// the defaults apply (AGENTS §11.4, same rule as the Go client). Reported
+// after the dual writer opens so the notice reaches the log file as well:
+// a mistyped --config path used to change server, name and timeouts
+// without any trace (audit #187).
+if (!System.IO.File.Exists(configPath))
+    Logger.WriteLine($"[CONFIG] Warning: config file {configPath} not found — using defaults.");
+
 Logger.WriteLine($"[CONFIG] Server: {baseUrl}");
 Logger.WriteLine($"[CONFIG] Player: {name}");
 Logger.WriteLine($"[CONFIG] Strategy: {strategyName}");
@@ -115,7 +123,7 @@ try
         $"{baseUrl}/api/v1/join", joinContent, cts.Token);
     var joinBody = await joinResponse.Content.ReadAsStringAsync(cts.Token);
     joinResult = GameApiClient.ParseJoinResponse(
-        (int)joinResponse.StatusCode, joinResponse.IsSuccessStatusCode, joinBody);
+        (int)joinResponse.StatusCode, joinBody);
 }
 catch (OperationCanceledException) when (!cts.IsCancellationRequested)
 {
@@ -155,10 +163,10 @@ var apiClient = new GameApiClient(
 var exitCode = 0;
 try
 {
-    // Connect WebSocket
-    await apiClient.ConnectWebSocketAsync(cts.Token);
-
-    // Create and run game loop
+    // The game loop establishes the WebSocket itself: the state channel is
+    // created by the loop and re-created on every reconnect, so the first
+    // observation arrives on it exactly like every later one (§6.1). Dialing
+    // it here as well used to leave the loop's first state read on HTTP.
     var gameLoop = new GameLoop(apiClient, strategy, maxRetries);
     await gameLoop.RunAsync(cts.Token);
 }

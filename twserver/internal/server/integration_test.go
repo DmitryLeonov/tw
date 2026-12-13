@@ -1022,3 +1022,82 @@ func TestIntegration_GameOverDeliveredOverWebSocket(t *testing.T) {
 		t.Errorf("connection ended without a close frame: %v", readErr)
 	}
 }
+
+// TestWS_RejectedAfterNaturalGameOver (audit #177): a match that ends
+// naturally keeps its players and tokens alive until the operator stops it
+// (StopGame is what invalidates them), but its event loop has already
+// returned. A reconnect in that window used to be accepted: the client got
+// CONNECTED + OBSERVATION, submitted an action and waited forever for a
+// verdict — the inbound queue had no reader. Worse, the per-player pending
+// counter never dropped, so a persistent client was eventually answered
+// "too many pending actions" for a game that is simply over. The handshake
+// is now refused with 409, the same way /join is refused after the start;
+// the client's state check (twclients/AGENTS §13.2) reads game_over from
+// /state and stops cleanly.
+func TestWS_RejectedAfterNaturalGameOver(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+	defer srv.Shutdown()
+	ts := httptest.NewServer(testMux(srv))
+	defer ts.Close()
+
+	_, token := joinPlayer(t, ts, "Survivor")
+	startGame(t, ts)
+
+	// The match ends on its own: max_turns=1, nobody acts.
+	deadline := time.Now().Add(5 * time.Second)
+	for !engine.IsGameOver() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !engine.IsGameOver() {
+		t.Fatal("match never ended naturally")
+	}
+
+	// The token is still valid — only StopGame invalidates tokens and the
+	// operator has not stopped the match — so the game-over guard is the
+	// only thing that can refuse this dial.
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?token=" + token
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("WebSocket accepted after the match ended — its actions would be swallowed without a verdict")
+	}
+	if resp == nil {
+		t.Fatalf("reconnect after game over: no HTTP response: %v", err)
+	}
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("reconnect after game over: expected 409, got %d", resp.StatusCode)
+	}
+
+	// The HTTP state check the client runs on a failed handshake still
+	// answers and reports the finished match.
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	sresp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("state after game over: expected 200, got %d", sresp.StatusCode)
+	}
+	var st struct {
+		GameOver bool `json:"game_over"`
+	}
+	if err := json.NewDecoder(sresp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.GameOver {
+		t.Error("state must report game_over=true in the window before the stop")
+	}
+}

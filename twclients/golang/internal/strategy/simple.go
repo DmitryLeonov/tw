@@ -10,7 +10,9 @@ import (
 // SimpleStrategy implements a basic heuristic-based decision loop.
 //
 // Priority order:
-//  1. Attack an adjacent enemy cell (if energy >= 2 and weakest cell health > 3).
+//  1. Attack the first adjacent enemy cell found (if energy >= 2 and weakest
+//     cell health > 3) — same target-choice rule as the server simpleBot and
+//     the Python/C# reference strategies (AGENTS §18.3).
 //  2. Expand into an adjacent neutral cell (if energy >= 1).
 //  3. Fortify the weakest owned cell (if energy >= 2).
 //  4. Pass.
@@ -87,13 +89,13 @@ func (s *SimpleStrategy) Decide(obs *models.Observation) *models.Action {
 	// Find adjacent enemy cells (attack candidates).
 	attackTargets := s.findAdjacentEnemyCells(obs, playerID, cellsByCoord)
 	if len(attackTargets) > 0 && obs.Energy >= 2 {
-		// Pick the weakest adjacent enemy cell to attack.
+		// Attack the FIRST adjacent enemy found, not the weakest one: the
+		// server simpleBot takes AttackTargets[0] ("always picks the first
+		// available target") and the Python/C# reference strategies take the
+		// first enemy their scan finds. Picking by health here would make
+		// the Go client play differently from the other references
+		// (AGENTS §18.3, audit #184).
 		target := attackTargets[0]
-		for _, c := range attackTargets[1:] {
-			if c.Health < target.Health {
-				target = c
-			}
-		}
 		s.logger.Info("deciding attack", "turn", obs.Turn, "x", target.X, "y", target.Y, "health", target.Health)
 		return &models.Action{Type: "attack", Target: &models.Point{X: target.X, Y: target.Y}}
 	}

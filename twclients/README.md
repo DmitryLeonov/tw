@@ -8,9 +8,9 @@ These clients provide students with a working foundation for developing their ow
 
 - Connects to the server via HTTP API and WebSocket
 - Registers a player and receives a session token
-- Receives game state (Observation)
+- Receives game state (Observation) as WebSocket events
 - Sends actions (Actions) via WebSocket
-- Runs autonomously until the match ends
+- Runs autonomously: after the match ends it waits for the next game
 
 ## General Architecture
 
@@ -18,14 +18,37 @@ Each client consists of the same logical components:
 
 | Component | Description |
 |-----------|-------------|
-| **HTTP Client** | REST API interaction (registration, state polling) |
-| **WebSocket Client** | Action submission and real-time event reception |
+| **HTTP Client** | REST API: `join`, state snapshot, `leaderboard` |
+| **WebSocket Client** | State channel (server events) and action submission |
 | **API Models** | Data structures matching the server contract |
 | **Game Agent** | Decision-making algorithm (Strategy) |
 | **Game Loop** | Main game loop: observe → decide → submit → repeat |
 | **Configuration** | Connection parameters, player name, timeouts |
 | **Logging** | Game progress reporting |
 | **Error Handling** | Network errors, timeouts, invalid responses |
+
+## How the client talks to the server
+
+All three clients use the same scheme (the specification is `AGENTS.md` §6.1):
+
+| Channel | Purpose |
+|---------|---------|
+| WebSocket | state (server events) and actions |
+| HTTP | `join`, state snapshot, `leaderboard` |
+
+- The server pushes `CONNECTED` + `OBSERVATION` right after the WebSocket
+  handshake and `TURN_RESOLVED` + `OBSERVATION` after every resolved turn.
+- A turn is played when an `OBSERVATION` with a higher `turn` arrives.
+  `STILL_ALIVE`, `ACTION_ACCEPTED`, `TURN_RESOLVED` and `ERROR` are ordinary
+  events, not turn signals, and a second action for the same turn is never sent.
+- If no event arrives for 10 s, exactly one `GET /api/v1/state` snapshot is
+  taken — the fallback, not a polling loop. Every event, `STILL_ALIVE`
+  heartbeats included, restarts that clock, so a paused match with a live event
+  stream never reads state over HTTP.
+- At the natural end of the match the last `OBSERVATION` already carries
+  `game_over: true` and the final state; the `GAME_OVER` event itself carries no
+  payload, so a client that learns about the end from it reads the final snapshot
+  over HTTP. After that the client waits for the next game instead of exiting.
 
 ## HTTP Protocol
 
@@ -46,6 +69,10 @@ Authorization: Bearer TOKEN
 
 Response: Observation JSON
 ```
+
+Used for the one snapshot taken when the event stream goes silent, the final
+snapshot when the end arrives as a payload-less `GAME_OVER`, and the wait for the
+next game — not as a per-turn poll.
 
 ### Get Leaderboard
 ```
@@ -328,13 +355,17 @@ ERROR: Failed to connect to server: Connection refused
 ```
 ERROR: Unauthorized — invalid token
 ```
-**Fix:** Token expired or invalid. Restart the client.
+**Fix:** Nothing to do — the client notices this itself: it checks the token over
+HTTP, re-joins for a new one and reconnects the WebSocket. It only happens after
+`POST /api/v1/stop`, which invalidates every token.
 
 ### Stale turn
 ```
-ERROR: Stale turn: current turn is 5
+ERROR server rejected action message="stale turn: current turn is 5" turn=5
 ```
-**Fix:** Client sends action for an old turn. Check synchronization.
+**Fix:** The action reached the server after its turn had already resolved, so
+the turn is lost. This is a log line, not a failure: the loop keeps waiting for
+the next `OBSERVATION` and never resubmits for the same turn.
 
 ### Not enough energy
 ```
@@ -370,7 +401,9 @@ cd twclients/golang
 ./bin/twclient --server http://localhost:8080 --name "GoBot"
 ```
 
-All three clients should register, receive game state, send actions, and wait for the match to end.
+All three clients should register, receive the game state as WebSocket events,
+send actions, print the final snapshot when the match ends and then wait for the
+next game.
 
 ## Repository Structure
 
@@ -380,7 +413,9 @@ twclients/
 ├── README.rus.md                # Russian version
 ├── python/
 │   ├── README.md
+│   ├── README.rus.md
 │   ├── pyproject.toml
+│   ├── uv.lock
 │   ├── config.json
 │   ├── main.py
 │   ├── client/
@@ -389,18 +424,23 @@ twclients/
 │   │   ├── models.py
 │   │   ├── strategy.py
 │   │   └── game_loop.py
-│   └── tests/
-│       ├── test_models.py
-│       ├── test_strategy.py
-│       ├── test_game_loop.py
-│       └── test_api.py
+│   ├── tests/
+│   │   ├── test_models.py
+│   │   ├── test_strategy.py
+│   │   ├── test_game_loop.py
+│   │   ├── test_api.py
+│   │   ├── test_config.py
+│   │   └── test_main_interrupt.py
+│   └── run.sh / run.cmd
 ├── csharp/
 │   ├── README.md
+│   ├── README.rus.md
 │   ├── TerritoryWars.Client.csproj
 │   ├── config.json
 │   ├── Program.cs
 │   ├── Logger.cs
 │   ├── Config.cs
+│   ├── ShutdownSignals.cs
 │   ├── Models/
 │   │   ├── Observation.cs
 │   │   ├── Cell.cs
@@ -411,32 +451,40 @@ twclients/
 │   │   ├── ServerEvent.cs
 │   │   └── Result.cs
 │   ├── Api/
-│   │   └── GameApiClient.cs
+│   │   ├── GameApiClient.cs
+│   │   └── WebSocketConnection.cs
 │   ├── Strategy/
 │   │   ├── IGameStrategy.cs
 │   │   └── SimpleStrategy.cs
 │   ├── Game/
 │   │   └── GameLoop.cs
+│   ├── build.sh / build.cmd
+│   ├── run.sh / run.cmd
 │   └── Tests/
 │       ├── TerritoryWars.Client.Tests.csproj
 │       ├── StrategyTests.cs
 │       ├── ConfigTests.cs
 │       ├── JoinTests.cs
 │       ├── GameLoopTests.cs
-│       ├── ActionResponseTests.cs
+│       ├── WebSocketLivenessTests.cs
 │       ├── WebSocketConnectionTests.cs
 │       ├── ActionSerializationTests.cs
+│       ├── ModelSerializationTests.cs
 │       ├── SignalTests.cs
 │       └── ProjectHygieneTests.cs
 └── golang/
     ├── README.md
+    ├── README.rus.md
     ├── go.mod
     ├── go.sum
     ├── config.json
+    ├── build.sh / build.cmd
+    ├── run.sh / run.cmd
     ├── cmd/client/main.go
     └── internal/
         ├── api/
-        │   └── client.go
+        │   ├── client.go
+        │   └── ws.go
         ├── models/
         │   └── models.go
         ├── strategy/
@@ -451,7 +499,8 @@ twclients/
 ## Compatibility
 
 All three clients:
-- Use the same HTTP protocol
+- Use the same HTTP protocol and the same interaction scheme
+  (specification — `AGENTS.md` §6.1)
 - Have identical JSON fields and data types
 - Work with one server without changes
 - Support cross-platform launch (Windows, Linux, macOS)

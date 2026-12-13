@@ -1,4 +1,8 @@
 @echo off
+rem Usage: run.cmd [--name NAME] [--config PATH] [--strategy STRATEGY]
+rem
+rem Same option set as run.sh (twclients/AGENTS §17.1, audit #193); the
+rem client itself accepts more flags - run it directly, see README.
 cd /d "%~dp0"
 echo === Starting Territory Wars C# client ===
 set NAME=CSharpClient

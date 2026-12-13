@@ -629,29 +629,11 @@ mainLoop:
 				Turn: result.Turn,
 			})
 
-			// Check if turn was resolved immediately (all players submitted).
-			// If so, handle it inline.
-			engineTurn, _ := rm.engine.TurnSignal()
-			if engineTurn > currentTurn {
-				resolvedTurn := currentTurn
-				if resolvedTurn > lastResolvedTurn {
-					rm.broadcastResolvedTurn(resolvedTurn)
-					lastResolvedTurn = resolvedTurn
-				}
-
-				if rm.engine.IsGameOver() {
-					rm.broadcastGameOver()
-					rm.cleanupAll()
-					return
-				}
-
-				// Get the next turn's signal channel.
-				currentTurn, signalCh = rm.engine.TurnSignal()
-				turnSignal = signalCh
-
-				// Start timeout for the new turn.
-				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
-			}
+			// Deliberately no "did the last action resolve the turn?" check
+			// here: a turn is resolved only when its TurnDelay deadline fires
+			// (case <-timeoutCh below). turn_delay is the turn period, so the
+			// participant that submits first does not accelerate the match and
+			// the others keep their whole window (audit #200).
 
 		case _, ok := <-turnSignal:
 			// The engine signals resolution by CLOSING the channel, so a
@@ -691,8 +673,12 @@ mainLoop:
 				// Start timeout for the new turn.
 				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
 			} else {
-				// Not resolved — re-arm the timer.
-				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
+				// The deadline fired before the turn had lived its window:
+				// the engine round clock can start later than this timer
+				// (Engine.Join restarts it for the first participant).
+				// Re-arm for the remainder — a full TurnDelay here would
+				// stretch the turn to up to two TurnDelays.
+				timeoutCh = rm.armTurnTimer(rm.engine.RemainingTurnWindow())
 			}
 
 		case <-heartbeat.C:
@@ -879,8 +865,14 @@ func (rm *RoundManager) PrintResults() error {
 // cannot race the game over/stop saves inside uniqueResultsPath
 // (audit #151). When the match was already recorded (by this command or
 // the game over/stop path) only the table is printed again.
+//
+// Only a finished match is recorded (audit #181): resultsSaved is
+// match-scoped, so a `results` press during the match used to claim the
+// flag with a partial table and the real end-of-match record was never
+// written — the results directory then held one file saying
+// "Game over: no". The table itself stays available at any time.
 func (rm *RoundManager) ShowResults() {
-	if rm.recordResults() {
+	if rm.engine.IsGameOver() && rm.recordResults() {
 		return // claimed the save: PrintResults already printed the table
 	}
 	if text, ok := rm.resultsText(); ok {
@@ -1080,6 +1072,18 @@ func (rm *RoundManager) Restart() {
 func (rm *RoundManager) Shutdown() {
 	rm.cancelLoopContext()
 	rm.wg.Wait()
+}
+
+// ClearPause drops a pause left over from the registration window so a new
+// match always starts running. Pause is match-scoped (audit #82): Restart
+// performs the same reset when the previous match is torn down, but a
+// `pause` pressed while the server waits for the first start had no reset —
+// the event loop entered the match already paused, froze before turn 0 and
+// waited for a Resume nobody knew to send (audit #176).
+func (rm *RoundManager) ClearPause() {
+	rm.mu.Lock()
+	rm.paused = false
+	rm.mu.Unlock()
 }
 
 // Pause stops the event loop from processing actions and advancing turns.

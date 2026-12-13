@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -84,6 +85,35 @@ func TestJoinRejectionCarriesServerBody(t *testing.T) {
 // TestJoinInvalidJSONFails: a 201 with a malformed body must surface as
 // a decode error, not a silently empty JoinResponse (empty token would
 // turn every later call into a confusing 401).
+func TestJoinAcceptsOnlyDocumentedSuccessCodes(t *testing.T) {
+	// api-spec §3 fixes the success set as 200/201. The client used to
+	// require 201 exactly, so a 200 (e.g. rewritten by a proxy) failed the
+	// handshake while Python accepted it (audit #196).
+	for _, tc := range []struct {
+		status    int
+		wantError bool
+	}{
+		{http.StatusOK, false},
+		{http.StatusCreated, false},
+		{http.StatusAccepted, true},
+		{http.StatusNoContent, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			io.WriteString(w, `{"player_id":"p01","token":"abc123","websocket_url":"/ws"}`)
+		}))
+
+		_, err := New(srv.URL, "").Join(context.Background(), "Alice")
+		gotError := err != nil
+		if gotError != tc.wantError {
+			t.Errorf("status %d: error=%v, want error=%v", tc.status, err, tc.wantError)
+		}
+		if tc.wantError && err != nil && !strings.Contains(err.Error(), fmt.Sprintf("join failed with status %d", tc.status)) {
+			t.Errorf("status %d: error lacks the code: %v", tc.status, err)
+		}
+		srv.Close()
+	}
+}
 func TestJoinInvalidJSONFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)

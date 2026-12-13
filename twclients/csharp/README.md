@@ -4,35 +4,70 @@ A C# client for the Territory Wars game server, implementing an AI bot that play
 
 ## Purpose
 
-This client connects to a Territory Wars game server, polls game state observations over HTTP, and submits strategic actions over WebSocket. It demonstrates how to build an AI agent for the game using C# and .NET 10.
+This client connects to a Territory Wars game server, receives game state as
+WebSocket events, and submits strategic actions over the same socket. It
+demonstrates how to build an AI agent for the game using C# and .NET 10.
 
 ## Architecture
 
 ```
 ┌─────────────────────────────────────────────────┐
-│                    Program.cs                    │
-│  (Entry point, CLI args, registration, loop)    │
+│                   Program.cs                    │
+│  Entry point: CLI args, config, join, Ctrl+C    │
 ├─────────────────────────────────────────────────┤
-│                  GameLoop.cs                     │
-│  (Game loop: poll → decide → submit via WS)    │
-├──────────────┬──────────────────────────────────┤
-│  Api/        │  Strategy/                        │
-│ GameApiClient│ IGameStrategy (interface)         │
-│              │ SimpleStrategy (default impl)     │
-├──────────────┴──────────────────────────────────┤
-│                  Models/                         │
-│  Observation, Cell, PublicPlayer, Action, etc.  │
+│                   GameLoop.cs                   │
+│  observe → decide → submit → wait for the next  │
+│  OBSERVATION; one HTTP slice when events stall  │
+├───────────────┬─────────────────────────────────┤
+│ Api/          │ Strategy/                       │
+│ GameApiClient │ IGameStrategy (interface)       │
+│  (HTTP)       │ SimpleStrategy (default impl)   │
+│ WebSocket     │                                 │
+│ Connection    │                                 │
+├───────────────┴─────────────────────────────────┤
+│                     Models/                     │
+│  Observation, Cell, PublicPlayer, Action,       │
+│  ActionMessage, JoinResponse, ServerEvent       │
 ├─────────────────────────────────────────────────┤
-│                  Tests/                          │
-│  StrategyTests (xUnit project, dotnet test)     │
+│                     Tests/                      │
+│  xUnit project — dotnet test Tests/             │
 └─────────────────────────────────────────────────┘
 ```
 
+### How the client talks to the server
+
+The WebSocket is the state channel and the action path; HTTP is used for
+`join`, the state snapshot and the leaderboard.
+
+1. `POST /api/v1/join` → player id, token, `websocket_url`.
+2. WebSocket connect (`/ws?token=…`) → the server immediately sends
+   `CONNECTED` + `OBSERVATION`, and `TURN_RESOLVED` + `OBSERVATION` after every
+   resolved turn.
+3. The loop plays the turn it has just seen: `strategy.Decide(obs)` →
+   `conn.SubmitActionAsync(message)` over the same socket.
+4. The next turn is playable when an `OBSERVATION` with a higher `turn`
+   arrives. `STILL_ALIVE`, `ACTION_ACCEPTED`, `TURN_RESOLVED` and `ERROR` are
+   ordinary events, not turn signals, and an `OBSERVATION` of a turn that was
+   already played is ignored — the client never sends a second action for the
+   same turn.
+5. If the event stream stays silent for 10 s, the client takes exactly one
+   `GET /api/v1/state` snapshot: a newer turn means the wait is over, the same
+   turn means the match is paused (keep waiting), a failed request means the
+   connection is half-open and the recovery path runs.
+6. At the natural end of the match the last `OBSERVATION` already carries
+   `game_over: true` and the final state. The `GAME_OVER` event itself carries no
+   payload, so if the client learns about the end from it, the final snapshot is
+   read over HTTP. After that the client waits for the next game, not exits.
+
+The same scheme is implemented by the Go and Python reference clients
+(`twclients/AGENTS.md` §6.1).
+
 ### Key Components
 
-- **Program.cs** — Entry point. Parses CLI arguments, loads config, registers the player, connects WebSocket, and starts the game loop with Ctrl+C handling.
-- **GameLoop.cs** — Core game loop. Polls observations over HTTP, delegates to the strategy, submits actions over WebSocket, and waits for the server response (`ACTION_ACCEPTED` / `ERROR`).
-- **GameApiClient.cs** — HTTP and WebSocket client. Handles registration, action submission, and WebSocket connection management.
+- **Program.cs** — Entry point. Parses CLI arguments, loads config, registers the player and starts the game loop with Ctrl+C handling; the loop owns the WebSocket.
+- **GameLoop.cs** — Core game loop. Waits for the `OBSERVATION` of a new turn, delegates to the strategy, submits the action over the WebSocket, reconnects on a lost connection and waits for the next game after game over.
+- **GameApiClient.cs** — HTTP client: registration (`join`), state snapshot, leaderboard. Actions are not sent over HTTP.
+- **WebSocketConnection.cs** — WebSocket connection: a read pump decodes server events into a bounded channel (64 events, oldest dropped) and a per-read deadline detects a silent peer; `SubmitActionAsync` writes actions to the same socket.
 - **Logger.cs** — Dual writer: every log line goes to the console and, when `LogsDir` is set, to `logs_dir/player_name.log`.
 - **IGameStrategy.cs** — Strategy interface. Defines how a bot decides its action each turn.
 - **SimpleStrategy.cs** — Default strategy: defensive mode when the weakest owned cell has health ≤ 3 (fortify → expand → pass), otherwise attack → expand → fortify → pass.
@@ -73,6 +108,10 @@ dotnet run -- --config config.json
 # Specify strategy
 dotnet run -- --strategy Simple
 ```
+
+`run.sh` / `run.cmd` launch the published DLL (build it with `build.sh` /
+`build.cmd`) and accept the same option set: `--name`, `--config`, `--strategy`;
+an unknown option is an error with the Usage line (audit #193).
 
 ### Run All Clients (Go + Python + C#)
 
@@ -151,6 +190,10 @@ dotnet run -- --config config.json
 | `Strategy`           | string  | Strategy to use (`Simple`)           | `Simple`            |
 
 Note: the C# client has no log level setting — every message is written to the console and to the log file.
+
+The config file is optional: if the path given by `--config` does not exist, the
+client keeps the defaults above and writes a `[CONFIG] Warning` line to the log
+(audit #187).
 
 ### Environment Variables
 
@@ -266,8 +309,11 @@ dotnet run -- --strategy my_strategy
 ### Connection Refused
 
 ```
-WebSocket connection failed: Connection refused
+[AUTH] Registration failed: Connection refused (localhost:8080)
 ```
+
+The client registers over HTTP before it opens the WebSocket, so a server that
+is not running fails at `join`.
 
 - Verify the server is running: `curl http://localhost:8080/health`
 - Check the `ServerUrl` in your config matches the server address.
@@ -279,8 +325,11 @@ WebSocket connection failed: Connection refused
 HTTP 401 Unauthorized
 ```
 
-- Your token may have expired. Restart the client to re-register.
-- Verify the server is accepting new players.
+- Your token was invalidated (the server does that on `StopGame`). The client
+  handles this itself: it checks the token over HTTP, re-joins for a new one and
+  reconnects the WebSocket.
+- Verify the server is accepting new players — `match is full` and
+  `already registered` are fatal, and the client exits.
 
 ### Strategy Errors
 
@@ -297,9 +346,14 @@ NullReferenceException in Decide()
 WebSocket closed unexpectedly
 ```
 
-- The server may have timed out your connection. Restart the client.
-- Check network stability.
-- The client will attempt to reconnect on the next observation cycle.
+- The client reconnects by itself: check the token over HTTP, reuse it or re-join
+  for a new one, then dial the WebSocket again, with a 2 s back-off between
+  failed attempts and at most `MaxRetries` attempts without turn progress.
+- The client also sends its own ping every 20 s and puts a deadline on every
+  read, so a half-open connection (TCP alive, no frames) is noticed instead of
+  being waited out.
+- After the match ends the client does not exit: it prints the final snapshot
+  and waits for the next game.
 
 ### Build Errors
 
@@ -320,8 +374,10 @@ twclients/csharp/
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file
 ├── Config.cs                     # Settings resolution (CLI > config/env > defaults)
+├── ShutdownSignals.cs            # SIGTERM routes to the same cancellation as Ctrl+C
 ├── Api/
-│   └── GameApiClient.cs          # HTTP + WebSocket client
+│   ├── GameApiClient.cs          # HTTP client: join / state / leaderboard
+│   └── WebSocketConnection.cs    # WS event read pump + action writes
 ├── Game/
 │   └── GameLoop.cs               # Main game loop
 ├── Models/
@@ -343,9 +399,10 @@ twclients/csharp/
     ├── ConfigTests.cs            # ConfigLoader tests (xUnit)
     ├── JoinTests.cs              # Join response/fatal-error tests (xUnit)
     ├── GameLoopTests.cs          # Game loop tests on a mock API (xUnit)
-    ├── ActionResponseTests.cs    # Action response tests with a mock WS (xUnit)
+    ├── WebSocketLivenessTests.cs # Event channel liveness, mock WS (xUnit)
     ├── WebSocketConnectionTests.cs # WS handshake deadline, endpoint (xUnit)
     ├── ActionSerializationTests.cs  # ACTION wire format (xUnit)
+    ├── ModelSerializationTests.cs   # Server payloads decode into models (xUnit)
     ├── SignalTests.cs            # SIGTERM graceful shutdown (xUnit)
     ├── ProjectHygieneTests.cs    # csproj carries no unused package references (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Test project
