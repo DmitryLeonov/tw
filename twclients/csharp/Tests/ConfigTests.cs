@@ -242,6 +242,31 @@ public class ConfigTests
         Assert.Equal(ConfigLoader.DefaultPlayerName, cfg.PlayerName);
     }
 
+    // A malformed config file must not crash the process with an unhandled
+    // FormatException from the JSON provider (the old behaviour: a traceback
+    // before the first log line). The Go client prints
+    // "Error loading config: ..." to stderr and exits 1 — the client must
+    // do the same; silently defaulting would run the student against a
+    // server they never chose.
+    [Fact]
+    public async Task ClientProcess_MalformedConfig_ExitsOneWithNotice()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "config.json"), "{ not json :::");
+
+            var (exitCode, output) = await ClientProcess.RunToEndAsync(dir, "--config", "config.json");
+
+            Assert.Equal(1, exitCode);
+            Assert.Contains("[CONFIG] Error loading config", output);
+        }
+        finally
+        {
+            DeleteTempDir(dir);
+        }
+    }
+
     [Fact]
     public async Task ClientProcess_RelativeConfigPath_IsReadFromTheCurrentDirectory()
     {

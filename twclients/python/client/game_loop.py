@@ -589,7 +589,15 @@ class GameLoop:
             leaderboard = data.get("leaderboard", [])
             logger.info("Leaderboard:")
             for rank, player in enumerate(leaderboard, 1):
-                logger.info("  %s. %s: score=%s", rank, player['player_id'], player['score'])
+                # Go skips non-object entries and defaults a missing score;
+                # C# reads the fields with TryGetProperty. Unchecked indexing
+                # here turned a malformed payload into a KeyError swallowed
+                # by the except below — reported as "Could not fetch
+                # leaderboard", which points at the network, not the data.
+                if not isinstance(player, dict):
+                    continue
+                logger.info("  %s. %s: score=%s", rank,
+                            player.get("player_id", "?"), player.get("score", "?"))
             logger.info("Game status: %s", status)
         except Exception as exc:
             logger.warning("Could not fetch leaderboard: %s", exc)

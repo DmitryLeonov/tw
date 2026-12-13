@@ -1092,3 +1092,61 @@ def test_final_report_goes_through_the_logger(caplog, capsys):
     out = capsys.readouterr().out
     assert "GAME OVER" not in out
     assert "Leaderboard" not in out
+
+
+def test_print_leaderboard_malformed_entries_do_not_break_the_report(caplog):
+    """A malformed leaderboard entry must not be reported as a fetch failure:
+    Go skips non-object entries and defaults a missing score, C# reads the
+    fields with TryGetProperty. Direct player['player_id'] indexing raised a
+    KeyError that the except swallowed as "Could not fetch leaderboard" —
+    pointing at the network instead of the data."""
+
+    class BrokenApi:
+        @staticmethod
+        def get_leaderboard():
+            return {
+                "status": {"turn": 3},
+                "leaderboard": [
+                    {"player_id": "p1"},           # missing score
+                    {"player_id": "p2", "score": 7},
+                    "not-a-dict",                  # not an object at all
+                ],
+            }
+
+    loop = GameLoop(api_client=BrokenApi(), strategy=PassStrategy())
+    with caplog.at_level(logging.INFO, logger="client.game_loop"):
+        loop._print_leaderboard()
+
+    text = caplog.text
+    assert "p2: score=7" in text
+    assert "Could not fetch leaderboard" not in text
+
+
+def test_setup_logging_unreachable_log_path_degrades_to_console(tmp_path, capsys):
+    """AGENTS §12.1: an unreachable logs_dir must not kill the client —
+    warning on stderr, console-only logging, process keeps running (the Go
+    client's behaviour). mkdir/FileHandler used to raise a traceback before
+    the first log line."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        root.handlers.clear()
+        blocker = tmp_path / "blocked"
+        blocker.write_text("not a directory")
+        log_file = blocker / "bot.log"  # parent is a regular file
+        setup_logging("INFO", str(log_file))  # must not raise
+
+        kinds = [type(h) for h in root.handlers]
+        assert logging.StreamHandler in kinds
+        assert logging.FileHandler not in kinds
+        assert not log_file.exists()
+
+        err = capsys.readouterr().err
+        assert "cannot create log directory" in err
+        assert "cannot open log file" in err
+    finally:
+        for h in root.handlers:
+            if isinstance(h, logging.FileHandler):
+                h.close()
+        root.handlers = saved_handlers
+        root.level = saved_level

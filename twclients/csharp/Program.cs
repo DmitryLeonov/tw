@@ -6,33 +6,39 @@ using TerritoryWars.Game;
 using TerritoryWars.Models;
 using TerritoryWars.Strategy;
 
-// Parse command-line arguments
+// Parse command-line arguments. argv[0] is the executable itself. Unknown
+// options and options without a value are rejected with a message, usage
+// and exit 1 — the Go client (flag package) and Python (argparse) both do,
+// while this parser silently ignored a mistyped flag and the client ran on
+// settings the operator never asked for.
 var commandArgs = Environment.GetCommandLineArgs();
 var configPath = "config.json";
 string? serverUrl = null;
 string? playerName = null;
 string? strategyName = null;
 
-for (var i = 0; i < commandArgs.Length; i++)
+for (var i = 1; i < commandArgs.Length; i++)
 {
     switch (commandArgs[i].ToLower())
     {
         case "--config":
-            if (i + 2 <= commandArgs.Length) configPath = commandArgs[i + 1];
-            i++;
+            if (i + 1 >= commandArgs.Length) return UsageError($"Option {commandArgs[i]} requires a value.");
+            configPath = commandArgs[++i];
             break;
         case "--server":
-            if (i + 2 <= commandArgs.Length) serverUrl = commandArgs[i + 1];
-            i++;
+            if (i + 1 >= commandArgs.Length) return UsageError($"Option {commandArgs[i]} requires a value.");
+            serverUrl = commandArgs[++i];
             break;
         case "--name":
-            if (i + 2 <= commandArgs.Length) playerName = commandArgs[i + 1];
-            i++;
+            if (i + 1 >= commandArgs.Length) return UsageError($"Option {commandArgs[i]} requires a value.");
+            playerName = commandArgs[++i];
             break;
         case "--strategy":
-            if (i + 2 <= commandArgs.Length) strategyName = commandArgs[i + 1];
-            i++;
+            if (i + 1 >= commandArgs.Length) return UsageError($"Option {commandArgs[i]} requires a value.");
+            strategyName = commandArgs[++i];
             break;
+        default:
+            return UsageError($"Unknown option {commandArgs[i]}.");
     }
 }
 
@@ -43,7 +49,22 @@ for (var i = 0; i < commandArgs.Length; i++)
 // while File.Exists anchors it at the current directory, so the two used to
 // disagree and a relative --config was applied without any warning
 // (AGENTS §11.4).
-var sources = ConfigLoader.LoadSources(configPath);
+//
+// A malformed config file used to crash the process with an unhandled
+// FormatException from the JSON provider. The Go client prints
+// "Error loading config: ..." to stderr and exits 1; do the same — broken
+// settings are a configuration error, and silently falling back to the
+// defaults would run the student against a server they never chose.
+ConfigLoader.ConfigSources sources;
+try
+{
+    sources = ConfigLoader.LoadSources(configPath);
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine($"[CONFIG] Error loading config: {ex.Message}");
+    return 1;
+}
 var configuration = sources.Configuration;
 
 // Resolve settings: CLI args > config file > defaults (see Config.cs, AGENTS §11.4)
@@ -197,3 +218,18 @@ apiClient.Dispose();
 
 Logger.WriteLine("[EXIT] Client shut down gracefully.");
 return exitCode;
+
+// Usage error: message + usage to stderr, exit 1 — the shape the Go
+// client (flag) and the launchers produce for bad command lines.
+static int UsageError(string message)
+{
+    Console.Error.WriteLine(message);
+    Console.Error.WriteLine();
+    Console.Error.WriteLine("Usage: TerritoryWars.Client [options]");
+    Console.Error.WriteLine();
+    Console.Error.WriteLine("  --config <path>      Path to config JSON file (default: config.json)");
+    Console.Error.WriteLine("  --server <url>       Game server URL (e.g. http://localhost:8080)");
+    Console.Error.WriteLine("  --name <name>        Player name");
+    Console.Error.WriteLine("  --strategy <name>    Bot strategy");
+    return 1;
+}

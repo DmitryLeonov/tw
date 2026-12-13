@@ -13,16 +13,38 @@ public static class Logger
 
     public static void Init(string? logFile = null)
     {
-        if (!string.IsNullOrWhiteSpace(logFile))
-        {
-            var dir = Path.GetDirectoryName(logFile);
-            if (!string.IsNullOrWhiteSpace(dir))
-                Directory.CreateDirectory(dir);
+        if (string.IsNullOrWhiteSpace(logFile))
+            return;
 
+        // An unreachable log path must not kill the client. The Go client
+        // warns on stderr and keeps running console-only (AGENTS §12.1);
+        // CreateDirectory/File.Open used to throw before the first log
+        // line — a crash for what is really a degraded logging setup.
+        // The warnings mirror the Go client's wording.
+        var dir = Path.GetDirectoryName(logFile);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Warning: cannot create log directory {dir}: {ex.Message}");
+            }
+        }
+
+        try
+        {
             _fileWriter = new StreamWriter(File.Open(logFile, FileMode.Append, FileAccess.Write, FileShare.Read))
             {
                 AutoFlush = true
             };
+        }
+        catch (Exception ex)
+        {
+            _fileWriter = null;
+            Console.Error.WriteLine($"Warning: cannot open log file {logFile}: {ex.Message}");
         }
     }
 

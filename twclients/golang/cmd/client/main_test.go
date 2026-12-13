@@ -282,3 +282,45 @@ func TestSetupLoggerLevelParity(t *testing.T) {
 		})
 	}
 }
+
+// TestSetupLoggerUnwritableLogPath (AGENTS §12.1): an unreachable log path
+// must degrade to console-only — a warning on stderr and a working logger —
+// not abort the client. Python and C# copy this wording and behaviour; the
+// failure path had no pin anywhere.
+func TestSetupLoggerUnwritableLogPath(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(blocked, "bot.log") // parent is a regular file
+
+	// setupLogger warns through os.Stderr (fmt.Fprintf reads the variable
+	// at call time), so a temp file captures the warnings.
+	stderrFile, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	os.Stderr = stderrFile
+	logger := setupLogger("INFO", logFile)
+	os.Stderr = oldStderr
+	defer stderrFile.Close()
+
+	if logger == nil {
+		t.Fatal("setupLogger must return a working logger even without the file handler")
+	}
+	warning, err := os.ReadFile(stderrFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"cannot create log directory", "cannot open log file"} {
+		if !strings.Contains(string(warning), want) {
+			t.Errorf("stderr must contain %q, got %q", want, string(warning))
+		}
+	}
+	// Stat under a regular file answers ENOTDIR, not ENOENT — any error
+	// means there is no log file there.
+	if _, err := os.Stat(logFile); err == nil {
+		t.Error("no log file may be created under a non-directory parent")
+	}
+}

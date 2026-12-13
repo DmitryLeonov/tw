@@ -56,7 +56,8 @@ def load_config(path: str) -> Dict[str, Any]:
     # Битый или не-объектный JSON ронял процесс с трейсбеком
     # (JSONDecodeError у обрезанного файла, TypeError у `[1, 2, 3]` в
     # config.update). Go при ошибке разбора печатает «Error loading config»
-    # и продолжает на значениях по умолчанию — здесь тот же фолбэк.
+    # и выходит с кодом 1, C# делает то же; Python осознанно продолжает на
+    # значениях по умолчанию с предупреждением — ниже этот фолбэк.
     try:
         with open(config_path, "r") as f:
             file_config = json.load(f)
@@ -209,15 +210,28 @@ def setup_logging(level: str, log_file: str = "") -> None:
 
     if log_file:
         from pathlib import Path
-        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_file)
-        file_handler.setLevel(numeric_level)
-        file_handler.setFormatter(logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-            datefmt="%H:%M:%S",
-        ))
-        # Also add file handler to root logger
-        logging.getLogger().addHandler(file_handler)
+        # An unreachable log path must not kill the client: the Go client
+        # warns and keeps running console-only (AGENTS §12.1). mkdir and
+        # FileHandler used to raise before the first log line — a traceback
+        # for what is really a degraded logging setup. basicConfig's stream
+        # handler is on stderr, so these warnings land there as in Go.
+        warn = logging.getLogger("main")
+        try:
+            Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            warn.warning("cannot create log directory %s: %s", Path(log_file).parent, exc)
+        try:
+            file_handler = logging.FileHandler(log_file)
+        except OSError as exc:
+            warn.warning("cannot open log file %s: %s", log_file, exc)
+        else:
+            file_handler.setLevel(numeric_level)
+            file_handler.setFormatter(logging.Formatter(
+                "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                datefmt="%H:%M:%S",
+            ))
+            # Also add file handler to root logger
+            logging.getLogger().addHandler(file_handler)
 
 
 async def run_game(server_url: str, player_name: str, http_timeout: float, strategy_name: str, max_retries: int = 10) -> int:
