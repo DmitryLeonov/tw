@@ -24,13 +24,20 @@ type BotManager struct {
 	wg           sync.WaitGroup
 	botIDs       map[string]bool
 	botNames     map[string]string // playerID -> agent name (for outcome logging)
-	agents       []PlayerAgent     // pre-built agent list from config
+	agents       []PlayerAgent     // current roster (rebuilt per start when agentFactory is set)
+	// agentFactory rebuilds the roster from configuration on every
+	// StartBotsOnDemand call, so no strategy state (RNG streams) survives
+	// a match. Without it the manager keeps the list it was built with.
+	agentFactory func() ([]PlayerAgent, error)
 	// decisionTimeout bounds each bot Decide call (0 -> default).
 	decisionTimeout time.Duration
 }
 
-// NewBotManager creates a new BotManager with a pre-built list of agents.
-// Bots are NOT started here — they are started on demand via StartBotsOnDemand.
+// NewBotManager creates a new BotManager with an initial list of agents.
+// Bots are NOT started here — they are started on demand via
+// StartBotsOnDemand. Production wires a factory (SetAgentFactory) so each
+// match starts with freshly built agents; the static list stays for
+// hand-built managers in tests.
 func NewBotManager(engine *game.Engine, rm *RoundManager, agents []PlayerAgent) *BotManager {
 	ctx, cancel := context.WithCancel(context.Background())
 	bm := &BotManager{
@@ -48,6 +55,17 @@ func NewBotManager(engine *game.Engine, rm *RoundManager, agents []PlayerAgent) 
 	// rejected reflects reality (twserver/AGENTS §9).
 	rm.SetActionOutcome(bm.recordOutcome)
 	return bm
+}
+
+// SetAgentFactory installs a factory that rebuilds the agent list from
+// configuration on every StartBotsOnDemand call. The production server
+// uses it so every match begins with fresh agents — a rebuilt list carries
+// the same names, strategies and seeds, but each agent's RNG stream starts
+// from the configured seed again (no state crosses matches).
+func (bm *BotManager) SetAgentFactory(f func() ([]PlayerAgent, error)) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	bm.agentFactory = f
 }
 
 // Shutdown stops all bots and waits for their loops to finish.
@@ -111,8 +129,10 @@ func (bm *BotManager) ResetContext() {
 	bm.logger.Reset()
 }
 
-// StartBotsOnDemand registers `count` bots from the pre-built agent list.
-// Bots start playing immediately.
+// StartBotsOnDemand registers `count` bots from the current agent list.
+// Bots start playing immediately. When an agent factory is installed
+// (production), the roster is rebuilt from config here — on every call —
+// so each match starts with fresh agents and fresh RNG streams.
 // StartBotsOnDemand registers and starts up to count built-in bots.
 //
 // A name already held by another player (a human who legitimately took a
@@ -128,6 +148,18 @@ func (bm *BotManager) ResetContext() {
 func (bm *BotManager) StartBotsOnDemand(count int) error {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
+
+	// Fresh roster per match: rebuild before selecting agents, so a
+	// strategy's state never leaks from one match into the next. A
+	// factory failure leaves the previous roster untouched and aborts
+	// the start (the caller logs it and the match runs without bots).
+	if bm.agentFactory != nil {
+		list, err := bm.agentFactory()
+		if err != nil {
+			return fmt.Errorf("bot setup failed: %w", err)
+		}
+		bm.agents = list
+	}
 
 	if count <= 0 || len(bm.agents) == 0 {
 		return nil

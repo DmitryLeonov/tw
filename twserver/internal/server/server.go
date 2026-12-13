@@ -116,17 +116,17 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 		rm.SetResultsDir(rd)
 	}
 
-	// Pre-build bot agents from config (but don't start them yet).
+	// Bot agents are rebuilt from config on every match start (see
+	// BotManager.SetAgentFactory), so no strategy state crosses matches.
+	// The startup call below only validates the bot settings early:
 	// LoadConfig already validated the config; a hand-built invalid one
 	// is logged and results in no bots rather than a silent surprise.
-	var agents []PlayerAgent
-	if list, err := BuildBotList(cfg); err != nil {
+	if _, err := BuildBotList(cfg); err != nil {
 		log.Printf("Bot setup failed, starting without bots: %v", err)
-	} else {
-		agents = list
 	}
 
-	bm := NewBotManager(e, rm, agents)
+	bm := NewBotManager(e, rm, nil)
+	bm.SetAgentFactory(func() ([]PlayerAgent, error) { return BuildBotList(cfg) })
 	rm.SetBotBookkeeping(bm)
 	if d, err := time.ParseDuration(cfg.BotDecisionTimeout); err == nil && d > 0 {
 		bm.SetDecisionTimeout(d)
