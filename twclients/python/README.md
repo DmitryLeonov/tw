@@ -65,7 +65,7 @@ The same scheme is implemented by the Go and C# reference clients
 
 - Python 3.12+
 - [uv](https://github.com/astral-sh/uv) — fast Python package installer
-- A running Territory Wars server (default: `http://localhost:8080`)
+- A running Territory Wars server (default: `http://127.0.0.1:8080`)
 
 ### Install Dependencies
 
@@ -104,10 +104,14 @@ uv run python main.py --config config.json --log-level DEBUG
 
 | Argument    | Description                        | Default              |
 |-------------|------------------------------------|----------------------|
-| `--server`  | Server URL (e.g. `http://localhost:8080`) | `http://localhost:8080` |
+| `--server`  | Server URL (e.g. `http://localhost:8080`) | `http://127.0.0.1:8080` |
 | `--name`    | Player name                       | `StudentBot`         |
 | `--config`  | Path to JSON config file          | `config.json`        |
 | `--log-level` | Logging level: DEBUG, INFO, WARN, WARNING, ERROR (case-insensitive; an unknown value falls back to `INFO` with a warning) | `INFO` |
+
+`run.sh` / `run.cmd` run the client through `uv` and accept the same option
+set: `--name`, `--config`, `--log-level`; an unknown option is an error with
+the Usage line (audit #193).
 
 ### Configuration File
 
@@ -128,11 +132,11 @@ The `config.json` file already contains an example configuration:
 The bundled `config.json` uses the explicit `127.0.0.1` instead of `localhost`:
 on some setups (e.g. WSL2 localhost forwarding) `localhost` resolves to `::1`
 first and the connection attempt hangs instead of falling back to IPv4. The
-built-in default is still `http://localhost:8080`.
+built-in default is also `http://127.0.0.1:8080`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `server` | `http://localhost:8080` | Server base URL |
+| `server` | `http://127.0.0.1:8080` | Server base URL |
 | `player_name` | `StudentBot` | Player name for registration |
 | `http_timeout` | `10` | HTTP timeout in seconds |
 | `log_level` | `INFO` | DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; unknown → INFO with a warning in the log) |

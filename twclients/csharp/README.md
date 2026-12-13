@@ -96,7 +96,7 @@ Output: `bin/Release/net10.0/publish/TerritoryWars.Client.dll`
 ### Run
 
 ```bash
-# Using default config (StudentBot on localhost:8080)
+# Using default config (StudentBot on 127.0.0.1:8080)
 dotnet run
 
 # Override server URL and player name
@@ -171,7 +171,7 @@ dotnet run -- --config config.json
 
 | Argument     | Description                        | Default           |
 |-------------|------------------------------------|-------------------|
-| `--server`  | Game server HTTP URL               | `http://localhost:8080` |
+| `--server`  | Game server HTTP URL               | `http://127.0.0.1:8080` |
 | `--name`    | Player name for registration       | `StudentBot`      |
 | `--config`  | Path to JSON config file           | `config.json`     |
 | `--strategy`| Strategy implementation to use     | `Simple`          |
@@ -182,7 +182,7 @@ dotnet run -- --config config.json
 
 | Key                  | Type    | Description                          | Default             |
 |----------------------|---------|--------------------------------------|---------------------|
-| `ServerUrl`          | string  | Game server base URL                 | `http://localhost:8080` |
+| `ServerUrl`          | string  | Game server base URL                 | `http://127.0.0.1:8080` |
 | `PlayerName`         | string  | Display name for your bot            | `StudentBot`        |
 | `HttpTimeoutSeconds` | int     | HTTP request timeout in seconds      | `10`                |
 | `MaxRetries`         | int     | Maximum WebSocket reconnects before the client exits | `10` |
@@ -192,7 +192,7 @@ dotnet run -- --config config.json
 The `ServerUrl` in the bundled `config.json` is `http://127.0.0.1:8080`, not
 `http://localhost:8080`: on some setups (e.g. WSL2 localhost forwarding)
 `localhost` resolves to `::1` first and the connection attempt hangs instead
-of falling back to IPv4. The built-in default is still `http://localhost:8080`.
+of falling back to IPv4. The built-in default is also `http://127.0.0.1:8080`.
 
 Note: the C# client has no log level setting — every message is written to the console and to the log file.
 

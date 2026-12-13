@@ -144,6 +144,10 @@ Flags:
   --server string    Game server URL (e.g. http://localhost:8080)
 ```
 
+`run.sh` / `run.cmd` launch the built binary (build it with `build.sh` /
+`build.cmd`) and accept the same option set: `--name`, `--config`, `--log-level`;
+an unknown option is an error with the Usage line (audit #193).
+
 ### Using the Config File
 
 Edit `config.json`:
@@ -163,7 +167,7 @@ Edit `config.json`:
 The bundled `config.json` uses the explicit `127.0.0.1` instead of `localhost`:
 on some setups (e.g. WSL2 localhost forwarding) `localhost` resolves to `::1`
 first and the connection attempt hangs instead of falling back to IPv4. The
-built-in default is still `http://localhost:8080`.
+built-in default is also `http://127.0.0.1:8080`.
 
 ## Configuration
 
@@ -171,7 +175,7 @@ built-in default is still `http://localhost:8080`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `server` | string | `http://localhost:8080` | Game server URL |
+| `server` | string | `http://127.0.0.1:8080` | Game server URL |
 | `player_name` | string | `StudentBot` | Display name for your player |
 | `http_timeout` | int | `10` | HTTP request and WebSocket handshake timeout, in seconds |
 | `log_level` | string | `INFO` | Log level: DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; unknown → INFO with a warning in the log) |

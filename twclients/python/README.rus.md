@@ -104,10 +104,14 @@ uv run python main.py --config config.json --log-level DEBUG
 
 | Аргумент | Описание | По умолчанию |
 |----------|----------|--------------|
-| `--server` | URL сервера (например, `http://localhost:8080`) | `http://localhost:8080` |
+| `--server` | URL сервера (например, `http://localhost:8080`) | `http://127.0.0.1:8080` |
 | `--name` | Имя игрока | `StudentBot` |
 | `--config` | Путь к JSON-файлу конфига | `config.json` |
 | `--log-level` | Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR (регистр не важен; недопустимое значение — откат на `INFO` с предупреждением) | `INFO` |
+
+`run.sh` / `run.cmd` запускают клиента через `uv` и принимают тот же набор
+опций: `--name`, `--config`, `--log-level`; неизвестная опция — ошибка с
+подсказкой Usage (audit #193).
 
 ### Файл конфигурации
 
@@ -128,11 +132,11 @@ uv run python main.py --config config.json --log-level DEBUG
 В поставляемом `config.json` указан явный `127.0.0.1` вместо `localhost`:
 в некоторых окружениях (например, WSL2 с пробросом localhost) `localhost`
 резолвится сначала в `::1`, и попытка соединения зависает вместо отката
-на IPv4. Встроенное значение по умолчанию — по-прежнему `http://localhost:8080`.
+на IPv4. Встроенное значение по умолчанию — тоже `http://127.0.0.1:8080`.
 
 | Ключ | По умолчанию | Описание |
 |------|--------------|----------|
-| `server` | `http://localhost:8080` | Базовый URL сервера |
+| `server` | `http://127.0.0.1:8080` | Базовый URL сервера |
 | `player_name` | `StudentBot` | Имя игрока для регистрации |
 | `http_timeout` | `10` | Таймаут HTTP-запроса в секундах |
 | `log_level` | `INFO` | DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; неизвестное значение → INFO с предупреждением в логе) |
