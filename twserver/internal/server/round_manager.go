@@ -77,6 +77,13 @@ type RoundManager struct {
 	readyOnce   sync.Once     // guards close(ready); reset whenever ready is recreated
 
 	paused bool
+	// loopRunning reports whether the current run() goroutine is alive.
+	// A match that ended naturally leaves the loop exited while tokens
+	// stay valid until StopGame — register must refuse such late
+	// handshakes: an action for a dead loop sits in actionCh forever and
+	// the per-player pending cap then rejects everything with "too many
+	// pending actions" for a game that is simply over.
+	loopRunning bool
 	// ctlCh wakes the run loop when Pause/Resume changes the paused flag:
 	// a blocked select must not sit through the whole turn deadline just
 	// to notice the state change. Buffered size 1; senders use a
@@ -158,6 +165,11 @@ func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManag
 		resultsDir:  DefaultResultsDir,
 		maxPending:  defaultMaxPendingActions,
 	}
+	// The loop is about to start: register must accept registrations from
+	// the first moment the manager exists (set before launching the
+	// goroutine — nothing can observe the manager yet; run() clears the
+	// flag on every exit path).
+	rm.loopRunning = true
 	rm.wg.Add(1)
 	go rm.run()
 	return rm
@@ -252,7 +264,13 @@ func (rm *RoundManager) reportOutcome(playerID string, turn int, actionType stri
 // (its generation is superseded). Returns the outbound event channel
 // that the WS writer goroutine reads from.
 func (rm *RoundManager) Connect(playerID string) (chan game.Event, int64) {
-	ch, gen := rm.register(playerID, false)
+	ch, gen, ok := rm.register(playerID, false)
+	if !ok {
+		// The event loop is gone (natural game over awaiting StopGame):
+		// the caller must drop the connection instead of feeding a queue
+		// nobody reads.
+		return nil, 0
+	}
 
 	// Send CONNECTED and initial OBSERVATION.
 	rm.enqueue(playerID, game.Event{
@@ -276,7 +294,7 @@ func (rm *RoundManager) Connect(playerID string) (chan game.Event, int64) {
 // ConnectBot registers a built-in bot (no WebSocket) and returns its
 // connection generation.
 func (rm *RoundManager) ConnectBot(playerID string) int64 {
-	_, gen := rm.register(playerID, true)
+	_, gen, _ := rm.register(playerID, true)
 	return gen
 }
 
@@ -287,8 +305,16 @@ func (rm *RoundManager) ConnectBot(playerID string) int64 {
 // this generation for Disconnect/DisconnectAndForget: reading it back
 // afterwards is racy — a concurrent reconnect replaces the entry and the
 // stale handler would then evict the live connection.
-func (rm *RoundManager) register(playerID string, bot bool) (chan game.Event, int64) {
+func (rm *RoundManager) register(playerID string, bot bool) (chan game.Event, int64, bool) {
 	rm.mu.Lock()
+
+	// The event loop is the only consumer of actionCh. After a natural
+	// game over it has exited (StopGame tears the match down later), so
+	// a registration landing here would never be served — refuse it.
+	if !rm.loopRunning {
+		rm.mu.Unlock()
+		return nil, 0, false
+	}
 
 	// Invalidate old connection if one exists (reconnect).
 	if old := rm.clients[playerID]; old != nil && !old.closed {
@@ -309,7 +335,7 @@ func (rm *RoundManager) register(playerID string, bot bool) (chan game.Event, in
 	}
 	rm.mu.Unlock()
 
-	return ch, gen
+	return ch, gen, true
 }
 
 // Disconnect marks a connection as closed. If this is still the current
@@ -424,6 +450,24 @@ func (rm *RoundManager) armTurnTimer(d time.Duration) <-chan time.Time {
 	return rm.turnTimer.C
 }
 
+// rearmTurnDelay picks the wait for a turn whose deadline fired without the
+// engine resolving it. Normally that is the remainder of the engine round
+// clock. An empty roster is the degenerate case: ResolveExpiredTurn refuses
+// to resolve when there are no players and never sets game over, so the
+// remainder is always 0 and a zero-length timer fires again immediately —
+// the loop would burn a core until the operator stops the match. Idle at the
+// normal turn cadence instead. StartGame refuses to start an empty match,
+// so this only covers a roster that emptied while the loop was running.
+func (rm *RoundManager) rearmTurnDelay() time.Duration {
+	if len(rm.engine.Players()) == 0 {
+		if d := rm.engine.Config().TurnDelay; d > 0 {
+			return d
+		}
+		return time.Second
+	}
+	return rm.engine.RemainingTurnWindow()
+}
+
 // stopTurnTimer stops the current turn deadline timer. The Stop() result
 // is recorded when instrumentation is enabled (tests): true means the
 // timer was still armed and got removed from the runtime heap.
@@ -441,6 +485,16 @@ func (rm *RoundManager) stopTurnTimer() {
 }
 
 func (rm *RoundManager) run() {
+	// The loop is the only consumer of actionCh: clear the liveness flag
+	// on every exit path, whatever caused the exit (register refuses
+	// late WS handshakes once it is false; NewRoundManager/Restart set
+	// it before launching this goroutine).
+	defer func() {
+		rm.mu.Lock()
+		rm.loopRunning = false
+		rm.mu.Unlock()
+	}()
+
 	// Defer order matters (LIFO): the turn timer must be stopped BEFORE
 	// wg.Done releases wg.Wait — Restart/Reset start the next run() right
 	// after that wait, and turnTimer is owned by exactly one run() at a
@@ -580,10 +634,11 @@ mainLoop:
 			// fires — the pause would not freeze anything.
 			continue
 
-		case pa, ok := <-rm.actionCh:
-			if !ok {
-				return
-			}
+		case pa := <-rm.actionCh:
+			// actionCh is created in NewRoundManager and never closed —
+			// this receive cannot yield ok==false. A bare return here on
+			// a hypothetical close would skip cleanupAll and leave every
+			// WS writer goroutine blocked on a queue nobody drains.
 
 			// Check if this player's connection is still valid: the action is
 			// dropped when the connection was closed or when a reconnect
@@ -678,7 +733,7 @@ mainLoop:
 				// (Engine.Join restarts it for the first participant).
 				// Re-arm for the remainder — a full TurnDelay here would
 				// stretch the turn to up to two TurnDelays.
-				timeoutCh = rm.armTurnTimer(rm.engine.RemainingTurnWindow())
+				timeoutCh = rm.armTurnTimer(rm.rearmTurnDelay())
 			}
 
 		case <-heartbeat.C:
@@ -805,7 +860,7 @@ func (rm *RoundManager) resultsText() (string, bool) {
 // Callers that must honour the one-record-per-match contract go through
 // recordResults (save paths) or ShowResults (console): calling PrintResults
 // directly mints a new record per invocation and races the other save
-// paths inside uniqueResultsPath.
+// paths inside uniqueResultsFile.
 //
 // The error reports whether the TEXT record made it to disk — that is the
 // record the results directory is consumed through. A snapshot failure does
@@ -833,10 +888,19 @@ func (rm *RoundManager) PrintResults() error {
 		return fmt.Errorf("create results dir: %w", err)
 	}
 
-	textPath := uniqueResultsPath(resultsDir, stamp, "txt")
-	if err := os.WriteFile(textPath, []byte(text), 0644); err != nil {
+	textFile, err := uniqueResultsFile(resultsDir, stamp, "txt")
+	if err != nil {
+		log.Printf("Warning: failed to create results file: %v", err)
+		return fmt.Errorf("create results file: %w", err)
+	}
+	textPath := textFile.Name()
+	if _, err := textFile.WriteString(text); err != nil {
+		_ = textFile.Close()
 		log.Printf("Warning: failed to save results to %s: %v", textPath, err)
 		return fmt.Errorf("write %s: %w", textPath, err)
+	}
+	if err := textFile.Close(); err != nil {
+		log.Printf("Warning: failed to close results file %s: %v", textPath, err)
 	}
 	log.Printf("Results saved to %s", textPath)
 
@@ -853,10 +917,19 @@ func (rm *RoundManager) PrintResults() error {
 		log.Printf("Warning: failed to render results snapshot: %v", err)
 		return nil
 	}
-	htmlPath := uniqueResultsPath(resultsDir, stamp, "html")
-	if err := os.WriteFile(htmlPath, page, 0644); err != nil {
+	htmlFile, err := uniqueResultsFile(resultsDir, stamp, "html")
+	if err != nil {
+		log.Printf("Warning: failed to create results snapshot file: %v", err)
+		return nil
+	}
+	htmlPath := htmlFile.Name()
+	if _, err := htmlFile.Write(page); err != nil {
+		_ = htmlFile.Close()
 		log.Printf("Warning: failed to save results snapshot to %s: %v", htmlPath, err)
 		return nil
+	}
+	if err := htmlFile.Close(); err != nil {
+		log.Printf("Warning: failed to close results snapshot file %s: %v", htmlPath, err)
 	}
 	log.Printf("Results snapshot saved to %s", htmlPath)
 	return nil
@@ -866,7 +939,7 @@ func (rm *RoundManager) PrintResults() error {
 // reaches stdout, but the record file goes through the shared save
 // contract — recordResults claims the one-record-per-match flag under
 // saveMu, so repeated presses no longer mint a file per keypress and
-// cannot race the game over/stop saves inside uniqueResultsPath
+// cannot race the game over/stop saves inside uniqueResultsFile.
 // When the match was already recorded (by this command or
 // the game over/stop path) only the table is printed again.
 //
@@ -1095,6 +1168,9 @@ func (rm *RoundManager) Restart() {
 	// able to signal the new loop, and a stale close must never panic.
 	rm.ready = make(chan struct{})
 	rm.readyOnce = sync.Once{}
+	// The new loop is about to start: re-open registration (run() clears
+	// the flag when it exits).
+	rm.loopRunning = true
 	rm.mu.Unlock()
 	rm.wg.Add(1)
 	go rm.run()

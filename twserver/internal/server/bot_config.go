@@ -44,7 +44,7 @@ type GameConfig struct {
 // DefaultMaxPlayers is the single source of truth for the player-cap
 // default. Both startup paths must agree on it: the config-file loader
 // (missing/invalid max_players) and the env-only path in main.go used to
-// disagree (20 vs 30) —.
+// disagree (20 vs 30).
 const DefaultMaxPlayers = 30
 
 // DefaultResultsDir is the results directory used when the configuration does

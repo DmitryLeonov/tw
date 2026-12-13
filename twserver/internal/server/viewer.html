@@ -258,7 +258,6 @@
   }
   #status-dot.connected { background: #4caf50; }
   #status-dot.disconnected { background: #f44336; }
-  #status-dot.stale { background: #ff9800; }
 
   /* Match control buttons — player-style glyphs for the
      console commands. The endpoints they call accept requests from localhost
@@ -373,7 +372,6 @@
 
   // --- State ---
   let gameState = null;
-  let historyEntries = [];
   let playerColors = {};
   let playerNameMap = {};
   let colorIndex = 0;
@@ -417,12 +415,6 @@
       colorIndex++;
     }
     return playerColors[id];
-  }
-
-  function formatTime(ts) {
-    if (!ts) return '—';
-    const d = new Date(ts);
-    return d.toLocaleTimeString();
   }
 
   // Player-controlled strings (names, rejection reasons) are interpolated
@@ -626,12 +618,22 @@
     stopBtn.setAttribute('aria-label', shownStop.title);
   }
 
+  // Console commands are local requests, but a wedged server thread could
+  // still hold a connection open; commandInFlight gates the buttons for as
+  // long as the fetch lives, so every command fetch carries an abort timer
+  // (the same budget as the viewer's other interactions) — past it the
+  // request is cancelled and the buttons unlock instead of staying dead
+  // until the page is reloaded.
+  const commandTimeoutMs = 10000;
+
   function sendCommand(path) {
     if (commandInFlight) return;
     commandInFlight = true;
     controlMsg.textContent = '';
     updateMatchControls();
-    fetch(path, { method: 'POST' })
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), commandTimeoutMs);
+    fetch(path, { method: 'POST', signal: ctrl.signal })
       .then(r => r.json().catch(() => ({})).then(body => ({ ok: r.ok, body: body || {} })))
       .then(res => {
         // Console endpoints answer {"status": ...} on success and
@@ -642,6 +644,7 @@
       })
       .catch(() => { controlMsg.textContent = 'command failed'; })
       .finally(() => {
+        clearTimeout(timer);
         commandInFlight = false;
         updateMatchControls();
       });
@@ -664,10 +667,13 @@
     commandInFlight = true;
     controlMsg.textContent = '';
     updateMatchControls();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), commandTimeoutMs);
     fetch('/api/v1/remove', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ player_id: playerID }),
+      signal: ctrl.signal,
     })
       .then(r => r.json().catch(() => ({})).then(body => ({ ok: r.ok, body: body || {} })))
       .then(res => {
@@ -676,15 +682,17 @@
       })
       .catch(() => { controlMsg.textContent = 'remove failed'; })
       .finally(() => {
+        clearTimeout(timer);
         commandInFlight = false;
         updateMatchControls();
       });
   }
 
-  function updatePlayersTable() {
-    if (!gameState) return;
-    const players = gameState.players || [];
-    const botIds = new Set((gameState.bot_players || []).map(p => p.id));
+  // Renders the table rows for the given roster under the current
+  // sortKey/sortDir. Shared by the state frames and the header click
+  // handler: the row template used to be copy-pasted in both, and every
+  // glyph/format fix had to be applied twice.
+  function renderPlayersTable(players) {
     playersBody.innerHTML = '';
 
     // Build name map for cell info panel.
@@ -702,6 +710,7 @@
       }
       return sortDir[sortKey] ? vb - va : va - vb;
     });
+    const botIds = new Set((gameState.bot_players || []).map(p => p.id));
     for (const [i, p] of sorted.entries()) {
       const tr = document.createElement('tr');
       const color = getPlayerColor(p.id);
@@ -715,6 +724,14 @@
       `;
       playersBody.appendChild(tr);
     }
+  }
+
+  function updatePlayersTable() {
+    if (!gameState) return;
+    const players = gameState.players || [];
+    const botIds = new Set((gameState.bot_players || []).map(p => p.id));
+
+    renderPlayersTable(players);
 
     // Update legend
     legendPlayers.innerHTML = '';
@@ -809,7 +826,6 @@
 
     eventSource.addEventListener('history', function(e) {
       const data = JSON.parse(e.data);
-      historyEntries = data;
       if (gameState) {
         gameState.history = data;
         updateHistory();
@@ -819,11 +835,6 @@
     eventSource.addEventListener('error', function() {
       statusDot.className = 'disconnected';
       statusText.textContent = 'Disconnected';
-    });
-
-    eventSource.addEventListener('stale', function() {
-      statusDot.className = 'stale';
-      statusText.textContent = 'Stale data';
     });
   }
 
@@ -949,30 +960,9 @@
       sortDir[key] = !sortDir[key];
       sortKey = key;
       if (!gameState) return;
-      const players = [...gameState.players].sort((a, b) => {
-        let va = a[key] || 0;
-        let vb = b[key] || 0;
-        if (key === 'name') {
-          return sortDir[key] ? vb.localeCompare(va) : va.localeCompare(vb);
-        }
-        return sortDir[key] ? vb - va : va - vb;
-      });
-      // Re-render table with sorted players
-      const botIds = new Set((gameState.bot_players || []).map(p => p.id));
-      playersBody.innerHTML = '';
-      for (const [i, p] of players.entries()) {
-        const tr = document.createElement('tr');
-        const color = getPlayerColor(p.id);
-        const isBot = botIds.has(p.id);
-        tr.innerHTML = `
-          <td>${i + 1}</td>
-          <td><span class="player-dot" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || p.id)}</td>
-          <td>${p.territory || 0}</td>
-          <td>${p.energy || 0}</td>
-          <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
-        `;
-        playersBody.appendChild(tr);
-      }
+      // Re-render through the shared renderer — same rows, same order
+      // rules as every state frame.
+      renderPlayersTable(gameState.players || []);
       updateArrows();
     });
   });
@@ -984,8 +974,7 @@
     // (results.YYMMDD.HHMMSS.html). It renders the frozen state embedded in
     // window.SNAPSHOT and never connects to the live server.
     gameState = window.SNAPSHOT.state || null;
-    historyEntries = window.SNAPSHOT.history || [];
-    if (gameState) gameState.history = historyEntries;
+    if (gameState) gameState.history = window.SNAPSHOT.history || [];
     statusDot.className = 'disconnected';
     statusText.textContent = 'Snapshot';
     render();

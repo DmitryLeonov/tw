@@ -446,7 +446,7 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 // used to call PrintResults directly
 // outside the shared save contract — every keypress minted a new record file
 // for the same match, and a press racing the game over/stop save could
-// collide inside uniqueResultsPath (stat-then-truncate). The command must go
+// collide inside uniqueResultsFile (stat-then-truncate). The command must go
 // through recordResults: one record per match, whatever save path claims it
 // first. A record also describes a finished match, so presses made while the
 // match is running must leave the results directory alone.

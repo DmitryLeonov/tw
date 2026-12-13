@@ -142,7 +142,6 @@ func (bp *botPlayer) Run(ctx context.Context) {
 	bp.engine.SetConnected(bp.playerID, true)
 	defer bp.engine.SetConnected(bp.playerID, false)
 
-	turnCount := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -157,8 +156,13 @@ func (bp *botPlayer) Run(ctx context.Context) {
 		// Observation once per turn — provides expand/attack/fortify targets.
 		obs, err := bp.engine.Observation(bp.playerID)
 		if err != nil {
+			// Stamp the engine's actual turn, not 0: turn 0 is a real
+			// game turn, and the viewer history renders this entry as
+			// "Turn N". The player can only be gone here during the
+			// StopGame teardown window, so the recorded turn is the
+			// match's last one — not a phantom first turn.
 			bp.logger.Log(BotLogEntry{
-				Turn: 0, PlayerID: bp.playerID, PlayerName: bp.agent.Name(),
+				Turn: bp.engine.Status().Turn, PlayerID: bp.playerID, PlayerName: bp.agent.Name(),
 				ActionType: "error", Accepted: false, Reason: err.Error(),
 			})
 			time.Sleep(100 * time.Millisecond)
@@ -196,7 +200,6 @@ func (bp *botPlayer) Run(ctx context.Context) {
 
 		// Block until the next turn starts.
 		bp.engine.WaitForTurn(obs.Turn, ctx)
-		turnCount++
 	}
 }
 

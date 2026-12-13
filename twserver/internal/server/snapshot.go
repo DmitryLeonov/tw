@@ -91,15 +91,21 @@ func snapshotStateAndHistory(engine *game.Engine, bots botBookkeeping, phase Mat
 	return buildViewerState(engine, botIDs, entries, phase), entries
 }
 
-// uniqueResultsPath picks results.<stamp>.<ext>; if that name is already
-// taken (two matches saved in the same second), a counter suffix keeps both
-// records — the point of the timestamped name is that saves never overwrite
-// each other.
-func uniqueResultsPath(dir, stamp, ext string) string {
+// uniqueResultsFile opens results.<stamp>.<ext> for writing; if that name is
+// already taken (two matches saved in the same second), a counter suffix
+// keeps both records — the point of the timestamped name is that saves never
+// overwrite each other. The file is created with O_EXCL: stat-then-truncate
+// let two server processes sharing a results directory clobber the same
+// name inside that window.
+func uniqueResultsFile(dir, stamp, ext string) (*os.File, error) {
 	path := filepath.Join(dir, fmt.Sprintf("results.%s.%s", stamp, ext))
 	for n := 2; ; n++ {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return path
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err == nil {
+			return f, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
 		}
 		path = filepath.Join(dir, fmt.Sprintf("results.%s-%d.%s", stamp, n, ext))
 	}

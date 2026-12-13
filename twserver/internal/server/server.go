@@ -545,6 +545,18 @@ func (s *Server) StartGame() (bool, error) {
 			}
 		}
 
+		// Final roster check under the same s.mu that fences the WS
+		// disconnect cleanup: canStartGame is answered outside this lock,
+		// so the last participant can drop (or every bot spawn can be
+		// skipped — reserved names from operator removals) between that
+		// answer and here. Starting an empty match would leave the turn
+		// loop spinning: ResolveExpiredTurn refuses to resolve with no
+		// players, game over never fires, and the expired turn timer is
+		// re-armed with a zero window — a busy loop until StopGame.
+		if len(s.engine.Players()) == 0 {
+			return false, errors.New("cannot start: no players registered")
+		}
+
 		close(s.gameStarted)
 
 		// Wait for round manager to enter the main loop (game is actually processing).
@@ -587,12 +599,6 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 	// finished match must be stopped before a new one starts)
 	// which recreates the channel. Bots spawned by StartGame register
 	// through engine.Join directly and are not affected.
-	if s.gameHasStarted() {
-		writeJSON(w, http.StatusConflict, map[string]string{
-			"error": "game already started — new players can join only before the start",
-		})
-		return
-	}
 	var req struct {
 		Name string `json:"name"`
 	}
@@ -621,11 +627,26 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// The started check and the registration run under one s.mu hold
+	// (the body is already decoded — s.mu is never held across network
+	// IO): StartGame counts humans and spawns bots under the same lock
+	// before closing gameStarted, so a player cannot slip into the
+	// roster halfway through the start.
+	s.mu.Lock()
+	if s.gameHasStartedLocked() {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "game already started — new players can join only before the start",
+		})
+		return
+	}
 	p, err := s.engine.Join(name)
 	if err != nil {
+		s.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
+	s.mu.Unlock()
 	// Registration of a participant belongs in the match trail the log has
 	// to restore (twserver/AGENTS §12). The name is safe to print: engine.Join
 	// rejects control characters.
@@ -777,6 +798,16 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 	outbound, gen := s.rounds.Connect(p.ID)
 	s.mu.Unlock()
 
+	if outbound == nil {
+		// The event loop exited between the game-over check above and the
+		// registration (natural end of the match races the handshake):
+		// there is no consumer for this connection's actions — drop it.
+		// The client learns the real state from the HTTP state check it
+		// performs on a failed connection (twclients/AGENTS §13.2).
+		_ = conn.Close()
+		return
+	}
+
 	defer func() {
 		// Disconnect policy:
 		//  - during the match: the player stays registered — territory,
@@ -809,9 +840,7 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 	}()
 
-	writerDone := make(chan struct{})
 	go func() {
-		defer close(writerDone)
 		pingTicker := time.NewTicker(wsPingPeriod)
 		defer pingTicker.Stop()
 

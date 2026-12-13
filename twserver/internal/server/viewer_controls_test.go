@@ -214,11 +214,21 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 		"const shownAction = action || ACTION_DEFAULT;",
 		"stopBtn.disabled = commandInFlight || !stop;",
 		"const shownStop = stop || STOP_DEFAULT;",
-		"fetch(path, { method: 'POST' })",
+		"fetch(path, { method: 'POST', signal: ctrl.signal })",
+		"const ctrl = new AbortController();",
+		"setTimeout(() => ctrl.abort(), commandTimeoutMs)",
+		"clearTimeout(timer);",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("viewer.html is missing the availability rule %q", want)
 		}
+	}
+
+	// commandInFlight gates the buttons for as long as the command fetch
+	// lives, so every command fetch must carry an abort timer: a wedged
+	// request may not leave the controls dead until the page is reloaded.
+	if n := strings.Count(s, "new AbortController()"); n != 2 {
+		t.Errorf("the two console command fetches must both be abortable, got %d AbortController uses", n)
 	}
 
 	// The tooltip text comes from the same field the button applies
@@ -443,9 +453,10 @@ func TestSnapshotHTML_MatchControlsStayHidden(t *testing.T) {
 // The pair is chosen by where the player runs, not by who types: 💻 for a
 // built-in bot (it lives inside the server process), 🌐 for an external
 // client (it connects over the network — a client is a bot of another kind,
-// not necessarily a person). The table is rebuilt in two places (normal
-// update and the sort re-render) and saved results snapshots use the very
-// same page, so the markup is pinned for all of them. The glyph
+// not necessarily a person). The table is rebuilt through one shared row
+// template (normal update and the sort re-render both call it) and saved
+// results snapshots use the very same page, so the markup is pinned once for
+// all of them. The glyph
 // stands on its own — the coloured badge background is gone (the glyph
 // carries the meaning now), and the legend puts the glyph BEFORE the name so
 // the icons line up vertically across rows of different name lengths.
@@ -457,8 +468,8 @@ func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 	s := viewerPage(t)
 
 	cell := `<td><span class="player-dot" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || p.id)}</td>`
-	if n := strings.Count(s, cell); n != 2 {
-		t.Errorf("the player cell must carry the glyph after the swatch in both rebuild sites, got %d", n)
+	if n := strings.Count(s, cell); n != 1 {
+		t.Errorf("the shared row template must carry the glyph after the swatch exactly once, got %d", n)
 	}
 	// Legend: swatch, glyph, name — the glyph precedes the name so it
 	// aligns vertically regardless of name length.
@@ -506,8 +517,8 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	if !strings.Contains(s, "<th>#</th>") {
 		t.Error("the row number column header must be a plain # without sorting")
 	}
-	if n := strings.Count(s, "<td>${i + 1}</td>"); n != 2 {
-		t.Errorf("row number cells must exist in both rebuild sites, got %d", n)
+	if n := strings.Count(s, "<td>${i + 1}</td>"); n != 1 {
+		t.Errorf("the shared row template must carry the row number cell exactly once, got %d", n)
 	}
 	// The name header is titled Player.
 	if !strings.Contains(s, `<th data-sort="name">Player</th>`) {
@@ -516,17 +527,15 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	if strings.Contains(s, ">Name</th>") {
 		t.Error("the old Name header word must be gone")
 	}
-	// Column order # -> player -> territory in both rebuild sites: the
+	// Column order # -> player -> territory in the shared row template: the
 	// player cell (swatch, glyph, name) sits between the row number and
 	// the territory number.
 	for _, order := range []string{
 		"<td>${i + 1}</td>\n        <td><span class=\"player-dot\"",
-		"<td>${i + 1}</td>\n          <td><span class=\"player-dot\"",
 		" ${escapeHtml(p.name || p.id)}</td>\n        <td>${p.territory || 0}</td>",
-		" ${escapeHtml(p.name || p.id)}</td>\n          <td>${p.territory || 0}</td>",
 	} {
 		if !strings.Contains(s, order) {
-			t.Error("the column order # -> player -> territory must hold in both rebuild sites")
+			t.Error("the column order # -> player -> territory must hold in the shared row template")
 		}
 	}
 	// The Status header carries no word: the cells are self-describing
@@ -539,10 +548,10 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 		t.Error("the Status header word must be gone")
 	}
 	if strings.Contains(s, "<td>${p.score}</td>") {
-		t.Error("score cells must be gone from both rebuild sites")
+		t.Error("score cells must be gone from the shared row template")
 	}
-	if n := strings.Count(s, "<td>${p.territory || 0}</td>"); n != 2 {
-		t.Errorf("territory cells must exist in both rebuild sites, got %d", n)
+	if n := strings.Count(s, "<td>${p.territory || 0}</td>"); n != 1 {
+		t.Errorf("the shared row template must carry the territory cell exactly once, got %d", n)
 	}
 
 	// Alignment: every header centered (the block starts with the rule),

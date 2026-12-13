@@ -20,9 +20,8 @@ var viewerFS embed.FS
 
 // viewerClient represents a connected SSE viewer.
 type viewerClient struct {
-	events        chan viewerEvent
-	done          chan struct{}
-	headerWritten bool
+	events chan viewerEvent
+	done   chan struct{}
 }
 
 // viewerEvent is an event sent to a viewer client.
@@ -185,6 +184,13 @@ func (v *Viewer) broadcastState() {
 		clients = append(clients, c)
 	}
 	v.mu.RUnlock()
+	if len(clients) == 0 {
+		// Nobody is watching: skip building the snapshot (a full board
+		// walk on every turn and every viewer_update_interval tick).
+		// SSE connections send their initial state inline, not through
+		// this path, so no subscriber ever misses a frame.
+		return
+	}
 
 	state := v.viewerState()
 	data, _ := json.Marshal(state)
@@ -208,6 +214,9 @@ func (v *Viewer) broadcastHistory() {
 		clients = append(clients, c)
 	}
 	v.mu.RUnlock()
+	if len(clients) == 0 {
+		return // see broadcastState: no subscriber, no snapshot
+	}
 
 	entries := v.botManager.LogEntries()
 	data, _ := json.Marshal(entries)

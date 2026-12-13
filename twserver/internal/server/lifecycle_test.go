@@ -43,6 +43,12 @@ func newLifecycleTestServer(t *testing.T) *Server {
 func TestStartGame_ConcurrentSingleStarter(t *testing.T) {
 	srv := newLifecycleTestServer(t)
 
+	// An empty roster is refused, so the race needs a participant for the
+	// winner to have something to start.
+	if _, err := srv.engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	started := 0
@@ -86,15 +92,18 @@ func TestServer_ConcurrentStartStopStorm(t *testing.T) {
 	wg.Wait()
 
 	// Deterministic tail: after the storm the server must still behave —
-	// stop cleanly, start again, register a player and see turns advance.
+	// stop cleanly, register a player, start again and see turns advance.
+	// The join comes before the start: StopGame tore the match down and
+	// reopened registration, and StartGame refuses an empty roster. (Inside
+	// the storm most starts are refused for the same reason — what matters
+	// there is that no call panics and exactly one loop survives.)
 	srv.StopGame()
-	if started, err := srv.StartGame(); !started || err != nil {
-		t.Fatalf("expected StartGame to succeed after StopGame, got started=%v err=%v", started, err)
-	}
-
 	player, err := srv.engine.Join("P1")
 	if err != nil {
 		t.Fatalf("join after storm: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("expected StartGame to succeed after StopGame, got started=%v err=%v", started, err)
 	}
 	srv.rounds.Connect(player.ID)
 
@@ -113,6 +122,9 @@ func TestServer_ConcurrentStartStopStorm(t *testing.T) {
 // call StopGame concurrently. Neither may panic and the loop must restart.
 func TestServer_StopGameConcurrentWithGameOverHandler(t *testing.T) {
 	srv := newLifecycleTestServer(t)
+	if _, err := srv.engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
 	srv.StartGame()
 
 	var wg sync.WaitGroup
@@ -126,7 +138,11 @@ func TestServer_StopGameConcurrentWithGameOverHandler(t *testing.T) {
 	wg.Wait()
 
 	// The last StopGame must have left a running loop: Ready closes after
-	// the restart once the game is started again.
+	// the restart once the game is started again. StopGame cleared the
+	// roster, so the start needs a participant.
+	if _, err := srv.engine.Join("P1"); err != nil {
+		t.Fatalf("join after stop: %v", err)
+	}
 	srv.StartGame()
 	select {
 	case <-srv.rounds.Ready():
@@ -188,7 +204,7 @@ func TestBotManager_ConcurrentShutdownResetContext(t *testing.T) {
 // dead match where every action was rejected with "game is over".
 func TestStartGame_FinishedMatchRefused(t *testing.T) {
 	engine := game.NewEngine(game.Config{
-		MaxPlayers: 2,
+		MaxPlayers: 3,
 		MaxTurns:   1,
 		TurnDelay:  50 * time.Millisecond,
 		Width:      10,
@@ -233,15 +249,20 @@ func TestStartGame_FinishedMatchRefused(t *testing.T) {
 		t.Errorf("expected 409 from /api/v1/start on a finished match, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Stop first, then a new match starts normally.
+	// Stop first, then a new match starts normally. StopGame cleared the
+	// roster, so the new match needs a participant of its own; the join
+	// that follows the restart proves registration is open again.
 	srv.StopGame()
+	if _, err := engine.Join("P2"); err != nil {
+		t.Fatalf("join after stop: %v", err)
+	}
 	if started, err := srv.StartGame(); !started || err != nil {
 		t.Fatalf("expected StartGame to succeed after StopGame, got started=%v err=%v", started, err)
 	}
 	if engine.IsGameOver() {
 		t.Error("match restarted after StopGame must not be game over")
 	}
-	if _, err := engine.Join("P2"); err != nil {
+	if _, err := engine.Join("P3"); err != nil {
 		t.Errorf("Join after restart must be accepted: %v", err)
 	}
 }
@@ -702,6 +723,11 @@ func TestShutdownSerializedUnderServerLock(t *testing.T) {
 func TestServer_ShutdownRacesStopGame(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		srv := newLifecycleTestServer(t)
+		// StartGame refuses an empty roster, so the match being raced has
+		// a participant.
+		if _, err := srv.engine.Join("P1"); err != nil {
+			t.Fatalf("iteration %d: join: %v", i, err)
+		}
 		srv.StartGame()
 
 		var wg sync.WaitGroup
@@ -727,7 +753,11 @@ func TestServer_ShutdownRacesStopGame(t *testing.T) {
 
 		// StopGame was last: the restarted loop must come up. StartGame
 		// itself waits for Ready (bounded), so a dead loop shows up as
-		// ready staying open afterwards.
+		// ready staying open afterwards. StopGame also cleared the roster,
+		// so the start gets a participant of its own.
+		if _, err := srv.engine.Join("P1"); err != nil {
+			t.Fatalf("iteration %d: join after the race: %v", i, err)
+		}
 		if started, err := srv.StartGame(); !started || err != nil {
 			t.Fatalf("iteration %d: StartGame after the race: started=%v err=%v", i, started, err)
 		}

@@ -714,10 +714,10 @@ func TestRun_DropsStaleGenerationAction(t *testing.T) {
 	engine.Join("Alice") // player p01 in the engine
 
 	// First connection becomes stale after the second register.
-	_, staleGen := rm.register("p01", false)
+	_, staleGen, _ := rm.register("p01", false)
 	// register returns the outbound channel and its generation; the
 	// second call supersedes the first.
-	current, curGen := rm.register("p01", false)
+	current, curGen, _ := rm.register("p01", false)
 	if curGen <= staleGen {
 		t.Fatalf("expected generation to increase, got %d -> %d", staleGen, curGen)
 	}
@@ -833,7 +833,7 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 	rm.SetResultsDir(t.TempDir())
 	defer rm.Shutdown()
 
-	outbound, _ := rm.register("p01", false)
+	outbound, _, _ := rm.register("p01", false)
 
 	const overflow = 5
 	for i := 0; i < defaultMaxPendingActions+overflow; i++ {
