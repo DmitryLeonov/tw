@@ -330,7 +330,8 @@ Error: observation failed with status 401: unauthorized
 поэтому он делает re-join ради нового токена и переподключает WebSocket.
 Перезапуск нужен только если отказал сам `join` — `match is full`,
 `already registered`, `game already started`; такие ответы клиент считает
-фатальными и корректно завершается.
+фатальными и завершается с кодом выхода 1. Ctrl+C и исчерпанный бюджет
+реконнектов — противоположный случай: штатный выход с кодом 0.
 
 ### Stale Turn Error
 

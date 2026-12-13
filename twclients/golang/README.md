@@ -332,7 +332,8 @@ client handles this itself: a failed state read is treated as a lost
 connection, so it re-joins for a fresh token and reconnects the WebSocket.
 Restarting is only needed if the join itself is rejected — `match is full`,
 `already registered`, `game already started` — which the client treats as
-fatal and exits.
+fatal and exits with code 1. Ctrl+C and an exhausted reconnect budget are the
+opposite case: a designed stop with code 0.
 
 ### Stale Turn Error
 

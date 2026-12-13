@@ -80,7 +80,7 @@ The server sends `CONNECTED`, then one `OBSERVATION` for the current turn. Submi
 After submitting an action, the server replies with `ACTION_ACCEPTED`. When the round
 resolves, every connected client receives `TURN_RESOLVED` (including the round results),
 followed by exactly one `OBSERVATION` for the next turn. A missing action becomes `pass`
-when the round timeout expires. Reconnecting clients receive the current observation.
+when the turn window (`turn_delay`) closes. Reconnecting clients receive the current observation.
 
 Supported actions:
 
@@ -124,7 +124,7 @@ It uses Server-Sent Events (SSE) at `/api/v1/viewer/events` to stream game state
 - Each player starts with 5 energy and a base
 - One action per player per turn
 - All submitted actions are resolved together at the round boundary
-- A missing action becomes `pass` when the turn timeout expires
+- A missing action becomes `pass` when the turn window (`turn_delay`) closes
 - A match ends after `MAX_TURNS`
 
 ## Bots
@@ -185,8 +185,8 @@ everyone else. This prevents data races and eliminates double-resolution bugs.
 Every turn follows a strict ordering:
 
 1. **ACTION_ACCEPTED** — sent to the player who submitted, immediately after acceptance.
-2. **TURN_RESOLVED** — broadcast to all connected clients when all players have submitted
-   (or the timeout expires). Includes per-player results.
+2. **TURN_RESOLVED** — broadcast to all connected clients when the turn window
+   (`turn_delay`) closes. Includes per-player results.
 3. **OBSERVATION** — sent to each client after TURN_RESOLVED, showing the board state for
    the next turn.
 
