@@ -208,25 +208,26 @@
     margin-right: 4px;
     vertical-align: middle;
   }
-  #players-table td:nth-child(3) {
+  #players-table td:nth-child(2) {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   /* Column alignment (audit #242): numbers read against the right edge,
      glyph columns sit centered. Column order is fixed by the thead and
-     both row rebuilds: territory, type, name, energy, status — the type
-     glyph precedes the name, mirroring the Players legend (swatch, glyph,
-     name), and the score column is hidden from the observer. Headers
-     follow their column (audit #244): name left, numeric headers right
-     above their numbers, the rest centered; the type header is empty
-     (audit #245), its icon cells need no caption. */
-  #players-table td:nth-child(1) { text-align: right; }
-  #players-table td:nth-child(2) { text-align: center; }
+     both row rebuilds: row number, player, territory, energy, status —
+     the type glyph lives inside the player cell after the colour swatch,
+     mirroring the Players legend (swatch, glyph, name), there is no
+     separate type column, the # column carries plain row positions
+     (audit #246), and the score column is hidden from the observer.
+     Headers follow their column (audit #244): Player left, numeric
+     headers right above their numbers, the rest centered. */
+  #players-table td:nth-child(1) { text-align: center; }
+  #players-table td:nth-child(3) { text-align: right; }
   #players-table td:nth-child(4) { text-align: right; }
   #players-table td:nth-child(5) { text-align: center; }
-  #players-table th:nth-child(1) { text-align: right; }
-  #players-table th:nth-child(3) { text-align: left; }
+  #players-table th:nth-child(2) { text-align: left; }
+  #players-table th:nth-child(3) { text-align: right; }
   #players-table th:nth-child(4) { text-align: right; }
   /* History */
   #history-list { list-style: none; }
@@ -338,9 +339,9 @@
           <table id="players-table">
             <thead>
               <tr>
+                <th>#</th>
+                <th data-sort="name">Player</th>
                 <th data-sort="territory" title="Territory">↓ 🚩</th>
-                <th title="Type"></th>
-                <th data-sort="name">Name</th>
                 <th data-sort="energy" title="Energy">⚡</th>
                 <th title="Status"></th>
               </tr>
@@ -701,14 +702,14 @@
       }
       return sortDir[sortKey] ? vb - va : va - vb;
     });
-    for (const p of sorted) {
+    for (const [i, p] of sorted.entries()) {
       const tr = document.createElement('tr');
       const color = getPlayerColor(p.id);
       const isBot = botIds.has(p.id);
       tr.innerHTML = `
+        <td>${i + 1}</td>
+        <td><span class="player-dot" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || p.id)}</td>
         <td>${p.territory || 0}</td>
-        <td>${isBot ? '💻' : '🌐'}</td>
-        <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
         <td>${p.energy || 0}</td>
         <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
       `;
@@ -952,14 +953,14 @@
       // Re-render table with sorted players
       const botIds = new Set((gameState.bot_players || []).map(p => p.id));
       playersBody.innerHTML = '';
-      for (const p of players) {
+      for (const [i, p] of players.entries()) {
         const tr = document.createElement('tr');
         const color = getPlayerColor(p.id);
         const isBot = botIds.has(p.id);
         tr.innerHTML = `
+          <td>${i + 1}</td>
+          <td><span class="player-dot" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || p.id)}</td>
           <td>${p.territory || 0}</td>
-          <td>${isBot ? '💻' : '🌐'}</td>
-          <td><span class="player-dot" style="background:${color}"></span>${escapeHtml(p.name || p.id)}</td>
           <td>${p.energy || 0}</td>
           <td>${p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')}</td>
         `;

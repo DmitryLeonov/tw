@@ -448,15 +448,17 @@ func TestSnapshotHTML_MatchControlsStayHidden(t *testing.T) {
 // same page, so the markup is pinned for all of them. Audit #241: the glyph
 // stands on its own — the coloured badge background is gone (the glyph
 // carries the meaning now), and the legend puts the glyph BEFORE the name so
-// the icons line up vertically across rows of different name lengths. The
-// engine/API terminology (bot/human) stays untouched — glyphs are only
-// presentation.
+// the icons line up vertically across rows of different name lengths. Audit
+// #246: the table has no separate type column any more — the glyph sits
+// inside the player cell right after the colour swatch, in the same order as
+// in the legend. The engine/API terminology (bot/human) stays untouched —
+// glyphs are only presentation.
 func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 	s := viewerPage(t)
 
-	badge := `<td>${isBot ? '💻' : '🌐'}</td>`
-	if n := strings.Count(s, badge); n != 2 {
-		t.Errorf("the results table must render the bare glyph cell in both rebuild sites, got %d", n)
+	cell := `<td><span class="player-dot" style="background:${color}"></span>${isBot ? '💻' : '🌐'} ${escapeHtml(p.name || p.id)}</td>`
+	if n := strings.Count(s, cell); n != 2 {
+		t.Errorf("the player cell must carry the glyph after the swatch in both rebuild sites, got %d", n)
 	}
 	// Legend: swatch, glyph, name — the glyph precedes the name so it
 	// aligns vertically regardless of name length.
@@ -473,14 +475,15 @@ func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 }
 
 // TestViewerHTML_ResultsTableColumns: column layout of the results table
-// (audit #242). The observer-facing columns are territory, type, name,
-// energy, status — the type glyph precedes the name, mirroring the Players
-// legend (audit #245); Score is hidden (it carries little information for
-// an observer; the API state keeps the field). Headers follow their column
-// (#244); numeric cells align right, glyph cells center. The Territory and
-// Energy headers are single glyphs (🚩, ⚡) with a title tooltip so the
-// meaning survives; the Type and Status headers are empty cells with a
-// tooltip only.
+// (audit #242). The observer-facing columns are row number (#), player,
+// territory, energy, status (audit #246) — the type glyph lives inside the
+// player cell after the colour swatch and there is no separate type column;
+// Score is hidden (it carries little information for an observer; the API
+// state keeps the field). Headers follow their column (#244); numeric cells
+// align right, glyph cells center. The Territory and Energy headers are
+// single glyphs (🚩, ⚡) with a title tooltip so the meaning survives; the
+// Status header is an empty cell with a tooltip only. The # column is not
+// sortable and shows row positions, not player-bound numbers.
 func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	s := viewerPage(t)
 
@@ -493,24 +496,37 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	if strings.Contains(s, `data-sort="score"`) {
 		t.Error("the Score column must be hidden from the results table")
 	}
-	// The Type header carries no word (audit #245): the column moved in
-	// front of the name, mirroring the Players legend (swatch, glyph,
-	// name), and its icon cells need no caption — only the tooltip keeps
-	// the name available.
-	if !strings.Contains(s, `<th title="Type"></th>`) {
-		t.Error("the Type header must be an empty cell with a tooltip")
+	// Audit #246: the separate Type column is gone — the glyph moved into
+	// the player cell — and its header is gone with it.
+	if strings.Contains(s, `title="Type"`) || strings.Contains(s, ">Type</th>") {
+		t.Error("the separate Type column and its header must be gone (audit #246)")
 	}
-	if strings.Contains(s, ">Type</th>") {
-		t.Error("the Type header word must be gone")
+	// The first column is a plain row number: header "#", no data-sort,
+	// cells carry the loop position (audit #246).
+	if !strings.Contains(s, "<th>#</th>") {
+		t.Error("the row number column header must be a plain # without sorting")
 	}
-	// Column order territory -> type -> name in both rebuild sites: the
-	// glyph cell immediately precedes the name cell.
+	if n := strings.Count(s, "<td>${i + 1}</td>"); n != 2 {
+		t.Errorf("row number cells must exist in both rebuild sites, got %d", n)
+	}
+	// The name header is titled Player (audit #246).
+	if !strings.Contains(s, `<th data-sort="name">Player</th>`) {
+		t.Error("the name header must be titled Player")
+	}
+	if strings.Contains(s, ">Name</th>") {
+		t.Error("the old Name header word must be gone")
+	}
+	// Column order # -> player -> territory in both rebuild sites: the
+	// player cell (swatch, glyph, name) sits between the row number and
+	// the territory number (audit #246).
 	for _, order := range []string{
-		"<td>${p.territory || 0}</td>\n        <td>${isBot ? '💻' : '🌐'}</td>\n        <td><span class=\"player-dot\"",
-		"<td>${p.territory || 0}</td>\n          <td>${isBot ? '💻' : '🌐'}</td>\n          <td><span class=\"player-dot\"",
+		"<td>${i + 1}</td>\n        <td><span class=\"player-dot\"",
+		"<td>${i + 1}</td>\n          <td><span class=\"player-dot\"",
+		" ${escapeHtml(p.name || p.id)}</td>\n        <td>${p.territory || 0}</td>",
+		" ${escapeHtml(p.name || p.id)}</td>\n          <td>${p.territory || 0}</td>",
 	} {
 		if !strings.Contains(s, order) {
-			t.Error("the type glyph column must precede the name column in both rebuild sites")
+			t.Error("the column order # -> player -> territory must hold in both rebuild sites")
 		}
 	}
 	// The Status header carries no word: the cells are self-describing
@@ -535,14 +551,14 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 		t.Error("table headers must be centered")
 	}
 	for _, rule := range []string{
-		"#players-table td:nth-child(1) { text-align: right; }",  // territory
-		"#players-table td:nth-child(2) { text-align: center; }", // type
+		"#players-table td:nth-child(1) { text-align: center; }", // row number
+		"#players-table td:nth-child(3) { text-align: right; }",  // territory
 		"#players-table td:nth-child(4) { text-align: right; }",  // energy
 		"#players-table td:nth-child(5) { text-align: center; }", // status
-		// Headers follow their column (audit #244): name left, numeric
-		// headers right; the empty type and status headers stay centered.
-		"#players-table th:nth-child(1) { text-align: right; }",
-		"#players-table th:nth-child(3) { text-align: left; }",
+		// Headers follow their column (audit #244): Player left, numeric
+		// headers right; the # and status headers stay centered.
+		"#players-table th:nth-child(2) { text-align: left; }",
+		"#players-table th:nth-child(3) { text-align: right; }",
 		"#players-table th:nth-child(4) { text-align: right; }",
 	} {
 		if !strings.Contains(s, rule) {
