@@ -146,7 +146,7 @@ Flags:
 
 `run.sh` / `run.cmd` launch the built binary (build it with `build.sh` /
 `build.cmd`) and accept the same option set: `--name`, `--config`, `--log-level`;
-an unknown option is an error with the Usage line (audit #193).
+an unknown option is an error with the Usage line.
 
 ### Using the Config File
 
@@ -184,7 +184,7 @@ built-in default is also `http://127.0.0.1:8080`.
 | `max_retries` | int | `10` | Maximum WebSocket reconnects before the client exits |
 
 A missing config file is not an error: the client starts with the defaults
-above and logs a warning naming the path (audit #187).
+above and logs a warning naming the path.
 
 ### CLI Flag Precedence
 
@@ -366,7 +366,7 @@ level=ERROR msg="invalid configuration" error="unknown strategy \"my-strat\" (av
 **Fix**: Check the `strategy` field of `config.json`. Currently supported: `simple`
 only. The client does not fall back to another strategy — it logs the error and
 exits with code 1, because silently playing an algorithm the student did not
-write hides the mistake (audit #94). Register the strategy in `createStrategy`
+write hides the mistake. Register the strategy in `createStrategy`
 (see “Adding a Custom Strategy”).
 
 ### High Memory Usage

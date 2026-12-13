@@ -26,7 +26,7 @@ Environment variables override config.json values:
 `TURN_DELAY_SECONDS` overrides `turn_delay` from `config.json` (it is an integer
 number of seconds; values ≤ 0 or unparsable fall back to the 15 s default). The
 variable used to be called `TURN_TIMEOUT_SECONDS` and that name is not read any
-more — `turn_delay` is the turn period, not a wait ceiling (audit #200). Without
+more — `turn_delay` is the turn period, not a wait ceiling. Without
 a config file the default is 15 seconds. A turn lasts exactly `turn_delay`: the
 server resolves it when that window expires, not when the last player submits an
 action, so a match lasts `max_turns × turn_delay` whatever the clients do.

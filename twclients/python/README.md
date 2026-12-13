@@ -111,7 +111,7 @@ uv run python main.py --config config.json --log-level DEBUG
 
 `run.sh` / `run.cmd` run the client through `uv` and accept the same option
 set: `--name`, `--config`, `--log-level`; an unknown option is an error with
-the Usage line (audit #193).
+the Usage line.
 
 ### Configuration File
 
@@ -146,7 +146,6 @@ built-in default is also `http://127.0.0.1:8080`.
 
 A missing config file (for example a mistyped `--config` path) is not an
 error: the client keeps the defaults above and logs a warning naming the file
-(audit #187).
 
 Output goes to stdout and, when `logs_dir` is set, to `logs_dir/<player_name>.log`.
 

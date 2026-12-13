@@ -111,7 +111,7 @@ dotnet run -- --strategy Simple
 
 `run.sh` / `run.cmd` launch the published DLL (build it with `build.sh` /
 `build.cmd`) and accept the same option set: `--name`, `--config`, `--strategy`;
-an unknown option is an error with the Usage line (audit #193).
+an unknown option is an error with the Usage line.
 
 ### Run All Clients (Go + Python + C#)
 
@@ -198,14 +198,13 @@ Note: the C# client has no log level setting — every message is written to the
 
 The config file is optional: if the path given by `--config` does not exist, the
 client keeps the defaults above and writes a `[CONFIG] Warning` line to the log
-(audit #187).
 
 A relative `--config` path is resolved against the current directory — the same
 anchor the Go and Python clients use. The path is resolved once, so the settings
 and the warning about a missing file always describe the same file: previously
 the JSON provider looked next to the executable (where the project keeps a copy
 of `config.json`) while the warning looked in the current directory, and a
-relative path was applied silently (audit #231).
+relative path was applied silently.
 
 ### Environment Variables
 
