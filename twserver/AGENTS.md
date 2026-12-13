@@ -263,7 +263,10 @@ HTTP-визуализация (`twserver/internal/server/viewer.go`) должн�
 **Правила Viewer:**
 
 1. `viewer.html` встраивается через `//go:embed viewer.html`.
-2. SSE использует `EventSource` в браузере.
+2. SSE использует `EventSource` в браузере. Поток долговременный:
+   `ServeEvents` снимает серверный write-deadline для своего ответа, чтобы
+   `WriteTimeout` не рвал стрим по таймеру и индикатор `Live` не мигал на
+   паузах (audit #239).
 3. `StartMonitoring(ctx)` — фоновый goroutine, транслирующий обновления каждые 5 секунд.
 4. Viewer не требует аутентификации.
 5. `buildViewerState(engine, botIDs, entries, phase)` — общая функция сборки

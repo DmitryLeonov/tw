@@ -275,7 +275,9 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 **Правила Viewer:**
 
 1. `viewer.html` встраивается через `//go:embed viewer.html`.
-2. SSE использует `EventSource` в браузере.
+2. SSE использует `EventSource` в браузере. Поток долговременный:
+   `ServeEvents` снимает серверный write-deadline для своего ответа, чтобы
+   `WriteTimeout` не рвал стрим по таймеру (audit #239).
 3. `StartMonitoring(ctx)` — фоновый goroutine, транслирующий обновления каждые 5 секунд.
 4. Viewer не требует аутентификации.
 5. `buildViewerState()` собирает данные из Engine, BotManager и фазы матча.
@@ -577,6 +579,7 @@ cd twserver && go test -race -v ./...
 | `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, relative/absolute paths |
 | `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown |
 | `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка (audit #160), buildViewerState, client removal, фазы матча `waiting → playing → paused → stopped → waiting` и их поле `phase`, `NotifyChange` вне очереди будит SSE-трансляцию (#232) |
+| `viewer_sse_deadline_test.go` | SSE-стрим снимает серверный write-deadline для своего ответа (#239): `ServeEvents` вызывает `SetWriteDeadline(time.Time{})` (пин через `Unwrap`-recorder), а реальный HTTP-сервер с `WriteTimeout` 400 мс продолжает доставлять события в окне 2 с — индикатор `Live` не мигает раз в минуту |
 | `viewer_xss_test.go` | Имена игроков и тексты отказов экранируются в HTML вьюера (в т.ч. в снимке результатов) |
 | `viewer_controls_test.go` | Кнопки управления матчем на странице (#233, одна кнопка действия — #235, символ кнопки стоп по фазе — #236): расположение между `Status` и индикатором, медиа-символы (`▶`/`⏸`/`⏯`, `⏹` и `↻`), доступность по фазе, гейт по loopback-хосту страницы, скрытие в HTML-записи матча; консольные эндпоинты `start`/`stop`/`pause`/`resume` — `403` удалённому адресу и `200` с localhost без влияния на матч; крестик `✕` удаления клиента в легенде — только не-боты, только фаза `waiting`, только live+loopback, POST `/api/v1/remove` с `player_id`, в таблице результатов и в снимке крестиков нет; подпись кнопки действия берётся тем же полем, которое читает кнопка (`title`), — раньше всплывала `undefined` (#237) |
 | `remove_test.go` | `POST /api/v1/remove` (#237): `403` удалённому адресу, `405` на GET, `400` на кривой JSON и пустой `player_id`, `404` на неизвестный ID; успешное удаление закрывает WS-очередь, гасит токен (`/state` → `401`), снимает регистрацию, не трогает других участников и не удаляет игрока дважды (fence `DisconnectAndForget`); клиент без сокета удаляется с `disconnected: false`; после старта матча — `409` без влияния на состав, токен и соединение; резерв имени до `stop` (#238): повторный `/join` с удалённым именем — `409` с маркером `removed by the operator`, другое имя регистрируется, после `stop` имя снова свободно |
