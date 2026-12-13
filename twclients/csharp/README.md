@@ -189,6 +189,11 @@ dotnet run -- --config config.json
 | `LogsDir`            | string  | Directory for `LogsDir/PlayerName.log`; empty means console only | `""` |
 | `Strategy`           | string  | Strategy to use (`Simple`)           | `Simple`            |
 
+The `ServerUrl` in the bundled `config.json` is `http://127.0.0.1:8080`, not
+`http://localhost:8080`: on some setups (e.g. WSL2 localhost forwarding)
+`localhost` resolves to `::1` first and the connection attempt hangs instead
+of falling back to IPv4. The built-in default is still `http://localhost:8080`.
+
 Note: the C# client has no log level setting — every message is written to the console and to the log file.
 
 The config file is optional: if the path given by `--config` does not exist, the

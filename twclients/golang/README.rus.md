@@ -147,7 +147,7 @@ Flags:
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "MyAwesomeBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -156,6 +156,11 @@ Flags:
   "max_retries": 10
 }
 ```
+
+В поставляемом `config.json` указан явный `127.0.0.1` вместо `localhost`:
+в некоторых окружениях (например, WSL2 с пробросом localhost) `localhost`
+резолвится сначала в `::1`, и попытка соединения зависает вместо отката
+на IPv4. Встроенное значение по умолчанию — по-прежнему `http://localhost:8080`.
 
 ## Конфигурация
 

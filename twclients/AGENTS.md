@@ -416,11 +416,19 @@ public interface IGameStrategy
 
 ## 11. Конфигурация
 
+**Файлы `config.json`, поставляемые в репозитории, используют явный
+`http://127.0.0.1:8080`, а не `http://localhost:8080`** (решение от 13.12.2026):
+при WSL2-пробросе `localhost` может резолвиться в `[::1]`, и клиент, который
+диллит последовательно (Python, .NET), зависает на IPv6-адресе вместо
+IPv4-fallback; явный `127.0.0.1` работает стабильно. Значения по умолчанию
+в коде клиентов при этом остаются `http://localhost:8080` — их пинят тесты,
+не менять.
+
 ### 11.1 Go-клиент
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "StudentBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -436,7 +444,7 @@ CLI-флаги: `--server`, `--name`, `--config`, `--log-level`.
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "StudentBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -466,7 +474,7 @@ Python читает тот же файл рядом с собой, что Go и 
 
 ```json
 {
-  "ServerUrl": "http://localhost:8080",
+  "ServerUrl": "http://127.0.0.1:8080",
   "PlayerName": "StudentBot",
   "HttpTimeoutSeconds": 10,
   "Strategy": "Simple",

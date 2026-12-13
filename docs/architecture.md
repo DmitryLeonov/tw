@@ -497,7 +497,7 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "StudentBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -511,7 +511,7 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 
 ```json
 {
-  "ServerUrl": "http://localhost:8080",
+  "ServerUrl": "http://127.0.0.1:8080",
   "PlayerName": "StudentBot",
   "HttpTimeoutSeconds": 10,
   "Strategy": "Simple",
@@ -519,6 +519,11 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
   "LogsDir": "logs"
 }
 ```
+
+В репозиторных `config.json` клиентов указан явный `http://127.0.0.1:8080`,
+а не `localhost`: при WSL2-пробросе `localhost` может резолвиться в `[::1]`,
+и последовательный dial (Python, .NET) зависает на IPv6-адресе. Дефолты
+в коде клиентов — `http://localhost:8080` (см. twclients/AGENTS.md §11).
 
 **Приоритет:** CLI-флаги > config.json > значения по умолчанию.
 

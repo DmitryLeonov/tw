@@ -150,7 +150,7 @@ Edit `config.json`:
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "MyAwesomeBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -159,6 +159,11 @@ Edit `config.json`:
   "max_retries": 10
 }
 ```
+
+The bundled `config.json` uses the explicit `127.0.0.1` instead of `localhost`:
+on some setups (e.g. WSL2 localhost forwarding) `localhost` resolves to `::1`
+first and the connection attempt hangs instead of falling back to IPv4. The
+built-in default is still `http://localhost:8080`.
 
 ## Configuration
 
