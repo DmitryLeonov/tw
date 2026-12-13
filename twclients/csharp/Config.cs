@@ -28,7 +28,7 @@ public sealed class ClientConfig
 /// </summary>
 public static class ConfigLoader
 {
-    public const string DefaultServerUrl = "http://localhost:8080";
+    public const string DefaultServerUrl = "http://127.0.0.1:8080";
     public const string DefaultPlayerName = "StudentBot";
     public const string DefaultStrategy = "Simple";
     public const int DefaultHttpTimeoutSeconds = 10;

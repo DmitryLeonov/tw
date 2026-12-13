@@ -141,7 +141,7 @@ def _positive_number(key: str, value: Any, default: float, integer: bool = False
 def build_config(args: argparse.Namespace) -> Dict[str, Any]:
     """Merge CLI args with config file defaults."""
     defaults: Dict[str, Any] = {
-        "server": "http://localhost:8080",
+        "server": "http://127.0.0.1:8080",
         "player_name": "StudentBot",
         "http_timeout": 10,
         "log_level": "INFO",

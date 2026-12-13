@@ -21,7 +21,7 @@ type Config struct {
 // DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() *Config {
 	return &Config{
-		Server:      "http://localhost:8080",
+		Server:      "http://127.0.0.1:8080",
 		PlayerName:  "StudentBot",
 		HTTPTimeout: 10,
 		LogLevel:    "INFO",

@@ -47,7 +47,7 @@ def test_build_config_falls_back_to_defaults(tmp_path):
     """The documented defaults apply when the config file does not exist."""
     config = client_main.build_config(
         _args(config=str(tmp_path / "absent.json")))
-    assert config["server"] == "http://localhost:8080"
+    assert config["server"] == "http://127.0.0.1:8080"
     assert config["player_name"] == "StudentBot"
     assert config["http_timeout"] == 10
     assert config["max_retries"] == 10
@@ -178,7 +178,7 @@ def test_build_config_reads_cwd_config_without_flags(tmp_path, monkeypatch):
     assert config["player_name"] == "CwdBot"
     assert config["max_retries"] == 3
     # Ключи, которых в файле нет, остаются на значениях по умолчанию.
-    assert config["server"] == "http://localhost:8080"
+    assert config["server"] == "http://127.0.0.1:8080"
 
 
 # --- audit #254: битый config.json не роняет процесс ---

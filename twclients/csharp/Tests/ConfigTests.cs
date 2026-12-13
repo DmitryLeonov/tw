@@ -14,7 +14,7 @@ public class ConfigTests
     {
         var cfg = ConfigLoader.Load(EmptyConfig());
 
-        Assert.Equal("http://localhost:8080", cfg.ServerUrl);
+        Assert.Equal("http://127.0.0.1:8080", cfg.ServerUrl);
         Assert.Equal("StudentBot", cfg.PlayerName);
         Assert.Equal("Simple", cfg.Strategy);
         Assert.Equal(10, cfg.HttpTimeoutSeconds);
@@ -40,7 +40,7 @@ public class ConfigTests
 
         var cfg = ConfigLoader.Load(configuration);
 
-        Assert.Equal("http://localhost:8080", cfg.ServerUrl);
+        Assert.Equal("http://127.0.0.1:8080", cfg.ServerUrl);
         Assert.Equal("StudentBot", cfg.PlayerName);
         Assert.Equal(10, cfg.HttpTimeoutSeconds);
         Assert.Equal(10, cfg.MaxRetries);
@@ -251,7 +251,7 @@ public class ConfigTests
         // and read what it reports. Without the single resolution the JSON
         // provider would look next to the executable, find the copy of
         // config.json the project keeps there, and the client would run as
-        // "StudentBot" against localhost:8080 with no warning at all.
+        // "StudentBot" against 127.0.0.1:8080 with no warning at all.
         var dir = CreateTempDir();
         try
         {
