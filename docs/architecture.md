@@ -491,6 +491,8 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 
 `width`/`height` — размер поля: значение `<= 0` получает дефолт 40, дальше за границы диапазона 10…100 его клампит `NewEngine` (нижняя граница 10 — минимум стартовых позиций, верхняя 100 — потолок кадра OBSERVATION). Полная карта отправляется клиентам по WebSocket одним кадром OBSERVATION, и потолок держит этот кадр внутри минимального клиентского лимита приёма (1 MiB — дефолт `max_size` у Python).
 
+`max_players` — верхняя граница клампа `NewEngine` само поле: значение выше `width × height` снижается до `width × height`, потому что каждый участник занимает собственную стартовую клетку (загрузчик и `MAX_PLAYERS` сверху не ограничивают). `mark_threshold <= 0` подменяется единой константой `game.DefaultMarkThreshold` (5) и в загрузчике, и в движке: при потолке оценки `<= 0` `Config.Mark` не даёт очков никому.
+
 ### 6.2 Клиенты
 
 **Go/Python:**
@@ -563,7 +565,7 @@ cd twserver && go test -race -v ./...
 
 | Файл | Что тестирует |
 |------|--------------|
-| `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver, неповторяемость player ID, спавн после `RemovePlayer` не занимает базу живого игрока, границы карты: `width`/`height` < 10 поднимаются до 10, а не подменяются дефолтом 40, и > 100 снижаются до 100 (кламп, а не отказ при старте) |
+| `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver, неповторяемость player ID, спавн после `RemovePlayer` не занимает базу живого игрока, `RemovePlayer` сбрасывает health освободившейся клетки до 3 (как у новой neutral, а не захваченное значение), границы карты: `width`/`height` < 10 поднимаются до 10, а не подменяются дефолтом 40, и > 100 снижаются до 100 (кламп, а не отказ при старте), `max_players` > `width × height` снижается до размера поля, `mark_threshold <= 0` заменяется `DefaultMarkThreshold` |
 | `event_wire_test.go` | wire-форма поля `turn` в событиях: для хода 0 поле отсутствует, отсутствующее поле читается как ход 0 |
 | `game/join_name_test.go` | ограничение длины имени и отсев управляющих символов самим движком, а не только REST-обработчиком |
 | `game/reserved_name_test.go` | резервирование имени при операторском удалении: `RemovePlayerReserved` отказывает имени в `Join` с фатальным маркером `removed by the operator`, `Reset` снимает резерв, обычный `RemovePlayer` имени не резервирует, кириллическое имя резервируется по байтам, вердикт резерва отличается от `already registered` |
@@ -581,8 +583,8 @@ cd twserver && go test -race -v ./...
 | `routes_test.go` | `Server.Handler()`: неизвестный `/api/v1/*` → JSON 404, приоритет зарегистрированных маршрутов |
 | `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op, `results` — одна запись результата на матч и таблица без файла на середине матча, `quit` выполняет shutdown-хук после остановки игры |
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
-| `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, `width`/`height` проходят в движок без отказа (кламп 10…100 — зона `NewEngine`), relative/absolute paths |
-| `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown; откат при сбое регистрации (имя с control-символом) и пропуск только занятого имени без отката состава |
+| `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers` и `mark_threshold <= 0` к `DefaultMarkThreshold`), overrides, invalid JSON, file not found, negative values, `width`/`height` проходят в движок без отказа (кламп 10…100 — зона `NewEngine`), relative/absolute paths |
+| `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown; откат при сбое регистрации (имя с control-символом) и пропуск только занятого имени без отката состава; откат не удерживает `bm.mu` (бот, заблокированный на полной очереди `actionCh`, отпускается, и `Shutdown`/`wg.Wait` не встают мёртвым хватом) |
 | `bot_rebuild_test.go` | пересборка списка агентов фабрикой на каждом старте матча (свежие объекты и RNG между матчами), прод-проводка `NewWithConfig` |
 | `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка, buildViewerState, client removal, фазы матча `waiting → playing → paused → stopped → waiting` и их поле `phase`, `NotifyChange` вне очереди будит SSE-трансляцию |
 | `viewer_sse_deadline_test.go` | SSE-стрим снимает серверный write-deadline для своего ответа: `ServeEvents` вызывает `SetWriteDeadline(time.Time{})` (пин через `Unwrap`-recorder), а реальный HTTP-сервер с `WriteTimeout` 400 мс продолжает доставлять события в окне 2 с — индикатор `Live` не мигает раз в минуту |
@@ -591,7 +593,8 @@ cd twserver && go test -race -v ./...
 | `remove_test.go` | `POST /api/v1/remove`: `403` удалённому адресу, `405` на GET, `400` на кривой JSON и пустой `player_id`, `404` на неизвестный ID; успешное удаление закрывает WS-очередь, гасит токен (`/state` → `401`), снимает регистрацию, не трогает других участников и не удаляет игрока дважды (fence `DisconnectAndForget`); клиент без сокета удаляется с `disconnected: false`; после старта матча — `409` без влияния на состав, токен и соединение; резерв имени до `stop`: повторный `/join` с удалённым именем — `409` с маркером `removed by the operator`, другое имя регистрируется, после `stop` имя снова свободно |
 | `results_save_race_test.go` | Одновременно вызванные `stop` и `quit` пишут один комплект файлов; ошибка записи освобождает флаг и позволяет повторить; `results` в середине матча не забирает запись у завершённого матча |
 | `results_snapshot_test.go` | Пара файлов результатов (`txt` + автономный HTML-снимок), разрешение коллизий имён, экранирование payload — токены `<script>` не приходят из данных, записанный матч всегда в фазе `stopped` |
-| `ws_stop_race_test.go` | Подключение к `/ws` после `StopGame` не оставляет висящей регистрации, реконнект сохраняет игрока подключённым, WS-хендлер после game over снимает флаг `connected` |
+| `ws_stop_race_test.go` | Подключение к `/ws` после `StopGame` не оставляет висящей регистрации, реконнект сохраняет игрока подключённым, WS-хендлер после game over снимает флаг `connected`, отказанная регистрация в WS-хендлере (нет исходящей очереди) не оставляет игрока с `connected=true` — флаг выставляется только после принятия регистрации |
+| `ws_writer_test.go` | Тело writer-горутины WS — отдельная функция с `defer conn.Close()`: сокет закрывается на любом выходе — ошибка записи события, ошибка записи ping, опустошённая очередь событий; раньше две ветки ошибки записи только возвращались, и читатель держал хендлер живым до pong-дедлайна (`wsPongWait`, 120 с), всё это время игрок оставался зарегистрирован с `connected: true` для вьюера, `/api/v1/status` и лидерборда, хотя до него ничего не доходило |
 | `launcher_csharp_test.go` | Сбой сборки C# в `run.cmd` отключает запуск C#-клиентов (устаревший DLL не стартует) |
 | `launcher_eof_test.go` | Консоль `run.sh` на EOF завершается, а не крутится на 100% CPU |
 | `launcher_flags_test.go` | `run.sh`/`run.cmd` C#-клиента объявляют и разбирают один и тот же набор флагов из Usage-шапки; отказ по неизвестному флагу в обоих корневых лаунчерах и в `twclients/csharp/run.cmd` без проглатывания следующего аргумента |
