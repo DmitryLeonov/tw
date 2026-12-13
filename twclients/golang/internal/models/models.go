@@ -61,11 +61,18 @@ type JoinResponse struct {
 }
 
 // Event is a server-to-client event received over WebSocket.
+//
+// Observation is the payload of the OBSERVATION event — the state channel of
+// the canonical interaction scheme (twclients/AGENTS §6.1). The server sends
+// it on connect and after every TURN_RESOLVED
+// (twserver/internal/server/round_manager.go); GAME_OVER carries none, which
+// is why the final state is read over HTTP instead.
 type Event struct {
-	Type    string   `json:"type"`
-	Turn    int      `json:"turn,omitempty"`
-	Message string   `json:"message,omitempty"`
-	Results []Result `json:"results,omitempty"`
+	Type        string       `json:"type"`
+	Turn        int          `json:"turn,omitempty"`
+	Message     string       `json:"message,omitempty"`
+	Observation *Observation `json:"observation,omitempty"`
+	Results     []Result     `json:"results,omitempty"`
 }
 
 // Result is a single action result in a turn.

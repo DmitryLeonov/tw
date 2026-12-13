@@ -6,8 +6,10 @@ Python-клиент для игрового сервера [Territory Wars](../.
 
 Этот клиент подключается к игровому серверу Territory Wars, регистрирует игрока и играет в игру с помощью настраиваемой стратегии. Он демонстрирует:
 
-- Взаимодействие с HTTP API (регистрация, re-join при переподключении, таблица лидеров)
-- Коммуникацию через WebSocket (отправка действий, получение событий)
+- Взаимодействие с HTTP API (`join`, re-join при переподключении, снимок
+  состояния, таблица лидеров)
+- Коммуникацию через WebSocket — канал состояния (события `OBSERVATION`) и
+  канал действий
 - Паттерн стратегии для игрового ИИ
 - Надёжную обработку ошибок с повторными попытками
 
@@ -16,7 +18,7 @@ Python-клиент для игрового сервера [Territory Wars](../.
 ```
 main.py
   │
-  ├── client/api.py      GameApiClient — HTTP + WebSocket API
+  ├── client/api.py      GameApiClient — HTTP (join/state/leaderboard) + WebSocket
   │       ├── register()     POST /api/v1/join
   │       ├── get_observation()  GET /api/v1/state
   │       ├── get_leaderboard()  GET /api/v1/leaderboard
@@ -36,17 +38,27 @@ main.py
 ### Поток данных
 
 ```
-1. Регистрация → JoinResponse(player_id, token)
+1. Регистрация → JoinResponse(player_id, token, websocket_url)
 2. Создание GameApiClient(token)
 3. GameLoop.run():
-   a. Подключение к WebSocket
-   b. Получение начального OBSERVATION
-   c. Цикл:
+   a. Подключение WebSocket → сервер присылает CONNECTED + OBSERVATION
+   b. Цикл:
       - strategy.decide(observation) → Action
-      - submit_action(ActionMessage)
-      - ожидание TURN_RESOLVED + OBSERVATION
-   d. Вывод финального состояния
+      - submit_action(ActionMessage) в тот же WebSocket
+      - ожидание OBSERVATION с ходом больше уже сыгранного; STILL_ALIVE /
+        ACTION_ACCEPTED / TURN_RESOLVED / ERROR — обычные события, а не
+        сигналы хода
+      - если событийный поток молчит 10 с, берётся ровно один снимок
+        GET /api/v1/state: ход новее — ожидание закончено, ход прежний —
+        матч на паузе, запрос не удался — соединение полутяжёлое и
+        работает recovery-тропа
+   c. конец матча: последний OBSERVATION несёт game_over=true; если же о конце
+      сообщило событие GAME_OVER без полезной нагрузки, финальный снимок
+      читается через HTTP. Печать, после чего клиент ждёт следующую игру
 ```
+
+Та же схема реализована в эталонных клиентах на Go и C#
+(`twclients/AGENTS.md` §6.1).
 
 ## Установка
 
@@ -63,7 +75,8 @@ uv sync
 
 Устанавливает:
 - **httpx** — HTTP-клиент (в клиенте используется синхронный `httpx.Client`; HTTP-вызовы блокируют событийный цикл)
-- **websockets** — WebSocket-клиент для отправки действий
+- **websockets** — WebSocket-клиент: получает события состояния, отправляет
+  действия и сам держит соединение живым (`ping_interval=20`, `ping_timeout=10`)
 - **pytest** (dev-группа) — запуск юнит-тестов из каталога `tests/`
 
 ### Запуск тестов
@@ -220,7 +233,7 @@ data = client.get_leaderboard()            # GET /api/v1/leaderboard
 # Корутины (WebSocket) — их нужно дождаться
 await client.connect()                     # открыть WebSocket
 await client.submit_action(action_message) # отправить ActionMessage
-event = await client.receive_event()       # одно событие (таймаут по умолчанию 30 с)
+event = await client.receive_event()       # одно событие (таймаут по умолчанию 10 с)
 await client.close()                       # закрыть WebSocket + HTTP-клиент
 ```
 
@@ -270,25 +283,52 @@ go build -o bin/twserver ./cmd/server/
 Unauthorized: token invalid or expired
 ```
 
-**Решение:** Получите новый токен через `POST /api/v1/join`. Токен остаётся
-действительным при переподключении WebSocket, но `POST /api/v1/stop` инвалидирует
-все токены — после этого всем клиентам нужно заново зарегистрироваться.
+**Решение:** Получите новый токен через `POST /api/v1/join` — клиент делает это
+сам. Токен остаётся действительным при переподключении WebSocket, но
+`POST /api/v1/stop` инвалидирует все токены — после этого всем клиентам нужно
+заново зарегистрироваться. Перед переподключением клиент проверяет токен через
+HTTP: живой токен переиспользуется, отказавший — ведёт к re-join.
 
 ### Action Rejected
 
-Проверьте логи сервера для причин отклонения:
+Клиент пишет вердикт сервера из события `ERROR` в журнал:
+
+```
+ERROR Server error: not enough energy
+```
+
+Причины отклонения формулирует сервер:
 - `"target must be adjacent to your territory"` — цель expand/attack должна быть рядом с вашей клеткой
 - `"not enough energy"` — expand стоит 1, attack/fortify стоит 2
 - `"target is outside the map"` — координаты должны быть в пределах [0, width) × [0, height)
-- `"exactly one action is required per turn"` — отправляйте ровно одно действие за ход
+- `"stale turn: current turn is N"` — действие дошло уже после того, как его ход разрешился
+- `"action already submitted for this turn"` — цикл сам этого не делает; если
+  такая строка появилась, ваша стратегия отправляет больше одного действия за ход
 
-### Timeout Waiting for Events
+Отклонённое действие стоит хода; повторно клиент его не отправляет.
+
+### Молчание событийного потока
 
 ```
-Timeout waiting for event
+Event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait (turn 7)
 ```
 
-**Решение:** Проверьте, что WebSocket-соединение живо. Клиент автоматически переподключается при ошибке.
+**Решение:** Ничего не нужно — это штатный запасной путь протокола, а не ошибка.
+Через 10 с без событий клиент берёт ровно один снимок `GET /api/v1/state`. Если
+ход в нём новее — ожидание закончено, и этот ход играется; если тот же — матч на
+паузе или ещё не начат, поэтому клиент ждёт дальше, не переподключаясь и не
+отправляя второе действие для уже сыгранного хода.
+
+Если сам запрос снимка не удался, соединение полутяжёлое (TCP выглядит живым, но
+ничего не приносит):
+
+```
+Event stream silent and state check failed: <ошибка>
+```
+
+**Решение:** Тоже ничего — клиент считает это потерей соединения и запускает
+восстановление: проверка токена через HTTP, переподключение с ним или re-join за
+новым токеном, затем переподключение WebSocket.
 
 ### Strategy Not Found
 

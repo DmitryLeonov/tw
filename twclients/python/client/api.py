@@ -21,6 +21,17 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
+# Budget of one receive_event() call — how long the client waits for the
+# next event before treating the stream as silent. The server broadcasts
+# STILL_ALIVE every 3 s in every wait state (registration window, pause,
+# live match — twserver/internal/server/round_manager.go), so a healthy
+# connection always has traffic: silence for longer than this means the
+# event channel stopped delivering even though the TCP socket may still
+# look alive, and the game loop switches to the HTTP state slice
+# (twclients/AGENTS §6.1, audit #198). The same 10 s is the budget the Go
+# (defaultEventTimeout) and C# (DefaultEventTimeout) bindings use.
+EVENT_TIMEOUT_SECONDS = 10.0
+
 
 def redact_ws_url(ws_url: str) -> str:
     """Hide the token value in a WebSocket URL so it is safe to log.
@@ -140,6 +151,13 @@ class GameApiClient:
             # up on the handshake after 10s, one configured with 3 waited
             # 10s (audit #185).
             open_timeout=self.timeout,
+            # Keepalive parity of all three bindings: ping every 20 s and
+            # treat a missing pong after 10 s as a lost peer (§13.3). This
+            # is what detects a half-open connection — a socket that looks
+            # alive but never delivers another frame — because websockets
+            # then fails recv() and receive_event reports the dead
+            # connection. Go (own ping ticker + read deadline) and C#
+            # (KeepAliveInterval + per-read deadline) use the same numbers.
             ping_interval=20,
             ping_timeout=10,
             close_timeout=5,
@@ -165,16 +183,21 @@ class GameApiClient:
             self._ws = None
             return False
 
-    async def receive_event(self, timeout: Optional[float] = None) -> Optional[Event]:
+    async def receive_event(self, timeout: float = EVENT_TIMEOUT_SECONDS) -> Optional[Event]:
         """Receive a single WebSocket event.
 
-        Returns an Event dataclass, or None on timeout.
+        The timeout is mandatory in effect: an unbounded wait would keep the
+        loop parked on a connection that stopped delivering events (§6.1).
+
+        Returns an Event dataclass, or None on timeout. A None return after
+        the connection itself died also clears self._ws, which is how the
+        game loop tells "no event this window" from "the peer is gone".
         """
         if self._ws is None:
             logger.error("WebSocket not connected")
             return None
         try:
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=timeout or 30.0)
+            raw = await asyncio.wait_for(self._ws.recv(), timeout=timeout)
             return Event.from_json(raw)
         except asyncio.TimeoutError:
             return None

@@ -1,5 +1,4 @@
-using System.Diagnostics;
-using System.Text.Json;
+using System.Threading.Channels;
 using TerritoryWars.Api;
 using TerritoryWars.Models;
 using TerritoryWars.Strategy;
@@ -7,11 +6,16 @@ using TerritoryWars.Strategy;
 namespace TerritoryWars.Game;
 
 /// <summary>
-/// The main game loop. Fetches observations, delegates to the strategy,
-/// and submits actions each turn. Reconnects on WebSocket failure.
-/// A game over does NOT end the client (twclients/AGENTS §13.4): the
-/// final state is printed, then the loop waits for the server to reset
-/// the match, re-joins per §13.2 and plays the next game.
+/// The main game loop of the canonical client scheme (twclients/AGENTS §6.1):
+/// the WebSocket is the state channel, actions go out over the same
+/// connection, and the strategy is called once per turn. HTTP is not a state
+/// source — it stays for join, the recovery check, the single state slice
+/// taken when the event stream goes silent, the final snapshot after
+/// GAME_OVER and the leaderboard.
+///
+/// A game over does NOT end the client (§13.4): the final state is printed,
+/// then the loop waits for the server to reset the match, re-joins per §13.2
+/// and plays the next game.
 /// </summary>
 public class GameLoop
 {
@@ -25,19 +29,36 @@ public class GameLoop
     /// </summary>
     public static readonly TimeSpan DefaultReconnectDelay = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// One wait for the next OBSERVATION on the state channel.
+    ///
+    /// The server broadcasts STILL_ALIVE every 3 s in every wait state — the
+    /// registration window, a pause and the game itself
+    /// (twserver/internal/server/round_manager.go) — so a healthy connection
+    /// always has traffic. Silence for longer than this means the event
+    /// channel stopped delivering even though the TCP socket may still look
+    /// alive, and the loop switches to the HTTP state slice instead of waiting
+    /// forever (§6.1, audit #198). The same 10 s bounds the Go
+    /// (defaultEventTimeout) and Python (EVENT_TIMEOUT_SECONDS) clients; the
+    /// C# client used to spread the same budget over a 10 s response wait plus
+    /// an unbounded 500 ms HTTP polling loop.
+    /// </summary>
+    public static readonly TimeSpan DefaultEventTimeout = TimeSpan.FromSeconds(10);
+
     private readonly GameApiClient _apiClient;
     private readonly IGameStrategy _strategy;
     private readonly int _maxRetries;
-    private readonly TimeSpan _pollInterval = TimeSpan.FromSeconds(0.5);
     private readonly TimeSpan _reconnectDelay;
+    private readonly TimeSpan _eventTimeout;
 
     public GameLoop(GameApiClient apiClient, IGameStrategy strategy, int maxRetries = 10,
-        TimeSpan? reconnectDelay = null)
+        TimeSpan? reconnectDelay = null, TimeSpan? eventTimeout = null)
     {
         _apiClient = apiClient;
         _strategy = strategy;
         _maxRetries = maxRetries;
         _reconnectDelay = reconnectDelay ?? DefaultReconnectDelay;
+        _eventTimeout = eventTimeout ?? DefaultEventTimeout;
     }
 
     /// <summary>
@@ -47,6 +68,15 @@ public class GameLoop
     /// budget (§13.1.5).
     /// </summary>
     private enum GameOutcome { Over, Stop }
+
+    /// <summary>
+    /// How one pass over a single WebSocket connection ended: the match is
+    /// over, the connection is gone (the caller runs the §13.2 recovery), or
+    /// the application is stopping.
+    /// </summary>
+    private enum RunOutcome { Over, ConnectionLost, Cancelled }
+
+    private sealed record RunResult(RunOutcome Outcome, Observation? Observation);
 
     /// <summary>
     /// Runs the game loop across games until the cancellation token is
@@ -72,112 +102,112 @@ public class GameLoop
     }
 
     /// <summary>
-    /// Plays one match: observe → decide → submit each turn, recovering
-    /// the WebSocket on failures. Returns Over when the match ended,
-    /// Stop when the client itself must finish. The reconnect budget is
-    /// per game — a fresh game starts with a fresh connection (§13.4).
+    /// Plays one match: dial the state channel, then
+    /// observe → decide → submit until the match ends. Returns Over when the
+    /// match ended, Stop when the client itself must finish. The reconnect
+    /// budget is per game — a fresh game starts with a fresh connection and a
+    /// fresh budget (§13.4).
     /// </summary>
     private async Task<GameOutcome> PlayGameAsync(CancellationToken ct)
     {
         int reconnects = 0;
-        int maxReconnects = _maxRetries;
+        int lastProgressTurn = -1;
+
+        // The state channel carries the current state on every connection:
+        // the server sends CONNECTED + OBSERVATION right after the handshake
+        // (round_manager.Connect), so the match starts — and resumes after a
+        // reconnect — without an HTTP read. Starting with no state is what
+        // removes the client's second state source (§18.1).
+        Observation? current = null;
 
         while (!ct.IsCancellationRequested)
         {
+            WebSocketConnection connection;
             try
             {
-                // Fetch current observation
-                var observation = await _apiClient.GetObservationAsync(ct);
-
-                // Check if game is over
-                if (observation.GameOver)
-                {
-                    Logger.WriteLine($"[GAME] Game over! Final score: {observation.Score}");
-                    await PrintFinalLeaderboardAsync(ct);
-                    return GameOutcome.Over;
-                }
-
+                connection = await ConnectOrRecoverAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                Logger.WriteLine("[GAME] Game loop cancelled.");
+                return GameOutcome.Stop;
+            }
+            catch (GameOverFoundException found)
+            {
+                // §13.4: the recovery path found the match already finished
+                // (api-spec §11 refuses the WS handshake after a natural game
+                // over). That is a game over, not a connection failure — the
+                // wait-for-next-game state is RunAsync's job (audit #182).
+                await ReportGameOverAsync(found.Observation, ct);
+                return GameOutcome.Over;
+            }
+            catch (FatalJoinRejectedException fatalEx)
+            {
+                // §13.2: the server will not lift this verdict during the
+                // match, so the whole loop stops — retrying it with backoff
+                // only repeats the same rejection (audit #127).
                 Logger.WriteLine(
-                    $"[GAME] Turn {observation.Turn} | Score: {observation.Score} | Energy: {observation.Energy}");
-
-                // Turn 0 is the first playable turn: the engine accepts actions
-                // for it even before the game starts (they wait in the action
-                // queue until start). Do NOT wait for turn > 0 — that would
-                // hand bots a free first turn (twclients/AGENTS §6).
-
-                // Delegate to strategy to decide action
-                var action = _strategy.Decide(observation);
-
-                // Submit action via WebSocket — always, including pass.
-                // The old code skipped the send for pass, so every pass
-                // turn resolved only by the TurnDelay timeout and the
-                // protocol diverged from the Go/Python clients, which
-                // always submit (audit #50).
-                var message = new ActionMessage
+                    $"[GAME] Registration closed — game cannot continue, exiting: {fatalEx.Message}");
+                return GameOutcome.Stop;
+            }
+            catch (Exception ex)
+            {
+                Logger.WriteLine($"[GAME] Failed to connect WebSocket: {ex.Message}");
+                reconnects++;
+                if (reconnects >= _maxRetries)
                 {
-                    Type = "ACTION",
-                    Turn = observation.Turn,
-                    Actions = new List<TerritoryWars.Models.Action> { action }
-                };
+                    Logger.WriteLine($"[GAME] Max reconnects reached ({_maxRetries}), stopping.");
+                    // Budget exhaustion is the designed stop (§13.1.5), so it
+                    // is a clean exit with code 0 in all three clients
+                    // (audit #138).
+                    return GameOutcome.Stop;
+                }
+                await DelayAsync(_reconnectDelay, ct);
+                continue;
+            }
 
-                await _apiClient.SubmitActionAsync(message, ct);
-                // Target is null for pass (audit #143) — print it the same
-                // way whether the action came without a target or as pass.
-                var target = action.Target is { } t ? $"({t.X}, {t.Y})" : "none";
-                Logger.WriteLine($"[INFO] Submitted action: {action.Type} → {target}");
+            // Audit #90: the counter is NOT reset here. A server that accepts
+            // the upgrade and immediately drops the socket used to reset it on
+            // every dial, so max_reconnects was unreachable and the loop ran
+            // forever. Only real progress (the turn advanced) resets it.
 
-                // Wait for the server verdict on this submission (ERROR or
-                // ACTION_ACCEPTED, matched by turn). Without the wait the
-                // client never sees a message-level rejection — stale turn,
-                // duplicate submit, queue overflow — and repeats the same
-                // mistake every turn (audit #125 restored the wait after it
-                // had been neutralised by stale events).
-                var response = await _apiClient.WaitForActionResponseAsync(observation.Turn, ct);
-
-                if (response.GameOver)
+            var result = await RunOnConnectionAsync(connection, current, ct);
+            if (result.Observation != null)
+            {
+                current = result.Observation;
+                if (current.Turn > lastProgressTurn)
                 {
-                    // The server sends GAME_OVER over the WebSocket and no
-                    // final OBSERVATION; detecting it here ends the game
-                    // immediately instead of waiting out the response
-                    // deadline (audit #92). Fetch the final state once for
-                    // the score line, then print the leaderboard (#91).
-                    // The client does NOT exit — RunAsync moves into the
-                    // wait-for-next-game state (§13.4).
-                    Logger.WriteLine("[GAME] GAME_OVER received via WebSocket");
-                    var final = await _apiClient.GetObservationAsync(ct);
-                    Logger.WriteLine($"[GAME] Game over! Final score: {final.Score}");
-                    await PrintFinalLeaderboardAsync(ct);
+                    reconnects = 0;
+                    lastProgressTurn = current.Turn;
+                }
+            }
+
+            switch (result.Outcome)
+            {
+                case RunOutcome.Over:
+                    if (current != null)
+                        await ReportGameOverAsync(current, ct);
+                    return GameOutcome.Over;
+
+                case RunOutcome.Cancelled:
+                    Logger.WriteLine("[GAME] Game loop cancelled.");
+                    return GameOutcome.Stop;
+            }
+
+            Logger.WriteLine("[GAME] Connection lost, will reconnect.");
+
+            // Before reconnecting, run the §13.2 state check over HTTP: if the
+            // match is over, this is a game over and not a connection failure
+            // (§13.4 — the same waiting state as the explicit branch).
+            try
+            {
+                var state = await _apiClient.GetObservationAsync(ct);
+                if (state.GameOver)
+                {
+                    Logger.WriteLine("[GAME] Game over detected via HTTP state");
+                    await ReportGameOverAsync(state, ct);
                     return GameOutcome.Over;
                 }
-
-                if (response.Rejected)
-                {
-                    // Audit #93: do NOT re-decide and re-submit the same
-                    // turn. Energy and board state are frozen until the
-                    // turn resolves, so the server's verdict cannot change
-                    // within the turn — an immediate resubmit is useless
-                    // and, on a response timeout, degenerates into a hot
-                    // submit→ERROR loop bounded only by the server's
-                    // per-player pending-action cap. Parity with the
-                    // Go/Python clients: exactly one submission per turn.
-                    Logger.WriteLine(
-                        $"[GAME] Action rejected: {response.Reason}. Waiting for turn {observation.Turn} to resolve...");
-                }
-
-                // Wait for turn resolution by polling observations.
-                // Only proceed to the next turn once the turn number changes.
-                int currentTurn = observation.Turn;
-                while (observation.Turn == currentTurn && !observation.GameOver)
-                {
-                    await Task.Delay(_pollInterval, ct);
-                    observation = await _apiClient.GetObservationAsync(ct);
-                    if (observation.Turn != currentTurn)
-                    {
-                        Logger.WriteLine(
-                            $"[GAME] Turn resolved: {currentTurn} → {observation.Turn} | Score: {observation.Score}");
-                    }
-                }
-                reconnects = 0;
             }
             catch (OperationCanceledException)
             {
@@ -186,85 +216,313 @@ public class GameLoop
             }
             catch (Exception ex)
             {
-                Logger.WriteLine($"[GAME] Error in game loop: {ex.Message}");
-                reconnects++;
-
-                // Every failure goes through the same recovery and the same
-                // cap. The old code only recovered for messages containing
-                // "connection", and after StopGame GetObservationAsync throws
-                // 401 (token invalidated) — no match, so the error fell
-                // through to the retry delay and the client looped forever
-                // without ever checking maxReconnects (audit #48).
-                if (reconnects >= maxReconnects)
-                {
-                    Logger.WriteLine($"[GAME] Max reconnects reached ({maxReconnects}), stopping.");
-                    return GameOutcome.Stop;
-                }
-
-                // Backoff parity (AGENTS §13.1.5, audit #140): the delay is
-                // charged for every failed attempt, not only for a failed
-                // re-join. Go sleeps after each failure before the next dial
-                // (loop.go), Python sleeps in _recover between recovery
-                // retries. Here the sleep sat in the re-join failure branch
-                // only, so a server that accepts the WS upgrade while
-                // everything else keeps failing (the audit #90 shape) reached
-                // max_reconnects in milliseconds instead of ~20 s.
-                try
-                {
-                    await Task.Delay(_reconnectDelay, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    Logger.WriteLine("[GAME] Game loop cancelled.");
-                    return GameOutcome.Stop;
-                }
-
-                Logger.WriteLine("[GAME] Connection problem — attempting recovery...");
-                try
-                {
-                    await RecoverConnectionAsync(ct);
-                    // Re-fetch observation to get current state
-                    var observation = await _apiClient.GetObservationAsync(ct);
-                    Logger.WriteLine($"[GAME] Reconnected at turn {observation.Turn}");
-                    continue;
-                }
-                catch (OperationCanceledException)
-                {
-                    Logger.WriteLine("[GAME] Game loop cancelled.");
-                    return GameOutcome.Stop;
-                }
-                catch (GameOverFoundException found)
-                {
-                    // §13.4: the recovery path must land in the same state as
-                    // the explicit game-over branch — print the final state and
-                    // wait for the next match. Spending the reconnect budget on
-                    // a match that is already over ends the client instead
-                    // (audit #182).
-                    Logger.WriteLine($"[GAME] Game over! Final score: {found.Observation.Score}");
-                    await PrintFinalLeaderboardAsync(ct);
-                    return GameOutcome.Over;
-                }
-                catch (FatalJoinRejectedException fatalEx)
-                {
-                    // §13.2: the server will not lift this verdict during the
-                    // match, so the whole loop stops — retrying it with backoff
-                    // only repeats the same rejection (audit #127).
-                    Logger.WriteLine(
-                        $"[GAME] Registration closed — game cannot continue, exiting: {fatalEx.Message}");
-                    return GameOutcome.Stop;
-                }
-                catch (Exception recEx)
-                {
-                    Logger.WriteLine($"[GAME] Recovery failed: {recEx.Message}");
-                    // The backoff for this attempt was already charged above;
-                    // dial → state check → re-join is one attempt (parity with
-                    // Go's connectOrReconnect and Python's _recover, #140).
-                    continue;
-                }
+                // Token invalidated or the server is unreachable — ConnectOrRecoverAsync
+                // repeats the same check and re-joins when needed.
+                Logger.WriteLine($"[GAME] State check before reconnect failed: {ex.Message}");
             }
+
+            reconnects++;
+            if (reconnects >= _maxRetries)
+            {
+                Logger.WriteLine($"[GAME] Max reconnects reached ({_maxRetries}), stopping.");
+                return GameOutcome.Stop;
+            }
+            // Backoff parity with the connect-failure path (#90, #140): the
+            // "connection lost" path used to hammer the server.
+            await DelayAsync(_reconnectDelay, ct);
         }
 
         return GameOutcome.Stop;
+    }
+
+    /// <summary>
+    /// Plays on one WebSocket connection until the match ends, the connection
+    /// breaks or the application stops. The connection is closed on the way
+    /// out, so a reconnect never leaves the previous socket half-alive.
+    /// </summary>
+    private async Task<RunResult> RunOnConnectionAsync(WebSocketConnection connection,
+        Observation? current, CancellationToken ct)
+    {
+        try
+        {
+            // notBefore = -1 accepts the first observation of this connection
+            // whatever its turn (the turn rule of §6.1 compares against it).
+            int notBefore = -1;
+
+            // submittedTurn enforces "one action per turn" (§6.1). A wait can
+            // end with nothing new (paused match, waiting to start);
+            // re-submitting then would push a second action for the same turn
+            // into the server queue and earn an ERROR verdict for it.
+            int submittedTurn = -1;
+
+            while (!ct.IsCancellationRequested)
+            {
+                Observation? next;
+                bool gameOver;
+                try
+                {
+                    (next, gameOver) = await AwaitNextObservationAsync(connection, notBefore, ct);
+                }
+                catch (ConnectionLostException lost)
+                {
+                    Logger.WriteLine($"[GAME] {lost.Message}: {lost.InnerException?.Message}");
+                    return new RunResult(RunOutcome.ConnectionLost, current);
+                }
+                catch (OperationCanceledException)
+                {
+                    return new RunResult(RunOutcome.Cancelled, current);
+                }
+
+                if (gameOver)
+                    return new RunResult(RunOutcome.Over, next ?? current);
+
+                if (next == null)
+                {
+                    // Nothing new arrived while the connection stayed alive:
+                    // the match is paused or waiting to start. Audit #90: this
+                    // is not an error and must not drop a healthy connection —
+                    // keep waiting on the same connection.
+                    continue;
+                }
+
+                if (next.Turn > notBefore)
+                    notBefore = next.Turn;
+
+                if (current != null && next.Turn != current.Turn)
+                    Logger.WriteLine($"[GAME] Turn resolved: {current.Turn} → {next.Turn} | " +
+                        $"Score: {next.Score}");
+
+                current = next;
+                Logger.WriteLine($"[GAME] Turn {current.Turn} | Score: {current.Score} | " +
+                    $"Energy: {current.Energy}");
+
+                if (current.GameOver)
+                    return new RunResult(RunOutcome.Over, current);
+
+                // Turn 0 is the first playable turn: the engine accepts actions
+                // for it even before the game starts (they wait in the action
+                // queue until start). Do NOT wait for turn > 0 — that would
+                // hand bots a free first turn (twclients/AGENTS §6).
+                if (current.Turn == submittedTurn)
+                    continue;
+
+                TerritoryWars.Models.Action action;
+                try
+                {
+                    action = _strategy.Decide(current);
+                }
+                catch (OperationCanceledException)
+                {
+                    return new RunResult(RunOutcome.Cancelled, current);
+                }
+                catch (Exception ex)
+                {
+                    // A strategy failure is not a protocol event. It must not
+                    // escape RunAsync: the audit #140 test drives this path and
+                    // expects the recovery branch plus the backoff to be
+                    // charged, exactly like a network failure.
+                    Logger.WriteLine($"[GAME] Strategy failed: {ex.Message}");
+                    return new RunResult(RunOutcome.ConnectionLost, current);
+                }
+
+                // Submit action via WebSocket — always, including pass. The old
+                // code skipped the send for pass, so every pass turn resolved
+                // only by the TurnDelay timeout and the protocol diverged from
+                // the Go/Python clients, which always submit (audit #50).
+                var message = new ActionMessage
+                {
+                    Type = "ACTION",
+                    Turn = current.Turn,
+                    Actions = new List<TerritoryWars.Models.Action> { action }
+                };
+
+                try
+                {
+                    await connection.SubmitActionAsync(message, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    return new RunResult(RunOutcome.Cancelled, current);
+                }
+                catch (Exception ex)
+                {
+                    Logger.WriteLine($"[GAME] Failed to submit action: {ex.Message}");
+                    return new RunResult(RunOutcome.ConnectionLost, current);
+                }
+
+                submittedTurn = current.Turn;
+                // Target is null for pass (audit #143) — print it the same way
+                // whether the action came without a target or as pass.
+                var target = action.Target is { } t ? $"({t.X}, {t.Y})" : "none";
+                Logger.WriteLine($"[GAME] Turn {current.Turn}: submitted {action.Type} → {target}");
+
+                if (!connection.IsAlive)
+                {
+                    // The read pump already noticed the peer is gone (its read
+                    // deadline or a failed ping). Surface it now instead of
+                    // waiting out the next event budget (audit #198).
+                    Logger.WriteLine("[GAME] WebSocket no longer usable.");
+                    return new RunResult(RunOutcome.ConnectionLost, current);
+                }
+            }
+
+            return new RunResult(RunOutcome.Cancelled, current);
+        }
+        finally
+        {
+            await connection.CloseAsync();
+        }
+    }
+
+    /// <summary>
+    /// The turn rule of the canonical scheme (§6.1): the next state is the
+    /// first OBSERVATION event whose turn is greater than notBefore; with
+    /// notBefore &lt; 0 (a fresh connection) any observation is accepted.
+    ///
+    /// Everything else the server pushes is an ordinary event, not a turn
+    /// signal: STILL_ALIVE is the heartbeat, ACTION_ACCEPTED only says the
+    /// action entered the turn's queue, TURN_RESOLVED announces the verdicts
+    /// and the OBSERVATION that follows it, and ERROR is the verdict of one
+    /// rejected action — the turn resolves on the server clock regardless, so
+    /// none of them ends the wait (audit #86, audit #125).
+    ///
+    /// If the event stream stays silent for the event budget, exactly one HTTP
+    /// state slice is taken — the fallback of §6.1, not a polling loop. A slice
+    /// that fails means the peer is gone even though the socket looks alive:
+    /// that is reported as a lost connection so the caller runs the §13.2
+    /// recovery (audit #198 — the old HTTP-polling loop logged such failures
+    /// and kept polling, which left the client a zombie on a half-open
+    /// connection).
+    ///
+    /// Throws ConnectionLostException when the state channel stopped or the
+    /// silence could not be resolved over HTTP, OperationCanceledException on
+    /// application shutdown.
+    /// </summary>
+    private async Task<(Observation? Observation, bool GameOver)> AwaitNextObservationAsync(
+        WebSocketConnection connection, int notBefore, CancellationToken ct)
+    {
+        while (true)
+        {
+            ServerEvent evt;
+            using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                wait.CancelAfter(_eventTimeout);
+
+                Observation? slice;
+                try
+                {
+                    evt = await connection.Events.ReadAsync(wait.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // The event stream is silent and the connection has not
+                    // reported a failure: take one state slice (§6.1).
+                    try
+                    {
+                        slice = await _apiClient.GetObservationAsync(ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new ConnectionLostException(
+                            "event stream silent and state check failed", ex);
+                    }
+
+                    if (slice.GameOver)
+                        return (slice, true);
+                    if (slice.Turn > notBefore)
+                    {
+                        Logger.WriteLine($"[GAME] State taken from the HTTP slice: turn {slice.Turn} " +
+                            $"| Score: {slice.Score} (event budget {_eventTimeout.TotalSeconds:0}s)");
+                        return (slice, false);
+                    }
+                    Logger.WriteLine("[GAME] Event stream silent, state unchanged — game may be " +
+                        $"paused or waiting to start, continuing to wait (turn {slice.Turn})");
+                    continue;
+                }
+                catch (ChannelClosedException)
+                {
+                    // The read pump ended: the socket is gone (its failure
+                    // carries the reason) or the connection was closed.
+                    throw new ConnectionLostException("event stream closed", connection.Failure);
+                }
+            }
+
+            switch (evt.Type)
+            {
+                case "OBSERVATION":
+                    if (evt.Observation == null)
+                    {
+                        Logger.WriteLine($"[GAME] OBSERVATION event without a payload (turn {evt.Turn})");
+                        break;
+                    }
+                    if (evt.Observation.GameOver || evt.Observation.Turn > notBefore)
+                        return (evt.Observation, evt.Observation.GameOver);
+
+                    Logger.WriteLine($"[GAME] Observation for an already played turn ignored: " +
+                        $"turn {evt.Observation.Turn}, waiting for {notBefore + 1}");
+                    break;
+
+                case "GAME_OVER":
+                    // The event carries no observation (round_manager.broadcastGameOver),
+                    // so this is the one place where the HTTP slice belongs to
+                    // the normal path rather than to a fallback (audit #92).
+                    Logger.WriteLine($"[GAME] GAME_OVER received via WebSocket: {evt.Message}");
+                    Observation? final;
+                    try
+                    {
+                        final = await _apiClient.GetObservationAsync(ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.WriteLine($"[GAME] Final state unavailable: {ex.Message}");
+                        final = null;
+                    }
+                    return (final, true);
+
+                case "ERROR":
+                    // A rejected action (stale turn, duplicate, not enough
+                    // energy) must stay diagnosable: the loop logs every send,
+                    // accepted or not (audit #89).
+                    Logger.WriteLine($"[GAME] Server rejected action (turn {evt.Turn}): {evt.Message}");
+                    break;
+
+                case "ACTION_ACCEPTED":
+                    Logger.WriteLine($"[GAME] Action accepted (turn {evt.Turn})");
+                    break;
+
+                case "TURN_RESOLVED":
+                    Logger.WriteLine($"[GAME] Turn {evt.Turn} resolved " +
+                        $"({evt.Results?.Count ?? 0} results)");
+                    break;
+
+                default:
+                    // STILL_ALIVE is the server heartbeat: it proves the
+                    // connection is alive, which is all the loop needs while
+                    // the match is paused or not started. The C# Logger has no
+                    // level filter (§11.2), so the heartbeat is not echoed —
+                    // it would add one line per 3 s per client to the log file.
+                    Logger.WriteLine($"[GAME] Event {evt.Type} (turn {evt.Turn})");
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Prints the final report of a finished match: score line plus
+    /// leaderboard (audit #91 — GetLeaderboardAsync used to be dead code).
+    /// </summary>
+    private async Task ReportGameOverAsync(Observation observation, CancellationToken ct)
+    {
+        Logger.WriteLine($"[GAME] Game over! Final score: {observation.Score}");
+        await PrintFinalLeaderboardAsync(ct);
     }
 
     /// <summary>
@@ -273,11 +531,12 @@ public class GameLoop
     /// by an HTTP state check with the CURRENT token, because during a match
     /// the server keeps a disconnected player registered with its token alive
     /// (twserver/AGENTS §15):
-    ///   - the dial succeeds → recovered;
+    ///   - the dial succeeds → the connection is returned to the loop;
     ///   - the state check succeeds and reports game_over → the match ended
     ///     while the socket was down: its event loop is gone and the /ws
-    ///     handshake is refused (api-spec §11), so report it and let
-    ///     PlayGameAsync move into the wait-for-next-game state (§13.4);
+    ///     handshake is refused (api-spec §11), so GameOverFoundException is
+    ///     thrown and PlayGameAsync moves into the wait-for-next-game state
+    ///     (§13.4);
     ///   - the state check succeeds and the match is running → the token is
     ///     alive, retry the dial with the SAME token. Re-joining here answers
     ///     "player name ... already registered" — fatal by §13.2 — and kills
@@ -288,12 +547,14 @@ public class GameLoop
     /// enters the matching state; any other error means "this attempt failed"
     /// and the caller charges the backoff and retries (§13.1.5).
     /// </summary>
-    private async Task RecoverConnectionAsync(CancellationToken ct)
+    private async Task<WebSocketConnection> ConnectOrRecoverAsync(CancellationToken ct)
     {
+        Logger.WriteLine("[GAME] Connecting WebSocket...");
         try
         {
-            await _apiClient.ConnectWebSocketAsync(ct);
-            return;
+            var connection = await _apiClient.ConnectWebSocketAsync(ct);
+            Logger.WriteLine("[GAME] WebSocket connected.");
+            return connection;
         }
         catch (OperationCanceledException)
         {
@@ -318,8 +579,7 @@ public class GameLoop
             // The state check itself failed: the token was invalidated
             // (StopGame) or the server is unreachable — only now is a
             // re-join the right move.
-            await RejoinAndDialAsync(ct, stateEx);
-            return;
+            return await RejoinAndDialAsync(ct, stateEx);
         }
 
         if (state.GameOver)
@@ -330,23 +590,25 @@ public class GameLoop
         // failed attempt; re-joining instead would answer "already
         // registered" (audit #47, #145).
         Logger.WriteLine("[GAME] Token still valid, reconnecting with the existing token");
-        await _apiClient.ConnectWebSocketAsync(ct);
+        return await _apiClient.ConnectWebSocketAsync(ct);
     }
 
     /// <summary>
     /// Second half of §13.2: the state check with the current token failed, so
     /// the token is gone (StopGame invalidated it) or the server was restarted
-    /// — take a fresh token with Join and dial with it. A fatal join verdict
-    /// becomes FatalJoinRejectedException; anything else propagates as a
-    /// failed attempt for the caller to retry after the backoff.
+    /// — take a fresh token with Join and dial with it. JoinAsync adopts the
+    /// new token and endpoint on the shared client (parity with Go and
+    /// Python), so no separate UpdateToken call is needed and no throwaway
+    /// API client is created per attempt (§9, audit #144). A fatal join
+    /// verdict becomes FatalJoinRejectedException; anything else propagates as
+    /// a failed attempt for the caller to retry after the backoff.
     /// </summary>
-    private async Task RejoinAndDialAsync(CancellationToken ct, Exception stateError)
+    private async Task<WebSocketConnection> RejoinAndDialAsync(CancellationToken ct, Exception stateError)
     {
         Logger.WriteLine($"[GAME] State check failed, re-joining for a fresh token: {stateError.Message}");
         try
         {
             var joinResp = await _apiClient.JoinAsync(_apiClient.PlayerName, ct);
-            _apiClient.UpdateToken(joinResp.Token);
             Logger.WriteLine($"[GAME] Re-joined game, player_id={joinResp.PlayerId}");
         }
         catch (OperationCanceledException)
@@ -364,7 +626,7 @@ public class GameLoop
         }
 
         // Dial with the fresh token; a failure propagates as a failed attempt.
-        await _apiClient.ConnectWebSocketAsync(ct);
+        return await _apiClient.ConnectWebSocketAsync(ct);
     }
 
     /// <summary>
@@ -395,6 +657,34 @@ public class GameLoop
     }
 
     /// <summary>
+    /// The state channel of the current connection stopped: the read pump
+    /// ended, or the event stream went silent and the HTTP state slice failed
+    /// with it (§6.1, audit #198). The caller runs the §13.2 recovery.
+    /// </summary>
+    private sealed class ConnectionLostException : Exception
+    {
+        public ConnectionLostException(string message, Exception? cause) : base(message, cause)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Backoff that reports a user interrupt as a normal stop rather than an
+    /// exception escaping the loop (§13.1.7).
+    /// </summary>
+    private async Task DelayAsync(TimeSpan delay, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(delay, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // The loop re-checks the token on its next iteration.
+        }
+    }
+
+    /// <summary>
     /// AGENTS §13.4: after a game over the client stays alive and waits
     /// for the server to reset the match (StopGame invalidates all tokens
     /// and reopens the join window, twserver/AGENTS §15). The HTTP state
@@ -408,6 +698,8 @@ public class GameLoop
     ///     the client — a server process that disappears is still fatal
     ///     within max_retries×2 s ≈ 20 s (§13.1.5, audit #102).
     /// Returns true when the client may resume playing with the current token.
+    /// The next match then dials its own WebSocket in PlayGameAsync: the state
+    /// channel is always established by the loop, never by the caller.
     /// </summary>
     private async Task<bool> WaitForNextGameAsync(CancellationToken ct)
     {
@@ -444,26 +736,7 @@ public class GameLoop
                 try
                 {
                     var joinResp = await _apiClient.JoinAsync(_apiClient.PlayerName, ct);
-                    _apiClient.UpdateToken(joinResp.Token);
                     Logger.WriteLine($"[GAME] Re-joined game, player_id={joinResp.PlayerId}");
-                    // StopGame closed the old WebSocket — dial the fresh
-                    // token's connection before resuming. A failed dial is
-                    // not fatal here: PlayGameAsync's recovery path retries
-                    // it with the new token.
-                    try
-                    {
-                        await _apiClient.ConnectWebSocketAsync(ct);
-                        Logger.WriteLine("[GAME] Reconnected to WebSocket for the next game");
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        Logger.WriteLine("[GAME] Game loop cancelled.");
-                        return false;
-                    }
-                    catch (Exception wsEx)
-                    {
-                        Logger.WriteLine($"[GAME] WebSocket connect failed after re-join: {wsEx.Message}");
-                    }
                     return true;
                 }
                 catch (OperationCanceledException)
@@ -515,8 +788,8 @@ public class GameLoop
             // The dictionary values are JsonElement: the leaderboard is an
             // array of {player_id, score} entries (see docs/api-spec.md).
             if (data.TryGetValue("leaderboard", out var raw)
-                && raw is JsonElement element
-                && element.ValueKind == JsonValueKind.Array)
+                && raw is System.Text.Json.JsonElement element
+                && element.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
                 Logger.WriteLine("[GAME] --- Final Leaderboard ---");
                 int rank = 1;

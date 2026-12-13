@@ -163,10 +163,10 @@ var apiClient = new GameApiClient(
 var exitCode = 0;
 try
 {
-    // Connect WebSocket
-    await apiClient.ConnectWebSocketAsync(cts.Token);
-
-    // Create and run game loop
+    // The game loop establishes the WebSocket itself: the state channel is
+    // created by the loop and re-created on every reconnect, so the first
+    // observation arrives on it exactly like every later one (§6.1). Dialing
+    // it here as well used to leave the loop's first state read on HTTP.
     var gameLoop = new GameLoop(apiClient, strategy, maxRetries);
     await gameLoop.RunAsync(cts.Token);
 }

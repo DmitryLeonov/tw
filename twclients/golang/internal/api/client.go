@@ -10,16 +10,17 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"twclient/internal/models"
 )
 
-// Client communicates with the Territory Wars game server via HTTP and
-// WebSocket. It handles registration, observation polling, action submission,
-// and leaderboard queries.
+// Client talks to the Territory Wars game server over HTTP. In the canonical
+// interaction scheme (twclients/AGENTS §6.1) HTTP carries exactly three
+// things: registration (join), the state slice used for recovery and for the
+// final snapshot, and the leaderboard. Game state and actions live on the
+// WebSocket — see WSConnection.
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
@@ -28,12 +29,6 @@ type Client struct {
 	playerName string
 	logger     *slog.Logger
 	timeout    time.Duration
-
-	// writeMu serializes every write to the active WebSocket connection.
-	// gorilla/websocket supports only one concurrent writer: action
-	// submissions run on the main goroutine while pong replies run inside
-	// the ping handler on the read goroutine (audit #52).
-	writeMu sync.Mutex
 }
 
 // New creates a Client ready to interact with the server.
@@ -60,11 +55,6 @@ func (c *Client) SetTimeout(timeout time.Duration) {
 	}
 	c.timeout = timeout
 	c.httpClient.Timeout = timeout
-}
-
-// Timeout returns the current HTTP/WebSocket timeout.
-func (c *Client) Timeout() time.Duration {
-	return c.timeout
 }
 
 // NewWithLogger creates a Client with a custom logger.
@@ -116,6 +106,10 @@ func (c *Client) Join(ctx context.Context, name string) (*models.JoinResponse, e
 }
 
 // GetObservation fetches the current game state for the authenticated player.
+// In the canonical scheme this is the state *slice*, not the state channel: it
+// is used for the §13.2 recovery decision, for the silent-event fallback of
+// §6.1, for the wait-for-next-game poll of §13.4 and for the final snapshot
+// after GAME_OVER (which carries no observation of its own).
 func (c *Client) GetObservation(ctx context.Context) (*models.Observation, error) {
 	url := fmt.Sprintf("%s/api/v1/state", c.baseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -146,16 +140,6 @@ func (c *Client) GetObservation(ctx context.Context) (*models.Observation, error
 	return &obs, nil
 }
 
-// SubmitActionWebSocket sends an action message via the WebSocket connection.
-func (c *Client) SubmitActionWebSocket(conn *websocket.Conn, msg models.ActionMessage) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if err := conn.WriteJSON(msg); err != nil {
-		return fmt.Errorf("writing action to WebSocket: %w", err)
-	}
-	return nil
-}
-
 // GetLeaderboard fetches the current leaderboard and game status.
 func (c *Client) GetLeaderboard(ctx context.Context) (map[string]interface{}, error) {
 	url := fmt.Sprintf("%s/api/v1/leaderboard", c.baseURL)
@@ -183,9 +167,9 @@ func (c *Client) GetLeaderboard(ctx context.Context) (map[string]interface{}, er
 	return result, nil
 }
 
-// ConnectWebSocket establishes a WebSocket connection to the game server.
-// The token is passed as a query parameter.
-func (c *Client) ConnectWebSocket(ctx context.Context) (*websocket.Conn, error) {
+// ConnectWebSocket establishes a WebSocket connection to the game server and
+// starts its read pump. The token is passed as a query parameter.
+func (c *Client) ConnectWebSocket(ctx context.Context) (*WSConnection, error) {
 	wsURL := c.wsURL
 	if wsURL == "" {
 		wsURL = "/ws"
@@ -227,17 +211,9 @@ func (c *Client) ConnectWebSocket(ctx context.Context) (*websocket.Conn, error) 
 		return nil, fmt.Errorf("WebSocket dial failed: %w", err)
 	}
 
-	// Respond to server pings with pongs so the server doesn't
-	// close the connection due to read deadline expiry. The handler runs
-	// on the read goroutine, so its write goes through the same mutex as
-	// action submissions (gorilla allows a single writer, audit #52).
-	conn.SetPingHandler(func(message string) error {
-		c.writeMu.Lock()
-		defer c.writeMu.Unlock()
-		return conn.WriteMessage(websocket.PongMessage, []byte(message))
-	})
-
-	return conn, nil
+	// Pumps, keepalive and the read deadline belong to the connection itself
+	// (ws.go), so every caller gets the same liveness behaviour.
+	return newWSConnection(conn, c.logger, WSPingInterval, WSPongTimeout), nil
 }
 
 // BuildActionMessage creates an ActionMessage from the current turn and an action.
@@ -261,22 +237,7 @@ func (c *Client) Close() {
 	c.httpClient.CloseIdleConnections()
 }
 
-// BaseURL returns the server base URL.
-func (c *Client) BaseURL() string {
-	return c.baseURL
-}
-
 // PlayerName returns the player name (used for re-joining).
 func (c *Client) PlayerName() string {
 	return c.playerName
-}
-
-// UpdateToken sets a new authentication token.
-func (c *Client) UpdateToken(token string) {
-	c.token = token
-}
-
-// UpdateWSURL sets a new WebSocket URL.
-func (c *Client) UpdateWSURL(wsURL string) {
-	c.wsURL = wsURL
 }

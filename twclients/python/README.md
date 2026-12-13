@@ -6,8 +6,9 @@ A Python client for the [Territory Wars](../../README.md) game server. Register,
 
 This client connects to a Territory Wars game server, registers a player, and plays the game using a configurable strategy. It demonstrates:
 
-- HTTP API interaction (registration, re-join on reconnect, leaderboard)
-- WebSocket communication (action submission, event reception)
+- HTTP API interaction (`join`, re-join on reconnect, state snapshot, leaderboard)
+- WebSocket communication — the state channel (`OBSERVATION` events) and the
+  action path
 - Strategy pattern for game AI
 - Robust error handling with retry logic
 
@@ -16,7 +17,7 @@ This client connects to a Territory Wars game server, registers a player, and pl
 ```
 main.py
   │
-  ├── client/api.py      GameApiClient — HTTP + WebSocket API
+  ├── client/api.py      GameApiClient — HTTP (join/state/leaderboard) + WebSocket
   │       ├── register()     POST /api/v1/join
   │       ├── get_observation()  GET /api/v1/state
   │       ├── get_leaderboard()  GET /api/v1/leaderboard
@@ -36,17 +37,27 @@ main.py
 ### Data Flow
 
 ```
-1. Register → JoinResponse(player_id, token)
+1. Register → JoinResponse(player_id, token, websocket_url)
 2. Create GameApiClient(token)
 3. GameLoop.run():
-   a. Connect WebSocket
-   b. Receive initial OBSERVATION
-   c. Loop:
+   a. Connect WebSocket → the server sends CONNECTED + OBSERVATION
+   b. Loop:
       - strategy.decide(observation) → Action
-      - submit_action(ActionMessage)
-      - wait for TURN_RESOLVED + OBSERVATION
-   d. Print final state
+      - submit_action(ActionMessage) over the same WebSocket
+      - wait for an OBSERVATION with a turn greater than the one just played;
+        STILL_ALIVE / ACTION_ACCEPTED / TURN_RESOLVED / ERROR are ordinary
+        events, not turn signals
+      - if the event stream is silent for 10 s, take exactly one
+        GET /api/v1/state snapshot: a newer turn ends the wait, the same turn
+        means the match is paused, a failed request means a half-open
+        connection and the recovery path runs
+   c. game over: the last OBSERVATION carries game_over=true; if the end came
+      as a payload-less GAME_OVER, read the final snapshot over HTTP. Print it,
+      then wait for the next game instead of exiting
 ```
+
+The same scheme is implemented by the Go and C# reference clients
+(`twclients/AGENTS.md` §6.1).
 
 ## Installation
 
@@ -64,7 +75,8 @@ uv sync
 
 This installs:
 - **httpx** — HTTP client (the client uses the synchronous `httpx.Client`; HTTP calls block the event loop)
-- **websockets** — WebSocket client for action submission
+- **websockets** — WebSocket client: receives the state events, sends actions
+  and keeps the connection alive itself (`ping_interval=20`, `ping_timeout=10`)
 - **pytest** (dev group) — runs the unit tests in `tests/`
 
 ### Running the Tests
@@ -221,7 +233,7 @@ data = client.get_leaderboard()            # GET /api/v1/leaderboard
 # Coroutines (WebSocket) — must be awaited
 await client.connect()                     # open the WebSocket
 await client.submit_action(action_message) # send an ActionMessage
-event = await client.receive_event()       # one event (default 30 s timeout)
+event = await client.receive_event()       # one event (default 10 s timeout)
 await client.close()                       # close WebSocket + HTTP client
 ```
 
@@ -271,25 +283,52 @@ go build -o bin/twserver ./cmd/server/
 Unauthorized: token invalid or expired
 ```
 
-**Fix**: Re-register with `POST /api/v1/join` to get a new token. A token stays
-valid across WebSocket reconnects, but `POST /api/v1/stop` invalidates every
-token, so all clients must join again afterwards.
+**Fix**: Re-register with `POST /api/v1/join` to get a new token — the client
+does this itself. A token stays valid across WebSocket reconnects, but
+`POST /api/v1/stop` invalidates every token, so all clients must join again
+afterwards. The client checks its token over HTTP before reconnecting: a token
+that still works is reused, a rejected one triggers a re-join.
 
 ### Action Rejected
 
-Check the server logs for rejection reasons:
+The client logs the server verdict on the `ERROR` event:
+
+```
+ERROR Server error: not enough energy
+```
+
+Rejection reasons come from the server:
 - `"target must be adjacent to your territory"` — expand/attack target must be next to your cell
 - `"not enough energy"` — expand costs 1, attack/fortify costs 2
 - `"target is outside the map"` — coordinates must be within [0, width) × [0, height)
-- `"exactly one action is required per turn"` — send exactly one action per turn
+- `"stale turn: current turn is N"` — the action arrived after its turn resolved
+- `"action already submitted for this turn"` — the loop never does this by itself;
+  if it appears, a custom strategy is submitting more than once per turn
 
-### Timeout Waiting for Events
+A rejected action costs the turn; the loop does not resubmit it.
+
+### Event Stream Goes Silent
 
 ```
-Timeout waiting for event
+Event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait (turn 7)
 ```
 
-**Fix**: Check that the WebSocket connection is alive. The client auto-reconnects on failure.
+**Fix**: Nothing — this is the fallback of the protocol, not an error. After 10 s
+without events the client takes exactly one `GET /api/v1/state` snapshot. If the
+turn in it is newer, the wait is over and that turn is played; if it is the same
+turn, the match is paused or has not started yet, so the client keeps waiting
+without reconnecting and without sending a second action for the same turn.
+
+If the snapshot request itself fails, the connection is half-open (the TCP
+socket looks alive but brings nothing):
+
+```
+Event stream silent and state check failed: <error>
+```
+
+**Fix**: Also nothing — the client treats it as a lost connection and runs the
+recovery path: check the token over HTTP, reconnect with it or re-join for a new
+one, then reconnect.
 
 ### Strategy Not Found
 

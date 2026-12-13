@@ -34,8 +34,8 @@
 
 | Компонент | Описание |
 |-----------|----------|
-| **HTTP Client** | REST API (регистрация, опрос состояния) |
-| **WebSocket Client** | Отправка действий, приём событий |
+| **HTTP Client** | REST API: `join`, снимок состояния, `leaderboard` (§6.1) |
+| **WebSocket Client** | Канал состояния (события) и отправки действий (§6.1) |
 | **API Models** | Структуры данных, соответствующие контракту сервера |
 | **Game Agent** | Алгоритм принятия решений (Strategy) |
 | **Game Loop** | Основной цикл: observe → decide → submit → repeat |
@@ -48,7 +48,8 @@
 ```
 twclients/golang/
 ├── cmd/client/main.go           # Точка входа
-├── internal/api/client.go       # HTTP + WebSocket API
+├── internal/api/client.go       # HTTP API (join / state / leaderboard)
+├── internal/api/ws.go           # WebSocket: read-pump событий + отправка действий
 ├── internal/config/config.go    # Загрузка конфигурации
 ├── internal/game/loop.go        # Игровой цикл
 ├── internal/models/models.go    # Модели данных
@@ -89,7 +90,8 @@ twclients/csharp/
 ├── Logger.cs                    # Dual writer (Console + file)
 ├── Config.cs                    # Разрешение настроек (CLI > config.json/env > defaults)
 ├── ShutdownSignals.cs           # SIGTERM → тот же CancellationTokenSource, что Ctrl+C
-├── Api/GameApiClient.cs         # HTTP + WebSocket API
+├── Api/GameApiClient.cs         # HTTP API (join / state / leaderboard)
+├── Api/WebSocketConnection.cs   # WebSocket: read-pump событий + отправка действий
 ├── Game/GameLoop.cs             # Игровой цикл
 ├── Models/                      # Models (Observation, Cell, Action, etc.)
 ├── Strategy/
@@ -100,7 +102,7 @@ twclients/csharp/
 │   ├── ConfigTests.cs           # Тесты конфигурации (xUnit)
 │   ├── JoinTests.cs             # Разбор join-ответов, фатальные ошибки (xUnit)
 │   ├── GameLoopTests.cs         # Игровой цикл на mock-API (xUnit)
-│   ├── ActionResponseTests.cs   # Ожидание результата действия, mock WS (xUnit)
+│   ├── WebSocketLivenessTests.cs # Живость канала состояния, mock WS (xUnit)
 │   ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, адрес из join-ответа (xUnit)
 │   ├── ActionSerializationTests.cs # Wire-формат ACTION (xUnit)
 │   ├── ModelSerializationTests.cs # Разбор ответов сервера моделями (xUnit)
@@ -154,71 +156,142 @@ twclients/csharp/
 
 ## 6. Игровой цикл (Game Loop)
 
-### 6.1 Go-клиент: HTTP polling + WebSocket submit
+### 6.1 Единая схема взаимодействия
 
-Go-клиент использует **HTTP-опрос** для получения состояния и **WebSocket** только для отправки действий.
+Все три клиента реализуют одну и ту же схему взаимодействия с сервером.
+Отличаться может только транспортная обвязка языка (Go: read-pump + канал
+событий; C#: `ClientWebSocket` + `Channel<ServerEvent>`; Python:
+`await recv()`), модель ошибок и имена — не протокол.
 
-**Правило:** Go-клиент получает состояние только через HTTP. Из WebSocket он читает лишь ping (отвечая pong) и событие `GAME_OVER`; игровые события для принятия решений не использует.
+Распределение каналов:
 
-1. `Join` → регистрация, получение токена.
-2. `GetObservation` (HTTP) → начальное состояние.
-3. `ConnectWebSocket` → подключение к WS.
-4. Цикл:
-   - `GetObservation` (HTTP) → текущее состояние.
-   - `strategy.Decide(obs)` → решение.
-   - `SubmitActionWebSocket(conn, msg)` → отправка через WS.
-   - HTTP polling (500ms) до изменения `turn`.
-5. Reconnect: при потере WS → `GetObservation` прежним токеном → проверка
-   `game_over` → токен жив: `ConnectWebSocket` прежним токеном; токен
-   невалиден: `Join` (re-join) → `ConnectWebSocket` (см. §13.2).
-6. Game over: финальный вывод, затем ожидание следующей игры (§13.4) —
+| Канал | Назначение |
+|-------|-----------|
+| WebSocket | состояние (события) и действия |
+| HTTP | `join`, снимок состояния (`state`), `leaderboard` |
+
+**Правило:** Событийный поток WebSocket — источник состояния. HTTP не
+опрашивается ради получения состояния.
+
+1. Сервер шлёт `CONNECTED` + `OBSERVATION` сразу после WS-хендшейка
+   (`round_manager.Connect`) — при первом подключении и при каждом
+   реконнекте, — и `TURN_RESOLVED` + `OBSERVATION` после каждого
+   разрешённого хода (api-spec §11).
+2. Действия отправляются по тому же WebSocket. HTTP-пути отправки действия
+   у клиента нет.
+3. Ход разрешено играть, когда пришёл `OBSERVATION` с номером хода больше
+   уже сыгранного (`turn > not_before`). На свежем соединении принимается
+   любой ход (`not_before = -1`) — сервер сам сообщает актуальный ход.
+4. `STILL_ALIVE`, `ACTION_ACCEPTED`, `TURN_RESOLVED`, `ERROR` — обычные
+   события, а не сигналы хода: ход разрешается по серверным часам
+   независимо от них, поэтому ни одно из них не завершает ожидание
+   (audit #86). `OBSERVATION` уже сыгранного хода игнорируется.
+5. Одно действие на ход: цикл не отправляет второе действие для того же
+   хода — движок отклоняет его ERROR'ом `action already submitted for this
+   turn` (`twserver/internal/game/engine.go`). Отметка о сыгранном ходе
+   сбрасывается при каждом новом соединении: действие могло уйти вместе со
+   старым сокетом, а дубль стоит только ERROR.
+6. Если событийный поток молчит `EVENT_TIMEOUT` (10 с), берётся ровно один
+   HTTP-срез состояния. Бюджет отсчитывается от **последнего события**: любое
+   событие, включая `STILL_ALIVE`, его перезапускает — меряется молчание
+   потока, а не длительность ожидания (иначе пауза с работающими heartbeat'ами
+   давала бы HTTP-срез каждые 10 с, то есть тот самый опрос по таймеру).
+   - срез успешен и ход новее — ожидание завершено, этот ход играется;
+   - срез успешен и ход прежний — матч на паузе или ещё не начат: ждём
+     дальше, без реконнекта и без повторного действия;
+   - срез не удался — соединение «полутяжёлое» (живое на вид, но ничего не
+     приносит): это потеря соединения, дальше работает recovery-тропа
+     §13.2 (audit #198 — прежние HTTP-polling клиенты писали о неудачном
+     чтении и продолжали опрашивать, оставляя клиента zombie навсегда).
+
+   Опрос состояния по таймеру вместо этого среза запрещён.
+7. Конец матча приходит двумя путями, и финальный снимок берётся оттуда, где
+   он есть:
+   - при естественном завершении (`turn >= max_turns`) движок выставляет
+     `game_over` **до** рассылки последнего хода (`engine.go`), поэтому
+     завершающий `OBSERVATION` приходит по WebSocket уже с `game_over: true` и
+     финальным состоянием в `observation` — HTTP не нужен;
+   - событие `GAME_OVER` полезной нагрузки не несёт (`broadcastGameOver` шлёт
+     только `type` и `message`), поэтому если цикл узнаёт о конце из него (или
+     из HTTP-среза/ожидания следующей игры), финальный снимок читается через
+     `GET /api/v1/state`.
+
+   Это единственные чтения состояния в штатном игровом цикле; опрос состояния
+   по таймеру вместо них запрещён.
+8. Game over не завершает клиента: §13.4.
+
+Бюджет ожидания события один для всех трёх привязок — 10 с
+(`defaultEventTimeout` в Go, `DefaultEventTimeout` в C#,
+`EVENT_TIMEOUT_SECONDS` в Python). Бэк-офф реконнекта — 2 с (§13.1.5).
+Значения запинены тестами во всех трёх клиентах.
+
+### 6.2 Привязка Go
+
+`internal/api/ws.go` — `WSConnection`: собственный read-pump кладёт
+раскодированные `models.Event` в буферизованный канал (64, переполнение —
+сброс старейшего с предупреждением), свой ping-тиккер и pong-хендлер,
+дедлайн на каждое чтение (`WSPingInterval + WSPongTimeout`), `Close()`,
+`Err()`. `internal/api/client.go` — только HTTP.
+
+1. `Join` → регистрация, токен, `websocket_url`.
+2. `ConnectWebSocket` → WS; первое состояние приходит из потока событий.
+3. `runOnConnection` → цикл:
+   - `strategy.Decide(obs)` → решение;
+   - `conn.SubmitAction(msg)` → отправка через WS;
+   - `awaitNextObservation(ctx, conn, notBefore)` → следующее состояние из
+     потока событий, при молчании — один HTTP-срез.
+4. Реконнект: `connectOrReconnect` — HTTP-проверка состояния прежним
+   токеном → `game_over=true`: ожидание следующей игры (§13.4); матч идёт:
+   диал прежним токеном; проверка не прошла: `Join` (re-join) → диал
+   (§13.2).
+5. Game over: `finalState` (HTTP-снимок) → вывод, затем `waitForNextGame`;
    `Run` зациклен на `playGame` → `waitForNextGame`.
 
-### 6.2 Python-клиент: WebSocket events
+### 6.3 Привязка Python
 
-Python-клиент использует **WebSocket events** для получения состояния.
+`client/api.py` — `GameApiClient`: HTTP (`join`/`state`/`leaderboard`) плюс
+`connect()`/`receive_event()`/`submit_action()` поверх `websockets`.
+Читателя-пумпа нет: событие забирает сам цикл через `await recv()`.
 
-**Правило:** Python-клиент читает все события из WS (ACTION_ACCEPTED, TURN_RESOLVED, OBSERVATION, GAME_OVER, ERROR, STILL_ALIVE, CONNECTED).
+1. `GameApiClient.register()` → регистрация, токен, `websocket_url`.
+2. `api_client.connect()` → WS.
+3. `_wait_for_observation()` → первое состояние из потока событий.
+4. `_play_game` → цикл:
+   - `strategy.decide(observation)` → решение;
+   - `api_client.submit_action(msg)` → отправка через WS;
+   - `_wait_for_observation(observation.turn)` → следующее состояние, при
+     молчании — один HTTP-срез.
+5. Реконнект: `_recover` → `_reconnect` — HTTP-проверка прежним токеном →
+   токен жив: `connect()` прежним токеном; не жив: `join()` → `connect()`
+   (§13.2).
+6. Game over: финальный снимок и вывод, затем `await
+   self._wait_for_next_game(...)` (§13.4); `run()` зациклен на `_play_game`
+   → `_wait_for_next_game`.
 
-1. `GameApiClient.register()` → регистрация.
-2. `api_client.connect()` → подключение к WS.
-3. `_wait_for_observation()` → ожидание первого OBSERVATION.
-4. Цикл:
-   - `strategy.decide(observation)` → решение.
-   - `api_client.submit_action(msg)` → отправка через WS.
-   - `_wait_for_observation()` → ожидание TURN_RESOLVED + OBSERVATION.
-5. Reconnect: при потере WS → `api_client.connect()` → `_wait_for_observation()`.
-6. Game over: финальный вывод, затем `await self._wait_for_next_game(...)` —
-   ожидание следующей игры (§13.4); `run()` зациклен на `_play_game` →
-   `_wait_for_next_game`.
+### 6.4 Привязка C#
 
-### 6.3 C#-клиент: HTTP polling + WebSocket submit + response queue
+`Api/WebSocketConnection.cs` — read-pump `ClientWebSocket` кладёт события в
+ограниченный `Channel<ServerEvent>` (64, `DropOldest`), дедлайн на каждое
+чтение через отдельный `CancellationTokenSource`, `SubmitActionAsync` под
+`SemaphoreSlim`, `CloseAsync`. `Api/GameApiClient.cs` — только HTTP.
 
-C#-клиент использует **HTTP-опрос** для состояния, **WebSocket** для отправки действий и **очередь сообщений** для ответа сервера.
+1. `JoinAsync` → регистрация, токен, `websocket_url`.
+2. `ConnectWebSocketAsync` → WS; первое состояние приходит из потока событий.
+3. `RunOnConnectionAsync` → цикл:
+   - `strategy.Decide(observation)` → решение;
+   - `conn.SubmitActionAsync(message)` → отправка через WS;
+   - `AwaitNextObservationAsync(...)` → следующее состояние из потока
+     событий, при молчании — один HTTP-срез.
+4. Реконнект: `ConnectOrRecoverAsync` → `RejoinAndDialAsync` — HTTP-проверка
+   состояния прежним токеном → `game_over=true`: ожидание следующей игры
+   (§13.4); матч идёт: диал прежним токеном; проверка не прошла: `JoinAsync`
+   (re-join) → диал (§13.2). Порядок важен: после естественного game over
+   сервер держит токен живым, но отказывает в WS-хендшейке (api-spec §11) и
+   в join до остановки матча, поэтому немедленный re-join даёт фатальный
+   вердикт и убивает клиента вместо перехода в ожидание (audit #182).
+5. Game over: финальный снимок и вывод, затем `WaitForNextGameAsync`;
+   `RunAsync` зациклен на `PlayGameAsync` → `WaitForNextGameAsync`.
 
-**Правило:** C#-клиент имеет background read loop, который буферизует все WS-сообщения в `ConcurrentQueue`. `WaitForActionResponseAsync` читает из очереди, ожидая ACTION_ACCEPTED или ERROR. События сопоставляются с ожидаемым ходом: вердикт более раннего хода — остаток предыдущей итерации (очередь между ходами не опустошается), он отбрасывается; ход, ушедший вперёд относительно ожидаемого, означает молчаливое принятие действия (audit #125).
-
-1. `JoinAsync` → регистрация.
-2. `ConnectWebSocketAsync` → подключение к WS + запуск background read loop.
-3. `GetObservationAsync` (HTTP) → начальное состояние.
-4. Цикл:
-   - `GetObservationAsync` (HTTP) → текущее состояние.
-   - `strategy.Decide(observation)` → решение.
-   - `SubmitActionAsync(message)` → отправка через WS.
-   - `WaitForActionResponseAsync(turn)` → ожидание ACTION_ACCEPTED/ERROR из очереди
-     с сопоставлением по ходу (остатки прошлых ходов отбрасываются).
-   - HTTP polling (500ms) до изменения `turn`.
-5. Reconnect: при потере WS → `ConnectWebSocketAsync`; отказ → HTTP-проверка
-   состояния прежним токеном → `game_over=true`: финальный вывод и ожидание
-   следующей игры (§13.4); матч идёт: `ConnectWebSocketAsync` прежним токеном;
-   проверка не прошла: `JoinAsync` (re-join) → `ConnectWebSocketAsync` (см. §13.2).
-   Порядок важен: после естественного game over сервер держит токен живым, но
-   отказывает в WS-хендшейке (api-spec §11) и в join до остановки матча, поэтому
-   немедленный re-join даёт фатальный вердикт и убивает клиента вместо перехода
-   в ожидание (audit #182).
-6. Game over: финальный вывод, затем `WaitForNextGameAsync` — ожидание
-   следующей игры (§13.4); `RunAsync` зациклен на `PlayGameAsync` →
-   `WaitForNextGameAsync`.
 
 ## 7. Интерфейс стратегии
 
@@ -510,12 +583,30 @@ started` — audit #155), строка `registration is closed` — legacy; об
 
 ### 13.3 WebSocket ping/pong
 
-- Сервер отправляет `websocket.PingMessage` каждые 25 секунд.
-- Go-клиент: `conn.SetPingHandler()` → `conn.WriteMessage(websocket.PongMessage, ...)`.
-- Python-клиент: `websockets.connect(ping_interval=20, ping_timeout=10)`.
-- C#-клиент: `ClientWebSocket` auto-responds to pings (но нужен background read loop).
+Сервер отправляет `websocket.PingMessage` каждые 25 секунд и ждёт pong 120
+секунд (`wsPingPeriod`/`wsPongWait`). Клиенты не полагаются только на этот
+пульс: каждый сам держит соединение и сам замечает мёртвого пира, одними и
+теми же числами (audit #198):
 
-**Правило:** Без pong-ответов сервер закроет соединение.
+| Параметр | Go (`internal/api/ws.go`) | C# (`Api/WebSocketConnection.cs`) | Python (`client/api.py`) |
+|----------|---------------------------|-----------------------------------|--------------------------|
+| ping клиента | `WSPingInterval` = 20 с (свой тиккер) | `KeepAliveInterval` = 20 с | `ping_interval=20` |
+| бюджет pong | `WSPongTimeout` = 10 с | `KeepAliveInterval` + дедлайн чтения | `ping_timeout=10` |
+| дедлайн чтения сокета | `WSPingInterval + WSPongTimeout` = 30 с на каждый `ReadMessage` | `CancelAfter` на каждый `ReceiveAsync` | следует из `ping_timeout`: отсутствие pong валит `recv()` |
+
+- Go отвечает pong через `SetPingHandler`, Go и C# читают события в
+  отдельном read-pump, поэтому ping/pong и дедлайн чтения работают, пока
+  игровой цикл занят стратегией или HTTP-вызовом.
+- В Python читателя-пумпа нет: `websockets` сама шлёт ping и валит `recv()`
+  при пропущенном pong, а синхронный HTTP-вызов (`§19.6`) на время
+  перекрывает событийный цикл — после возврата `recv()` получает ошибку
+  соединения и цикл идёт в §13.2.
+
+**Правило:** Без pong-ответов сервер закроет соединение. Числа keepalive
+одинаковы во всех трёх привязках и запинены тестами
+(`TestKeepaliveBudgetParity`, `KeepaliveAndEventBudgets_AreIdenticalInAllThreeBindings`,
+`TestKeepaliveParity`): полутяжёлое соединение — TCP жив, кадров нет —
+обязано быть замечено клиентом, а не пережидаться опросом состояния.
 
 ### 13.4 Ожидание следующей игры (game over — не выход)
 
@@ -575,7 +666,11 @@ cd twclients/python && uv run pytest tests/ -v
   набор успешных кодов `join` — ровно 200/201, другие 2xx считаются ошибкой
   (§4, audit #196), `open_timeout` WS-handshake следует за `http_timeout`
   (§13.1.8, audit #185), сериализация Action/Observation и `pass` без ключа
-  `target` (§15).
+  `target` (§15), keepalive-паритет привязки (`ping_interval=20`,
+  `ping_timeout=10`, §13.3), общий бюджет ожидания события —
+  `EVENT_TIMEOUT_SECONDS` = 10 с и он же default у `receive_event` (§6.1),
+  `submit_action` пишет в WebSocket и не делает ни одного HTTP-запроса —
+  у действия один канал отправки (§6.1).
 - `test_config.py` — разрешение настроек (§11.4): отсутствующий config-файл не
   ошибка, а предупреждение и значения по умолчанию (паритет с Go
   `DefaultConfig()` и C# `optional: true`, audit #187), приоритет флагов над
@@ -599,6 +694,16 @@ cd twclients/python && uv run pytest tests/ -v
   значений `log_level` (`WARN` = `WARNING`) и откат на `INFO` с предупреждением
   для неизвестного значения (§11, audit #147), финальный отчёт матча и
   лидерборд попадают в записи логгера, а не в `print()` (§12, audit #197).
+  Единая схема взаимодействия (§6.1): бюджет ожидания события один — 10 с,
+  состояние читается только из потока событий (HTTP-срез во время матча не
+  вызывается), `STILL_ALIVE`/`ACTION_ACCEPTED`/`TURN_RESOLVED`/`ERROR` и
+  `OBSERVATION` уже сыгранного хода не продвигают ход, при молчании потока
+  берётся ровно один HTTP-срез, а поток heartbeat'ов перезапускает бюджет
+  ожидания и не даёт срезу сработать вовсе (`test_event_budget_is_per_silence_not_per_wait`),
+  неизменный срез не даёт отправить второе
+  действие для того же хода, а неудачный срез — это потеря соединения с
+  переходом в §13.2 (sentinel `DISCONNECTED`), финальный снимок после
+  `GAME_OVER` читается через HTTP (audit #198).
 
 ### 14.2 C#
 
@@ -615,9 +720,19 @@ cd twclients/python && uv run pytest tests/ -v
   2xx — 202/204/206 — отказ, 409 с телом ошибки сервера, невалидный JSON),
   классификация фатальных ошибок join
   («game stopped», «already registered»).
-- `Tests/GameLoopTests.cs` — игровой цикл на mock-API: завершение после
-  максимального числа реконнектов при HTTP 401, pass-ход без бесконечного опроса,
-  пин 2-секундного бэк-оффа реконнекта (§13.1) и проверка, что пауза реально
+- `Tests/GameLoopTests.cs` — игровой цикл на mock-API (§6.1): состояние
+  приходит только из потока WS-событий (mock-HTTP отдаёт ход 99 и считает
+  обращения — во время матча состояние не читается), `STILL_ALIVE` /
+  `ACTION_ACCEPTED` / `TURN_RESOLVED` / `ERROR` и `OBSERVATION` уже сыгранного
+  хода не продвигают ход, при молчании потока берётся ровно один HTTP-срез и
+  играется именно тот ход, а поток heartbeat'ов перезапускает бюджет ожидания и
+  не даёт срезу сработать вовсе (`RunAsync_EventBudgetRestartsOnEveryEvent`),
+  а молчание паузы (срез с тем же ходом) не приводит
+  ни к реконнекту, ни ко второму действию за тот же ход, неудачный срез —
+  потеря соединения с восстановлением по §13.2 без re-join при живом токене,
+  финальный снимок после `GAME_OVER` читается через HTTP; завершение после
+  максимального числа реконнектов при HTTP 401, пин 2-секундного бэк-оффа
+  реконнекта (§13.1) и проверка, что пауза реально
   выдерживается между попытками — в том числе когда само восстановление
   (WS-хендшей + состояние) успешно, а цикл падает снова: mock обслуживает
   upgrade, стратегия бросает исключение, счётчик handshakes подтверждает, что
@@ -629,14 +744,19 @@ cd twclients/python && uv run pytest tests/ -v
   game over, найденный в ветке восстановления (WS-хендшей отказан 409 после
   естественного конца матча) — то же состояние ожидания без re-join, `join`
   не вызывается вовсе (§13.2/§13.4, audit #182).
-- `Tests/ActionResponseTests.cs` — `WaitForActionResponseAsync`: timeout не
-  трактуется как принятое действие, ERROR из очереди, очистка очереди при
-  реконнекте, `Dispose()` без зависания, когда сервер не отвечает на close
-  handshake (mock WebSocket-сервер), сопоставление событий с ожидаемым ходом:
-  остатки TURN_RESOLVED/OBSERVATION/ACTION_ACCEPTED прошлых ходов отбрасываются,
-  ход вперёд = принятие, ERROR более позднего хода («stale turn») — реальный
-  вердикт, а не таймаут (audit #125), закрытие сокета предыдущего соединения
-  при реконнекте — mock-сервер считает расторгнутые TCP-соединения (audit #126).
+- `Tests/WebSocketLivenessTests.cs` — живость канала состояния (§13.3,
+  audit #198): keepalive-числа и бюджет события совпадают с Go и Python;
+  молчаливый пир превращается дедлайном чтения в ошибку соединения (иначе
+  полутяжёлое соединение — TCP жив, кадров нет — не замечается никогда);
+  heartbeat пира держит соединение живым дольше дедлайна чтения; read-pump декодирует
+  числа теми же опциями, что и отправка (без `WireOptions` `turn`/`score`
+  читались нулём и цикл видел ход 0 вечно); переполнение буфера событий
+  сбрасывает старейшие и не рвёт соединение; реконнект закрывает сокет
+  предыдущего соединения — mock-сервер считает расторгнутые TCP-соединения
+  (audit #126); `Dispose()` без зависания, когда сервер не отвечает на close
+  handshake; `CloseAsync` останавливает канал и отказывает в отправке
+  действий; source-hygiene: у `GameApiClient` нет submitter'а действий,
+  очереди сообщений и усвоения токена из ответа — у действия один канал (§6.1).
 - `Tests/WebSocketConnectionTests.cs` — установка WS-соединения: handshake
   ограничен `http_timeout` (mock принимает TCP и не отвечает на upgrade —
   клиент обязан отказать ошибкой dial, а не зависнуть навсегда, §13.1.8,
@@ -652,7 +772,8 @@ cd twclients/python && uv run pytest tests/ -v
   `player_id`/`score`/`connected`/`eliminated`), `Cell` без ключа `owner`
   (Go `omitempty`) → `""` вместо null, `game_over: true` — условие остановки
   цикла, `ServerEvent` без ключа `turn` → ход 0 (api-spec §11, audit #118), событие
-  с `observation` и `results` — путь `WaitForActionResponseAsync`, `JoinResponse`
+  с `observation` и `results` — формат OBSERVATION, который читает read-pump,
+  `JoinResponse`
   (§3), round-trip `ActionMessage` опциями отправки и чтения (§15, audit #186).
 - `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
   пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
@@ -688,21 +809,39 @@ cd twclients/csharp && dotnet run -- --config config.json
   JoinResponse/Event/Result, omitempty: `owner`, `target`, `reason`,
   опциональные поля Event; толерантность к `expand/attack/fortify_targets`).
 - `internal/api/client_test.go` — join-хендшейк (200 и 201 → player/token/ws_url,
-  adoption токена, другие 2xx — 202/204 — отказ с текстом «join failed with
+  другие 2xx — 202/204 — отказ с текстом «join failed with
   status N» (§4, audit #196), 409 с телом ошибки сервера, невалидный JSON), `401`
-  в `GetObservation`, WS-dial из `websocket_url` ответа + `?token=`,
-  `BuildActionMessage` (pass-конвенция).
+  и тело ошибки 5xx в `GetObservation`, WS-dial из `websocket_url` ответа +
+  `?token=`, `BuildActionMessage` (pass-конвенция).
 - `internal/api/ws_write_test.go` — сериализация записей в WS под `-race`
-  (ping/pong + 20k actions), guard против фантомного HTTP-submitter.
+  (ping/pong + 20k actions), guard против фантомного HTTP-submitter
+  (`source-hygiene`: у `api.Client` нет пути отправки действия),
+  `SubmitAction` не читает состояние (§6.1).
+- `internal/api/ws_liveness_test.go` — живость канала состояния (§13.3,
+  audit #198): keepalive-числа (`WSPingInterval` 20 с, `WSPongTimeout` 10 с,
+  дедлайн чтения 30 с) и бюджет события 10 с совпадают с Python и C#;
+  молчаливый пир обнаруживается дедлайном чтения и превращается в ошибку
+  соединения — полутяжёлое соединение (TCP жив, кадров нет) не превращает
+  клиента в zombie; собственный ping держит соединение живым дольше дедлайна;
+  переполнение буфера событий (64) сбрасывает старейшие и не рвёт соединение —
+  сервер закрывает свой канал при переполнении, поэтому читатель обязан
+  работать постоянно.
 - `internal/game/loop_test.go` — fatal-строки join (§13.2) и немедленный выход
   `Run` при фатальном отказе re-join (без ретраев и бэк-оффа, audit #127), пин
-  2-секундного бэк-оффа реконнекта (§13.1), наследование
+  2-секундного бэк-оффа реконнекта и пин бюджета ожидания события (§13.1/§6.1), наследование
   `http_timeout` при re-join, re-join через общий `api.Client` — source-hygiene
   проверка, что `connectOrReconnect` не создаёт новый клиент на попытку
   (§9/§10.3, audit #144), логирование ERROR-событий, остановка по
   `max_reconnects` (чистый выход с кодом 0 — паритет с Python/C#,
   §13.1.5/§13.1.7, audit #138), reconnect с живым токеном без re-join
-  (§13.2, audit #145), отсутствие churn при паузе, §13.4 (audit #166):
+  (§13.2, audit #145), единая схема взаимодействия (§6.1): состояние только из
+  потока событий (HTTP-срез во время матча не вызывается), не-`OBSERVATION`
+  события и `OBSERVATION` уже сыгранного хода не продвигают ход, при молчании
+  — ровно один HTTP-срез, а поток heartbeat'ов перезапускает бюджет ожидания и
+  не даёт срезу сработать вовсе (`TestEventBudgetRestartsOnEveryEvent`),
+  неудачный срез → реконнект без re-join при живом
+  токене, истечение окна событий при паузе матча не рвёт соединение, финальный
+  снимок матча читается через HTTP; §13.4 (audit #166):
   выживание при game over — GAME_OVER из WS, game_over через HTTP-state и
   уже завершённый матч не завершают `Run`, а переводят его в ожидание
   следующей игры (re-join после инвалидации токенов и вторая игра),
@@ -843,13 +982,28 @@ Enter именно в ней (решение пользователя).
 
 ### 18.1 Получение состояния
 
-| Клиент | Метод |
-|--------|-------|
-| Go | HTTP polling (`GetObservation`) |
-| Python | WebSocket events (`_wait_for_observation`) |
-| C# | HTTP polling (`GetObservationAsync`) |
+Состояние во всех трёх клиентах получается одним и тем же способом — из
+потока событий WebSocket; HTTP участвует только как recovery-срез при молчании
+потока, как финальный снимок, если о конце матча сообщило событие `GAME_OVER`
+без полезной нагрузки (§6.1, п. 7), и при ожидании следующей игры.
 
-**Правило:** Разные подходы к получению состояния — это фактическая архитектура, а не баг. Каждый клиент реализован по-своему.
+| Клиент | Транспорт событий |
+|--------|-------------------|
+| Go | read-pump → буферизованный канал `models.Event` (`internal/api/ws.go`) |
+| Python | `await recv()` прямо из игрового цикла (`client/api.py`) |
+| C# | read-pump → ограниченный `Channel<ServerEvent>` (`Api/WebSocketConnection.cs`) |
+
+**Правило:** Расхождений в канале состояния между клиентами быть не должно.
+Отличаться могут только транспортная обвязка языка и модель ошибок — не
+протокол и не схема принятия решений.
+
+Раньше этот раздел фиксировал обратное: Go и C# получали состояние HTTP-опросом,
+Python — событиями WebSocket, и это называлось «фактической архитектурой, а не
+багом». Следствием были три разных игровых цикла и три разные версии одной
+проблемы: recovery-тропа (§13.2), живость соединения (§13.3) и ожидание
+следующей игры (§13.4) чинились по три раза, а полутяжёлое соединение у
+HTTP-polling клиентов не обнаруживалось вовсе (audit #198). После перевода всех
+трёх привязок на единую схему (§6.1) расхождения в этом разделе нет.
 
 ### 18.2 Стратегии
 
@@ -883,25 +1037,32 @@ picks the first available target», Python и C# возвращают перво
 
 ## 19. Известные ограничения
 
-1. Go-клиент читает из WebSocket только ping/pong и `GAME_OVER`; игровые события (`OBSERVATION`, `TURN_RESOLVED`) для логики не используются — состояние берётся из HTTP.
-2. C#-клиент имеет background read loop, который буферизует все WS-сообщения в
-   `ConcurrentQueue`. Между ходами очередь не опустошается полностью: в ней
-   остаётся хвост хода (TURN_RESOLVED + OBSERVATION, пришедшие после вердикта),
-   поэтому `WaitForActionResponseAsync` сопоставляет события с ожидаемым ходом и
-   отбрасывает остатки прошлых ходов (audit #125). Очередь очищается при каждом
-   реконнекте (audit #51).
-3. Python-клиент использует `websockets` библиотеку с `ping_interval=20`, что отличается от серверных 25 секунд.
-4. C#-клиент использует `CamelCase` для JSON-сериализации (через `JsonNamingPolicy.CamelCase`), но сервер ожидает `snake_case`. Это работает, потому что C#-клиент отправляет `ActionMessage` с `CamelCase`, а сервер парсит его без учёта регистра.
-5. Go-клиент использует `gorilla/websocket`, Python — `websockets`, C# — `System.Net.WebSockets.ClientWebSocket`. Разные библиотеки, разные API.
-6. C#-клиент не имеет `AggressiveStrategy` (только `SimpleStrategy`).
-7. Python-клиент имеет `AggressiveStrategy`, но она не доступна в Go и C# клиентах.
-8. Модели данных всех трёх клиентов намеренно не включают поля
+1. C#-клиент применяет `JsonNamingPolicy.CamelCase` (`WireOptions`) и к
+   сериализации, и к десериализации, а сервер говорит в `snake_case`. Это
+   безопасно, потому что все ключи, которые клиент отправляет, односложные
+   (`type`, `turn`, `actions`, `target`, `x`, `y`), а все многословные ключи
+   сервера закреплены в моделях явным `[JsonPropertyName]`
+   (`match_id`, `player_id`, `game_over`, `available_actions`,
+   `websocket_url`, `eliminated`, `reason`). Опции отправки и чтения одни и те
+   же: разные опции на чтение молча обнуляли бы `turn`/`score`/`energy`
+   (audit #186, пин `ReadPump_DecodesNumbersWithTheWireOptions`).
+2. Go-клиент использует `gorilla/websocket`, Python — `websockets`, C# —
+   `System.Net.WebSockets.ClientWebSocket`. Разные библиотеки, разные API,
+   поэтому транспортная обвязка §6.1 в них выглядит по-разному: Go и C#
+   читают события в отдельном read-pump через буфер на 64 события
+   (переполнение — сброс старейшего с предупреждением), Python забирает
+   событие из сокета прямо в цикле, буфера нет. Смысл один: читатель должен
+   работать постоянно, потому что сервер закрывает исходящий канал игрока при
+   его переполнении.
+3. C#-клиент не имеет `AggressiveStrategy` (только `SimpleStrategy`).
+4. Python-клиент имеет `AggressiveStrategy`, но она не доступна в Go и C# клиентах.
+5. Модели данных всех трёх клиентов намеренно не включают поля
    `expand/attack/fortify_targets` и `players[].name/energy/territory`,
    которые сервер отправляет (api-spec §4): эталонные стратегии вычисляют
    цели сами, а лишние ключи одинаково игнорируются десериализацией во всех
    трёх языках — информационного преимущества нет ни у кого. Студент может
    добавить эти поля в модель своего клиента без изменений на сервере.
-9. Python-клиент использует синхронный `httpx.Client` для HTTP
+6. Python-клиент использует синхронный `httpx.Client` для HTTP
    (`client/api.py`): активный HTTP-вызов блокирует событийный цикл
    `asyncio` до ответа или таймаута — в это время не обрабатываются
    WS-фреймы и pong-ответы. Штатный игровой цикл последовательный, поэтому

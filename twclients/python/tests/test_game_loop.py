@@ -1,10 +1,13 @@
-"""Tests for game loop reconnection (re-join with a fresh token) and logging setup."""
+"""Tests for the game loop: the canonical interaction scheme (AGENTS §6.1),
+reconnection and re-join with a fresh token (§13.2), the wait for the next
+game (§13.4) and the logging setup."""
 
 import asyncio
 import logging
 
 import pytest
 
+from client.api import EVENT_TIMEOUT_SECONDS
 from client.game_loop import DISCONNECTED, GameLoop
 from client.models import Action, Event, JoinResponse, Observation, PublicPlayer
 from main import setup_logging
@@ -64,7 +67,7 @@ class FakeApi:
 class DeadLoop(GameLoop):
     """GameLoop whose observation wait stops right after reconnection."""
 
-    async def _wait_for_observation(self):
+    async def _wait_for_observation(self, not_before: int = -1):
         return make_observation()
 
 
@@ -157,8 +160,11 @@ def test_recover_backoff_between_retries(monkeypatch):
 
 
 def test_game_over_event_returns_final_observation():
-    """On WS GAME_OVER the loop fetches the final observation via HTTP.
-    get_observation is synchronous — the old code awaited it, the
+    """§6.1: the GAME_OVER event carries no payload
+    (twserver/internal/server/round_manager.go broadcastGameOver sends only
+    the type and a message), so the final snapshot must be read over HTTP —
+    this is the one state read the canonical scheme keeps at the end of a
+    match. get_observation is synchronous — the old code awaited it, the
     TypeError was swallowed by except Exception and the final state was
     lost (audit #53)."""
     class GameOverApi:
@@ -166,20 +172,25 @@ def test_game_over_event_returns_final_observation():
 
         def __init__(self):
             self._ws = object()  # connection still alive
+            self.state_calls = 0
 
         async def receive_event(self, timeout=10.0):
             return Event(type="GAME_OVER", turn=5, message="game over")
 
         def get_observation(self):
-            return make_observation(game_over=True)
+            self.state_calls += 1
+            return make_observation(game_over=True, turn=7)
 
-    loop = GameLoop(api_client=GameOverApi(), strategy=None)
+    api = GameOverApi()
+    loop = GameLoop(api_client=api, strategy=None)
     loop._ws = object()
 
     result = asyncio.run(loop._wait_for_observation())
 
     assert result is not None
     assert result.game_over
+    assert result.turn == 7, "the final snapshot did not come from the HTTP state read"
+    assert api.state_calls == 1
 
 
 def test_reconnect_exits_when_join_reports_already_registered():
@@ -570,21 +581,240 @@ def test_turn_progress_refills_reconnect_budget(monkeypatch):
     assert api.connects == 4  # initial + 3 recoveries
 
 
-def test_event_timeout_keeps_previous_observation():
-    """Audit #87: a None event timeout must not overwrite the current
-    observation — the old code assigned None and the loop condition
-    raised AttributeError on it."""
-    events = [
-        Event(type="OBSERVATION", turn=1, observation=make_observation()),
-        None,  # event timeout, connection alive
-        Event(type="OBSERVATION", turn=2, observation=make_observation(game_over=True)),
-    ]
-    api = ScriptedApi(events)
-    loop = SingleGameLoop(api_client=api, strategy=PassStrategy())
+# --- Canonical interaction scheme (AGENTS §6.1) -------------------------
+#
+# All three bindings run one scheme: the WS event stream is the state
+# channel, actions go over the same socket, HTTP carries only join, the
+# state slice (recovery / silence fallback / final snapshot) and the
+# leaderboard. These tests pin that scheme for the Python binding; the Go
+# pins are in internal/game/loop_test.go, the C# pins in
+# Tests/GameLoopTests.cs.
 
-    asyncio.run(loop.run())  # must not raise
 
-    assert api.submits == 2  # one per turn, timeout only re-decides turn 1
+class CanonicalApi:
+    """Fake API for the §6.1 scheme.
+
+    The WS script is the state channel. HTTP state reads are counted and
+    configurable, so a test can tell "one slice on a silent stream" from
+    "polling", and a slice that fails from a slice that is simply unchanged.
+    """
+
+    player_name = "StudentBot"
+
+    def __init__(self, events, slices=None, slice_errors=0):
+        self._events = list(events)
+        # One slice result per silent window; the last one repeats.
+        self._slices = list(slices) if slices else [make_observation(game_over=True)]
+        self._slice_errors = slice_errors
+        self._ws = object()
+        self.state_calls = 0
+        self.joins = 0
+        self.connects = 0
+        self.submits = 0
+        self.submitted_turns = []
+        self.event_timeouts = []
+        self.closed = False
+
+    async def connect(self):
+        self.connects += 1
+        self._ws = object()
+        return self._ws
+
+    async def submit_action(self, action_message):
+        self.submits += 1
+        self.submitted_turns.append(action_message.turn)
+        return True
+
+    async def receive_event(self, timeout=None):
+        self.event_timeouts.append(timeout)
+        return self._events.pop(0) if self._events else None
+
+    def get_observation(self):
+        self.state_calls += 1
+        if self._slice_errors > 0:
+            self._slice_errors -= 1
+            raise RuntimeError("observation failed with status 401: unauthorized")
+        return self._slices.pop(0) if len(self._slices) > 1 else self._slices[0]
+
+    def join(self, name):
+        self.joins += 1
+        return JoinResponse(player_id="p1", token="fresh-token", websocket_url="/ws")
+
+    def get_leaderboard(self):
+        return {"status": {"turn": 5}, "leaderboard": []}
+
+    async def close(self):
+        self.closed = True
+
+
+def test_event_budget_matches_the_other_bindings():
+    """AGENTS §6.1: one shared 10 s event-wait budget replaced the old
+    spread (Python had a 10 s call and a 30 s default in receive_event, Go
+    polled HTTP every 500 ms, C# waited on its queue). Every wait in the
+    loop must use the single constant."""
+    assert EVENT_TIMEOUT_SECONDS == 10.0  # parity pin: Go/C# use 10 s
+
+    api = CanonicalApi([
+        Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+        Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2, game_over=True)),
+    ])
+    asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy()).run())
+
+    assert api.event_timeouts, "the loop never waited on the event stream"
+    assert set(api.event_timeouts) == {EVENT_TIMEOUT_SECONDS}, (
+        f"event waits used the budgets {set(api.event_timeouts)}, want one shared 10 s")
+
+
+def test_state_channel_is_websocket_only():
+    """§6.1 rule 1: the WS stream is the state source, HTTP is not polled
+    per turn. The slice here reports turn 99, a turn the stream never
+    mentions — if the loop read it, the submitted turns would differ and
+    the state counter would be non-zero."""
+    api = CanonicalApi(
+        [
+            Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+            Event(type="ACTION_ACCEPTED", turn=1),
+            Event(type="TURN_RESOLVED", turn=1),
+            Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2)),
+            Event(type="OBSERVATION", turn=3, observation=make_observation(turn=3, game_over=True)),
+        ],
+        slices=[make_observation(turn=99)],
+    )
+
+    asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy()).run())
+
+    assert api.submitted_turns == [1, 2]
+    assert api.state_calls == 0, "state was read over HTTP during the match (§6.1 polling is gone)"
+    assert api.closed
+
+
+def test_non_observation_events_do_not_advance_turn():
+    """§6.1: STILL_ALIVE, ACTION_ACCEPTED, TURN_RESOLVED and ERROR are
+    ordinary events, not turn signals, and an OBSERVATION of an already
+    played turn is not a new state either. Only turn > the one already
+    played ends the wait (audit #86 keeps ERROR out of the resubmit path)."""
+    api = CanonicalApi(
+        [
+            Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+            Event(type="STILL_ALIVE", turn=1),
+            Event(type="ACTION_ACCEPTED", turn=1),
+            Event(type="ERROR", turn=1, message="invalid action"),
+            Event(type="TURN_RESOLVED", turn=1),
+            Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),  # stale
+            Event(type="STILL_ALIVE", turn=1),
+            Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2)),
+            Event(type="TURN_RESOLVED", turn=2),
+            Event(type="OBSERVATION", turn=3, observation=make_observation(turn=3, game_over=True)),
+        ],
+        slices=[make_observation(turn=99)],
+    )
+
+    asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy()).run())
+
+    assert api.submitted_turns == [1, 2]
+    assert api.connects == 1, "an ordinary event was treated as a connection problem"
+    assert api.state_calls == 0
+
+
+def test_event_budget_is_per_silence_not_per_wait():
+    """§6.1: the 10 s budget measures how long the stream has said nothing, not
+    how long the wait has lasted — every event restarts it, a STILL_ALIVE
+    heartbeat included (Go resets its timer, C# builds a fresh CTS per event).
+    A paused match that keeps heartbeating must never fall back to an HTTP
+    slice, or the fallback degenerates into the timer polling §6.1 forbids."""
+    events = [Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1))]
+    events += [Event(type="STILL_ALIVE", turn=1) for _ in range(20)]
+    events += [Event(type="OBSERVATION", turn=2,
+                     observation=make_observation(turn=2, game_over=True))]
+    api = CanonicalApi(events, slices=[make_observation(turn=99)])
+
+    asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy()).run())
+
+    assert api.submitted_turns == [1], "a heartbeat was treated as a new turn"
+    assert api.state_calls == 0, (
+        "a heartbeating stream is not silent, so the §6.1 slice must not fire")
+    assert api.connects == 1
+
+
+def test_silent_event_stream_takes_exactly_one_http_slice():
+    """§6.1 fallback: silence on a live socket means exactly one state
+    slice, and the state it reports is the one played. Not a polling loop,
+    and not a disconnect — the socket is alive (audit #198 replaced the old
+    HTTP-polling clients' behaviour of polling every 500 ms)."""
+    api = CanonicalApi(
+        [
+            Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+            None,  # event budget expired, connection still alive
+            Event(type="OBSERVATION", turn=3, observation=make_observation(turn=3, game_over=True)),
+        ],
+        slices=[make_observation(turn=2)],
+    )
+
+    asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy()).run())
+
+    assert api.state_calls == 1, f"{api.state_calls} state reads for one silent window"
+    assert api.submitted_turns == [1, 2]
+    assert api.connects == 1, "silence on a live socket must not reconnect the client"
+
+
+def test_silent_stream_with_unchanged_slice_never_resubmits():
+    """A paused or not-yet-started match: the stream is quiet and the slice
+    confirms the same turn, so the wait simply continues. No reconnect, and
+    above all no second action for a turn that was already played — the
+    engine rejects it with ERROR "action already submitted for this turn"
+    (twserver/internal/game/engine.go). The old loop re-decided and
+    re-submitted on every timeout (audit #87)."""
+    api = CanonicalApi(
+        [
+            Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+            None, None, None,
+            Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2, game_over=True)),
+        ],
+        slices=[make_observation(turn=1)],
+    )
+
+    asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy()).run())
+
+    assert api.submitted_turns == [1], f"turn 1 was played {len(api.submitted_turns)} times"
+    assert api.connects == 1, "an unchanged slice was treated as a lost connection"
+    assert api.state_calls == 3  # exactly one slice per silent window
+
+
+def test_silent_stream_with_failing_slice_is_a_lost_connection():
+    """§6.1 + audit #198: the socket looks alive, but neither events nor the
+    state slice arrive — a half-open connection. The wait must report
+    DISCONNECTED and the caller must run the §13.2 recovery. The old
+    HTTP-polling clients logged the failing read and kept polling, which
+    left the client a zombie on a dead connection forever."""
+    api = CanonicalApi(
+        [
+            Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+            None,  # silent stream, socket alive
+            Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2, game_over=True)),
+        ],
+        slices=[make_observation(turn=1)],  # the recovery state check: token alive
+        slice_errors=1,
+    )
+
+    asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy(), max_retries=5).run())
+
+    assert api.state_calls == 2, "expected the failed slice plus the recovery state check"
+    assert api.connects == 2, "the half-open connection was not replaced"
+    assert api.joins == 0, "the token was still valid — recovery must not re-join (§13.2)"
+    assert api.submitted_turns == [1]
+
+
+def test_silent_stream_with_failing_slice_returns_the_disconnected_sentinel():
+    """The same rule at the unit level: a silent stream plus a failing
+    slice must come back as the DISCONNECTED sentinel, not None ("nothing
+    new") and not an exception out of run()."""
+    api = CanonicalApi([None], slice_errors=1)
+    loop = GameLoop(api_client=api, strategy=PassStrategy())
+    loop._ws = object()
+
+    result = asyncio.run(loop._wait_for_observation(not_before=1))
+
+    assert result is DISCONNECTED
 
 
 def test_run_closes_client_when_initial_connect_fails():

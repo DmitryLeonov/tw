@@ -6,8 +6,8 @@ import asyncio
 import logging
 from typing import Optional
 
-from .api import GameApiClient
-from .models import ActionMessage, Event, Observation
+from .api import EVENT_TIMEOUT_SECONDS, GameApiClient
+from .models import ActionMessage, Observation
 from .strategy import IGameStrategy
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,23 @@ RECONNECT_DELAY_SECONDS = 2.0
 
 
 class GameLoop:
-    """Orchestrates the game loop: connect → observe → decide → submit → repeat.
+    """Orchestrates the game loop over the canonical interaction scheme
+    (AGENTS §6.1):
+
+      - the WebSocket event stream is the state channel — the server pushes
+        CONNECTED + OBSERVATION on every (re)connect and TURN_RESOLVED +
+        OBSERVATION after every resolved turn;
+      - actions are sent over the same WebSocket;
+      - HTTP carries only join, the state slice used for recovery and the
+        final snapshot, and the leaderboard;
+      - one rule decides when a turn may be played: an OBSERVATION whose
+        turn is greater than the one already played. STILL_ALIVE,
+        ACTION_ACCEPTED, TURN_RESOLVED and ERROR are ordinary events, not
+        turn signals;
+      - if the event stream goes silent, exactly one HTTP state slice is
+        taken. A slice that succeeds and is newer ends the wait; a slice
+        that fails means the connection is dead and the client reconnects
+        per §13.2.
 
     Usage::
 
@@ -121,7 +137,10 @@ class GameLoop:
         self._reconnects = 0
         self._last_progress_turn = None
 
-        # --- Receive initial events until we get an OBSERVATION ---
+        # --- First state arrives on the state channel, exactly like every
+        # later one: the server sends CONNECTED + OBSERVATION right after
+        # the handshake (round_manager.Connect), so no HTTP read is needed.
+        # not_before = -1 accepts that observation whatever its turn.
         observation = await self._wait_for_observation()
         if observation is DISCONNECTED:
             logger.warning("Connection lost before the first observation")
@@ -129,6 +148,8 @@ class GameLoop:
             if observation is None:
                 return None
         elif observation is None:
+            # Defensive only: with the §6.1 fallback a live connection
+            # always yields a state or the DISCONNECTED sentinel.
             logger.error("Failed to receive initial observation")
             return None
 
@@ -142,47 +163,60 @@ class GameLoop:
         )
 
         # --- Main loop ---
+        # submitted_turn enforces "one action per turn" (§6.1). A wait can
+        # end with nothing new (paused match, waiting to start); re-deciding
+        # and re-submitting then pushes a second action for the same turn
+        # into the server queue, which the engine rejects with ERROR
+        # ("action already submitted for this turn"). It is reset whenever a
+        # new WebSocket is established: the action may have been lost with
+        # the old connection, and a duplicate costs only an ERROR.
+        submitted_turn = -1
+
         while not observation.game_over:
             # Turn 0 is the first playable turn: the engine accepts
             # actions for it even before the game starts (they wait in
             # the action queue until start). Do NOT wait for turn > 0 —
             # that would hand bots a free first turn (AGENTS §6).
+            if observation.turn != submitted_turn:
+                # Decide action
+                action = self.strategy.decide(observation)
 
-            # Decide action
-            action = self.strategy.decide(observation)
+                # Build and submit action message
+                msg = ActionMessage(type="ACTION", turn=observation.turn, actions=[action])
+                success = await self.api_client.submit_action(msg)
+                if not success:
+                    logger.error("Failed to submit action — reconnecting")
+                    observation = await self._recover(max_reconnects)
+                    if observation is None:
+                        return None
+                    self._note_progress(observation)
+                    submitted_turn = -1
+                    continue
 
-            # Build and submit action message
-            msg = ActionMessage(type="ACTION", turn=observation.turn, actions=[action])
-            success = await self.api_client.submit_action(msg)
-            if not success:
-                logger.error("Failed to submit action — reconnecting")
-                observation = await self._recover(max_reconnects)
-                if observation is None:
-                    return None
-                self._note_progress(observation)
-                continue
+                submitted_turn = observation.turn
+                logger.info(
+                    "Turn %d: submitted %s action (target=%s)",
+                    observation.turn,
+                    action.type,
+                    f"({action.target.x}, {action.target.y})" if action.target else "none",
+                )
 
-            logger.info(
-                "Turn %d: submitted %s action (target=%s)",
-                observation.turn,
-                action.type,
-                f"({action.target.x}, {action.target.y})" if action.target else "none",
-            )
-
-            # Wait for turn resolution and next observation
-            next_obs = await self._wait_for_observation()
+            # Wait for the next turn's observation on the state channel
+            next_obs = await self._wait_for_observation(observation.turn)
             if next_obs is DISCONNECTED:
                 logger.warning("Connection lost — attempting recovery")
                 observation = await self._recover(max_reconnects)
                 if observation is None:
                     return None
                 self._note_progress(observation)
+                submitted_turn = -1
                 continue
             if next_obs is None:
-                # Event timeout, ws is alive — keep the previous
-                # observation and keep waiting. Overwriting it with
-                # None made the loop condition raise AttributeError on
-                # the sentinel (audit #87).
+                # Nothing new arrived while the connection stayed alive:
+                # the match is paused or waiting to start. Overwriting the
+                # observation with None made the loop condition raise
+                # AttributeError on it (audit #87), and re-submitting the
+                # same turn is what submitted_turn now prevents.
                 continue
 
             observation = next_obs
@@ -348,35 +382,88 @@ class GameLoop:
             logger.info("Re-joined and reconnected to WebSocket")
         else:
             logger.info("Reconnected to WebSocket with the existing token")
+        # Fresh connection: the server pushes CONNECTED + OBSERVATION with
+        # the current state, so this wait accepts any turn (not_before=-1)
+        # instead of insisting on a newer one — resuming after a reconnect
+        # needs no HTTP read (§6.1).
         return await self._wait_for_observation()
 
-    async def _wait_for_observation(self) -> "Observation | None | _Disconnected":
-        """Receive WebSocket events until an OBSERVATION is found.
+    async def _wait_for_observation(self, not_before: int = -1) -> "Observation | None | _Disconnected":
+        """Wait for the next state on the WebSocket state channel.
 
-        Returns the Observation; None on event timeout (connection is
-        still alive); DISCONNECTED when the WebSocket itself was lost.
+        Canonical turn rule (AGENTS §6.1): the next state is the first
+        OBSERVATION whose turn is greater than not_before; not_before < 0
+        (a fresh connection) accepts whatever the server pushes there.
+        Everything else is an ordinary event, not a turn signal: STILL_ALIVE
+        is the heartbeat, ACTION_ACCEPTED only says the action entered the
+        turn's queue, TURN_RESOLVED announces the verdicts and the
+        OBSERVATION that follows them, and ERROR is the verdict of one
+        rejected action — the turn resolves on the server clock regardless,
+        so none of them ends the wait (audit #86).
+
+        If the event stream stays silent for EVENT_TIMEOUT_SECONDS, exactly
+        one HTTP state slice is taken — the fallback of §6.1, not a polling
+        loop. A slice that fails means the peer is gone even though the
+        socket still looks alive, which is reported as DISCONNECTED so the
+        caller runs the §13.2 recovery (audit #198 — the old HTTP-polling
+        clients logged such failures and kept polling, leaving the client a
+        zombie on a half-open connection).
+
+        Returns the Observation; None when nothing new arrived and the
+        connection is alive; DISCONNECTED when the WebSocket itself was lost.
         """
         if self._ws is None:
             return DISCONNECTED
 
         while True:
-            event = await self.api_client.receive_event(timeout=10.0)
+            event = await self.api_client.receive_event(timeout=EVENT_TIMEOUT_SECONDS)
             if event is None:
                 if self.api_client._ws is None:
                     return DISCONNECTED
-                logger.warning("Timeout waiting for event")
-                return None
+
+                # Silent event stream on a live socket: one state slice.
+                try:
+                    slice_obs = self.api_client.get_observation()
+                except Exception as exc:
+                    logger.warning("Event stream silent and state check failed: %s", exc)
+                    return DISCONNECTED
+                if slice_obs.game_over or slice_obs.turn > not_before:
+                    logger.info(
+                        "State taken from the HTTP slice: turn=%d score=%d "
+                        "(event budget %ss)",
+                        slice_obs.turn,
+                        slice_obs.score,
+                        EVENT_TIMEOUT_SECONDS,
+                    )
+                    return slice_obs
+                logger.info(
+                    "Event stream silent, state unchanged — game may be paused or "
+                    "waiting to start, continuing to wait (turn %d)",
+                    slice_obs.turn,
+                )
+                continue
 
             logger.debug("Received event type=%s turn=%d", event.type, event.turn)
 
             if event.type == "OBSERVATION" and event.observation is not None:
-                return event.observation
+                obs = event.observation
+                if obs.game_over or obs.turn > not_before:
+                    return obs
+                logger.debug(
+                    "Observation of an already played turn ignored: turn=%d, waiting for >%d",
+                    obs.turn, not_before,
+                )
+                continue
 
             if event.type == "GAME_OVER":
                 logger.info("Server announced game over: %s", event.message)
-                # Try to get final observation. get_observation is a
-                # synchronous HTTP call — awaiting it raised TypeError,
-                # swallowed below, so the final state was lost (#53).
+                # The event carries no payload (round_manager.broadcastGameOver),
+                # so this HTTP read is the only way to get the final snapshot.
+                # get_observation is a synchronous HTTP call — awaiting it
+                # raised TypeError, swallowed below, so the final state was
+                # lost (#53). A snapshot that cannot be read falls back to the
+                # §13.2 recovery, which finds game_over=true over HTTP and
+                # reaches the same wait-for-next-game state (§13.4).
                 try:
                     obs = self.api_client.get_observation()
                     return obs
@@ -384,29 +471,19 @@ class GameLoop:
                     return None
 
             if event.type == "ERROR":
-                # A rejected action must NOT return None: the main loop
-                # treats None as "event timeout, keep waiting" and would
-                # immediately re-decide and re-submit the same turn — a
-                # hot submit→ERROR loop until the server's per-player
+                # A rejected action must NOT end the wait: the main loop
+                # treats a plain None as "nothing new, keep waiting" and
+                # would immediately re-decide and re-submit the same turn —
+                # a hot submit→ERROR loop until the server's per-player
                 # pending-action cap is hit (audit #86). The turn resolves
                 # on the server clock regardless, so keep waiting for the
                 # next TURN_RESOLVED + OBSERVATION.
                 logger.error("Server error: %s", event.message)
                 continue
 
-            if event.type == "TURN_RESOLVED":
-                # Continue waiting for OBSERVATION
-                continue
-
-            if event.type == "ACTION_ACCEPTED":
-                # Continue waiting for TURN_RESOLVED + OBSERVATION
-                continue
-
-            if event.type == "STILL_ALIVE":
-                # Server heartbeat — just keep waiting
-                continue
-
-            # CONNECTED and other events — skip
+            # TURN_RESOLVED, ACTION_ACCEPTED, STILL_ALIVE (server
+            # heartbeat), CONNECTED and any other event: the state itself
+            # is what ends the wait, so keep waiting.
             continue
 
     def _print_final_state(self, observation: Observation) -> None:

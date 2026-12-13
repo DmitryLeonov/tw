@@ -2,14 +2,12 @@ package game
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"twclient/internal/api"
 	"twclient/internal/models"
 	"twclient/internal/strategy"
@@ -21,6 +19,18 @@ import (
 // client exits ~20 s after the server disappears — none of them can
 // survive into the next server run (audit #102).
 const reconnectDelay = 2 * time.Second
+
+// defaultEventTimeout bounds one wait for the next OBSERVATION on the state
+// channel.
+//
+// The server broadcasts STILL_ALIVE every 3 s in every wait state — the
+// registration window, a pause and the game itself
+// (twserver/internal/server/round_manager.go) — so a healthy connection
+// always has traffic. Silence for longer than this means the event channel
+// stopped delivering even though the TCP socket may still look alive, and the
+// loop switches to the HTTP state slice instead of waiting forever (audit
+// #198). The same 10 s budget is the Python binding's recv timeout.
+const defaultEventTimeout = 10 * time.Second
 
 // errFatalJoin marks a re-join rejection that the server will never lift for
 // this match (AGENTS §13.2). Run stops on it instead of spending the whole
@@ -46,28 +56,41 @@ func (e *gameOverFound) Error() string {
 
 func (e *gameOverFound) Unwrap() error { return e.err }
 
-// Loop orchestrates the game loop: connecting via WebSocket, receiving
-// observations via HTTP polling, delegating decisions to a Strategy, and
-// submitting actions via WebSocket.
+// Loop orchestrates the game loop over the canonical interaction scheme
+// (twclients/AGENTS §6.1):
+//
+//   - the WebSocket event stream is the state channel — the server pushes
+//     CONNECTED + OBSERVATION on every (re)connect and TURN_RESOLVED +
+//     OBSERVATION after every resolved turn;
+//   - actions are sent over the same WebSocket;
+//   - HTTP carries only join, the state slice used for recovery and the final
+//     snapshot, and the leaderboard;
+//   - one rule decides when a turn may be played: an OBSERVATION whose turn
+//     is greater than the one already played. STILL_ALIVE, ACTION_ACCEPTED,
+//     TURN_RESOLVED and ERROR are ordinary events, not turn signals;
+//   - if the event stream goes silent, exactly one HTTP state slice is taken.
+//     A slice that succeeds and is newer ends the wait; a slice that fails
+//     means the connection is dead and the client reconnects per §13.2.
 type Loop struct {
-	api        *api.Client
-	strategy   strategy.Strategy
-	logger     *slog.Logger
+	api      *api.Client
+	strategy strategy.Strategy
+	logger   *slog.Logger
+	// maxRetries is the reconnect budget of one game (§13.1.5).
 	maxRetries int
-	// pollTimeout bounds one "waiting for the turn to resolve" window.
+	// eventTimeout bounds one "waiting for the next observation" window.
 	// Expiry is informational only (the game may be paused or waiting to
-	// start) — see runOnConnection, audit #90.
-	pollTimeout time.Duration
+	// start) — see awaitNextObservation, audit #90.
+	eventTimeout time.Duration
 }
 
 // New creates a new Loop.
 func New(apiClient *api.Client, strat strategy.Strategy) *Loop {
 	return &Loop{
-		api:         apiClient,
-		strategy:    strat,
-		logger:      slog.Default(),
-		maxRetries:  10,
-		pollTimeout: 30 * time.Second,
+		api:          apiClient,
+		strategy:     strat,
+		logger:       slog.Default(),
+		maxRetries:   10,
+		eventTimeout: defaultEventTimeout,
 	}
 }
 
@@ -113,25 +136,24 @@ func (l *Loop) Run(ctx context.Context) error {
 	}
 }
 
-// playGame runs one game: initial observation, the reconnect-guarded game
-// loop, until the match ends. Returns the final observation and
-// gameOver=true, or gameOver=false when the reconnect budget is exhausted
-// (clean stop), or an error on context cancellation / fatal join rejection.
+// playGame runs one game: connect, then observe → decide → submit until the
+// match ends. Returns the final observation and gameOver=true, or
+// gameOver=false when the reconnect budget is exhausted (clean stop), or an
+// error on context cancellation / fatal join rejection.
 func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) {
-	// Get initial observation.
-	obs, err := l.api.GetObservation(ctx)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to get initial observation: %w", err)
-	}
-
-	l.logger.Info("initial observation received", "turn", obs.Turn, "score", obs.Score)
-
 	// Main game loop with reconnect. The budget is per game: a fresh game
 	// starts with a fresh connection (AGENTS §13.4).
 	maxReconnects := l.maxRetries
 	reconnects := 0
-	lastProgressTurn := obs.Turn
-	for !obs.GameOver {
+	lastProgressTurn := -1
+
+	// The current state. It starts empty on purpose: the first observation
+	// arrives on the state channel, exactly like every later one — the old
+	// code read it over HTTP before dialing, which is the second state
+	// source this client used to have (§18.1, removed by the refactoring).
+	var obs *models.Observation
+
+	for {
 		select {
 		case <-ctx.Done():
 			l.logger.Info("context cancelled, stopping game loop")
@@ -150,8 +172,7 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 			// wait-for-next-game state is Run's job (§13.4, audit #183).
 			var over *gameOverFound
 			if errors.As(err, &over) {
-				obs = over.obs
-				break
+				return over.obs, true, nil
 			}
 			// A fatal re-join rejection will not change between attempts:
 			// retrying it burns the whole reconnect budget (~20 s of backoff)
@@ -181,47 +202,57 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 		// every dial, so max_reconnects was unreachable and the loop ran
 		// forever. Only real progress (the turn advanced) resets it.
 
-		// Run the game loop on this connection until it breaks.
-		obs, err = l.runOnConnection(ctx, conn, obs)
-		if obs.Turn > lastProgressTurn {
-			reconnects = 0
-			lastProgressTurn = obs.Turn
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return obs, false, ctx.Err()
+		// Play on this connection until the game ends (err == nil) or the
+		// connection breaks.
+		next, err := l.runOnConnection(ctx, conn, obs)
+		if next != nil {
+			obs = next
+			if obs.Turn > lastProgressTurn {
+				reconnects = 0
+				lastProgressTurn = obs.Turn
 			}
-			l.logger.Warn("connection lost, will reconnect", "error", err)
+		}
+		if err == nil {
+			// Game over.
+			if obs == nil {
+				// GAME_OVER arrived before any state did; Run still needs a
+				// non-nil final snapshot to print.
+				obs = &models.Observation{GameOver: true}
+			}
+			return obs, true, nil
+		}
+		if ctx.Err() != nil {
+			return obs, false, ctx.Err()
+		}
+		l.logger.Warn("connection lost, will reconnect", "error", err)
 
-			// Before reconnecting, check HTTP state — if game_over, end
-			// the game (the wait-for-next-game state is Run's job, §13.4).
-			newObs, checkErr := l.api.GetObservation(ctx)
-			if checkErr == nil && newObs.GameOver {
+		// Before reconnecting, run the §13.2 state check over HTTP: if the
+		// match is over, this is a game over and not a connection failure
+		// (the wait-for-next-game state is Run's job, §13.4).
+		newObs, checkErr := l.api.GetObservation(ctx)
+		if checkErr == nil {
+			if newObs.GameOver {
 				l.logger.Info("game over detected via HTTP state")
-				obs = newObs
-				break
+				return newObs, true, nil
 			}
-
-			reconnects++
-			if reconnects >= maxReconnects {
-				l.logger.Info("max reconnects reached, stopping", "max_reconnects", maxReconnects)
-				// Same canonical exit as the connect-failure branch above
-				// (AGENTS §13.1.7, audit #138): budget exhaustion is the
-				// designed ~20 s stop, Python returns from run() and C#
-				// breaks the loop — both with code 0.
-				return obs, false, nil
-			}
-			// Backoff parity with the connect-failure path (#90): the
-			// "connection lost" path used to hammer the server.
-			time.Sleep(reconnectDelay)
-			// Continue to reconnect on next iteration.
-			continue
+		} else if ctx.Err() != nil {
+			return obs, false, ctx.Err()
 		}
-		// err == nil means game over.
-		break
-	}
 
-	return obs, true, nil
+		reconnects++
+		if reconnects >= maxReconnects {
+			l.logger.Info("max reconnects reached, stopping", "max_reconnects", maxReconnects)
+			// Same canonical exit as the connect-failure branch above
+			// (AGENTS §13.1.7, audit #138): budget exhaustion is the
+			// designed ~20 s stop, Python returns from run() and C#
+			// breaks the loop — both with code 0.
+			return obs, false, nil
+		}
+		// Backoff parity with the connect-failure path (#90): the
+		// "connection lost" path used to hammer the server.
+		time.Sleep(reconnectDelay)
+		// Continue to reconnect on next iteration.
+	}
 }
 
 // waitForNextGame implements AGENTS §13.4: after a game over the client
@@ -294,7 +325,7 @@ func (l *Loop) waitForNextGame(ctx context.Context) (bool, error) {
 // kill the client after one recoverable disconnect (audit #47, audit #145).
 // Only an invalidated token (StopGame/game reset invalidates all tokens)
 // triggers a re-join for a fresh one.
-func (l *Loop) connectOrReconnect(ctx context.Context) (*websocket.Conn, error) {
+func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error) {
 	l.logger.Info("connecting to WebSocket")
 	conn, err := l.api.ConnectWebSocket(ctx)
 	if err == nil {
@@ -362,50 +393,39 @@ func isFatalJoinError(errStr string) bool {
 		strings.Contains(errStr, "game already started")
 }
 
-// runOnConnection runs the game loop on a single WebSocket connection.
-// Uses HTTP polling for state updates and WebSocket only for action submission.
-// Returns an error when the connection breaks, or nil when the game ends.
-func (l *Loop) runOnConnection(ctx context.Context, conn *websocket.Conn, obs *models.Observation) (*models.Observation, error) {
+// runOnConnection plays on a single WebSocket connection.
+// Returns the latest observation and nil when the game ends, or the latest
+// observation and an error when the connection breaks.
+func (l *Loop) runOnConnection(ctx context.Context, conn *api.WSConnection, obs *models.Observation) (*models.Observation, error) {
 	defer conn.Close()
 
-	// Read loop: process incoming WebSocket messages (ping/pong, events).
-	// Without this, server pings are never answered and the connection is
-	// closed after the read deadline expires.
-	done := make(chan struct{})
-	gameOverReceived := false
-	go func() {
-		defer close(done)
-		for {
-			_, data, err := conn.ReadMessage()
-			if err != nil {
-				return
-			}
-			// Control frames never reach this loop: gorilla's ReadMessage
-			// hands pings to the ping handler installed in
-			// ConnectWebSocket, which sends the pong serialized against
-			// action writes (audit #52).
-			var evt models.Event
-			if err := json.Unmarshal(data, &evt); err == nil {
-				switch evt.Type {
-				case "GAME_OVER":
-					gameOverReceived = true
-					return
-				case "ERROR":
-					// A rejected action (stale turn, duplicate, not
-					// enough energy) arrives as an ERROR event. Dropping
-					// it silently made lost turns undiagnosable: the
-					// main loop logs "action submitted" for every send,
-					// accepted or not (audit #89).
-					l.logger.Error("server rejected action",
-						"message", evt.Message, "turn", evt.Turn)
-				case "ACTION_ACCEPTED":
-					l.logger.Debug("action accepted", "turn", evt.Turn)
-				}
-			}
-		}
-	}()
+	// The state channel carries the current state on every connection: the
+	// server sends CONNECTED + OBSERVATION right after the handshake
+	// (round_manager.Connect), so resuming after a reconnect needs no HTTP
+	// read. notBefore = -1 accepts that first observation whatever its turn.
+	next, gameOver, err := l.awaitNextObservation(ctx, conn, -1)
+	if err != nil {
+		return obs, err
+	}
+	if next != nil {
+		obs = next
+	}
+	if gameOver {
+		return obs, nil
+	}
+	if obs == nil {
+		// Neither the event stream nor the state slice produced a state on a
+		// fresh connection — treat it as a dead connection and reconnect.
+		return obs, errors.New("no observation received on the new connection")
+	}
+	l.logger.Info("observation received", "turn", obs.Turn, "score", obs.Score)
 
-	// Main action loop.
+	// submittedTurn enforces "one action per turn" (§6.1). A wait can end
+	// with nothing new (paused match, waiting to start); re-submitting then
+	// would push a second action for the same turn into the server queue and
+	// earn an ERROR verdict for it.
+	submittedTurn := -1
+
 	for !obs.GameOver {
 		select {
 		case <-ctx.Done():
@@ -413,85 +433,179 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *websocket.Conn, obs *m
 		default:
 		}
 
-		// Always fetch the latest observation before acting.
-		// This ensures we submit at the current turn even if we reconnected
-		// and the turn has advanced while we were disconnected.
-		newObs, err := l.api.GetObservation(ctx)
-		if err != nil {
-			l.logger.Error("failed to get observation", "error", err)
-			return obs, fmt.Errorf("failed to get observation: %w", err)
-		}
-		obs = newObs
-
-		if obs.GameOver {
-			break
-		}
-
 		// Turn 0 is the first playable turn: the engine accepts actions for it
 		// even before the game starts (they wait in the action queue until
 		// start). Do NOT wait for turn > 0 — that would hand bots a free
 		// first turn (twclients/AGENTS §6).
+		if obs.Turn != submittedTurn {
+			action := l.strategy.Decide(obs)
+			msg := api.BuildActionMessage(obs.Turn, action)
 
-		// Decide action.
-		action := l.strategy.Decide(obs)
-
-		// Build action message.
-		msg := api.BuildActionMessage(obs.Turn, action)
-
-		// Submit action via WebSocket.
-		if err := l.api.SubmitActionWebSocket(conn, msg); err != nil {
-			l.logger.Error("failed to submit action", "error", err, "turn", obs.Turn)
-			// Connection is likely dead — exit to reconnect.
-			return obs, fmt.Errorf("WebSocket write failed: %w", err)
+			if err := conn.SubmitAction(msg); err != nil {
+				l.logger.Error("failed to submit action", "error", err, "turn", obs.Turn)
+				// Connection is likely dead — exit to reconnect.
+				return obs, fmt.Errorf("WebSocket write failed: %w", err)
+			}
+			submittedTurn = obs.Turn
+			l.logger.Info("action submitted", "turn", obs.Turn, "action", msg.Actions[0].Type)
 		}
 
-		l.logger.Info("action submitted", "turn", obs.Turn, "action", msg.Actions[0].Type)
-
-		// Wait for turn resolution by polling observations via HTTP.
-		// Audit #90: a poll-window expiry is NOT an error. A paused game
-		// or a long pre-start wait simply does not advance the turn; the
-		// old code treated 30s without progress as fatal, dropped a
-		// healthy WebSocket and reconnected in a churn loop. A genuinely
-		// dead connection is still detected — through the read loop (done)
-		// and ctx cancellation.
-		currentTurn := obs.Turn
-		pollDeadline := time.Now().Add(l.pollTimeout)
-
-		for obs.Turn == currentTurn && !obs.GameOver {
-			select {
-			case <-ctx.Done():
-				return obs, ctx.Err()
-			case <-done:
-				// Read loop exited — check if it was GAME_OVER or connection error.
-				if gameOverReceived {
-					l.logger.Info("GAME_OVER received via WebSocket")
-					return obs, nil
-				}
-				return obs, fmt.Errorf("WebSocket read loop exited")
-			default:
-			}
-
-			time.Sleep(500 * time.Millisecond)
-			newObs, err := l.api.GetObservation(ctx)
-			if err != nil {
-				l.logger.Error("failed to get observation during polling", "error", err)
-				time.Sleep(1 * time.Second)
-				continue
-			}
-			obs = newObs
-
-			if obs.Turn != currentTurn {
-				l.logger.Info("turn resolved", "previous_turn", currentTurn, "new_turn", obs.Turn, "score", obs.Score)
-			} else if time.Now().After(pollDeadline) {
-				l.logger.Info("turn not resolved within poll window — game may be paused or waiting to start, continuing to wait",
-					"turn", currentTurn, "poll_timeout", l.pollTimeout.String())
-				pollDeadline = time.Now().Add(l.pollTimeout)
-			}
+		next, gameOver, err := l.awaitNextObservation(ctx, conn, obs.Turn)
+		if err != nil {
+			return obs, err
 		}
+		if gameOver {
+			if next != nil {
+				obs = next
+			}
+			return obs, nil
+		}
+		if next == nil {
+			// Nothing new arrived while the connection stayed alive: the
+			// match is paused or waiting to start. Audit #90: this is not an
+			// error and must not drop a healthy WebSocket — keep waiting on
+			// the same connection.
+			continue
+		}
+
+		l.logger.Info("turn resolved",
+			"previous_turn", obs.Turn, "new_turn", next.Turn, "score", next.Score)
+		obs = next
 	}
 
-	<-done
 	return obs, nil
+}
+
+// awaitNextObservation implements the turn rule of the canonical scheme
+// (twclients/AGENTS §6.1): the next state is the first OBSERVATION event
+// whose turn is greater than notBefore; with notBefore < 0 (a fresh
+// connection) any observation is accepted.
+//
+// Everything else the server pushes is an ordinary event, not a turn signal:
+// STILL_ALIVE is the heartbeat, ACTION_ACCEPTED only says the action entered
+// the turn's queue, TURN_RESOLVED announces the verdicts and the OBSERVATION
+// that follows it, and ERROR is the verdict of one rejected action — the turn
+// resolves on the server clock regardless, so none of them ends the wait
+// (audit #86 is the same rule in the Python client).
+//
+// If the event stream stays silent for eventTimeout, exactly one HTTP state
+// slice is taken — the fallback of §6.1, not a polling loop. A slice that
+// fails means the peer is gone even though the socket looks alive: that is
+// reported as a lost connection so the caller runs the §13.2 recovery
+// (audit #198 — the old HTTP-polling loop logged such failures and kept
+// polling, which left the client a zombie on a half-open connection).
+//
+// Returns:
+//   - (obs, false, nil)  a newer state arrived;
+//   - (obs, true, nil)   the game is over; obs may be nil if the final state
+//     could not be read;
+//   - (nil, false, nil)  nothing new, the connection is alive — keep waiting;
+//   - (nil, false, err)  the connection is gone or the context was cancelled.
+func (l *Loop) awaitNextObservation(ctx context.Context, conn *api.WSConnection, notBefore int) (*models.Observation, bool, error) {
+	timer := time.NewTimer(l.eventTimeout)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+
+		case evt, ok := <-conn.Events():
+			if !ok {
+				// The read pump stopped: the connection is dead.
+				return nil, false, conn.Err()
+			}
+			// The budget measures how long the stream has said nothing, not how
+			// long this wait has lasted, so any event restarts it — a STILL_ALIVE
+			// heartbeat included. C# (a fresh CTS per event) and Python (a fresh
+			// recv() timeout per event) do the same. Without the restart a paused
+			// match would take an HTTP slice every eventTimeout even while the
+			// server heartbeats, which is the timer polling §6.1 forbids.
+			resetBudget(timer, l.eventTimeout)
+
+			switch evt.Type {
+			case "OBSERVATION":
+				if evt.Observation == nil {
+					l.logger.Warn("OBSERVATION event without a payload", "turn", evt.Turn)
+					continue
+				}
+				if evt.Observation.GameOver || evt.Observation.Turn > notBefore {
+					return evt.Observation, evt.Observation.GameOver, nil
+				}
+				l.logger.Debug("observation for an already played turn ignored",
+					"turn", evt.Observation.Turn, "waiting_for", notBefore+1)
+
+			case "GAME_OVER":
+				// The event carries no observation (round_manager.broadcastGameOver),
+				// so this is the one place where the HTTP slice belongs to the
+				// normal path rather than to a fallback.
+				l.logger.Info("GAME_OVER received via WebSocket", "message", evt.Message)
+				final, err := l.finalState(ctx)
+				if err != nil {
+					l.logger.Warn("final state unavailable", "error", err)
+				}
+				return final, true, nil
+
+			case "ERROR":
+				// A rejected action (stale turn, duplicate, not enough
+				// energy) must stay diagnosable: the loop logs every send,
+				// accepted or not (audit #89).
+				l.logger.Error("server rejected action",
+					"message", evt.Message, "turn", evt.Turn)
+
+			case "ACTION_ACCEPTED":
+				l.logger.Debug("action accepted", "turn", evt.Turn)
+
+			case "TURN_RESOLVED":
+				l.logger.Debug("turn resolved", "turn", evt.Turn, "results", len(evt.Results))
+
+			case "STILL_ALIVE":
+				// Server heartbeat — proves the connection is alive, which is
+				// all the loop needs while the match is paused or not started.
+				l.logger.Debug("server heartbeat", "turn", evt.Turn)
+
+			default:
+				l.logger.Debug("event received", "type", evt.Type, "turn", evt.Turn)
+			}
+
+		case <-timer.C:
+			obs, err := l.api.GetObservation(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, false, ctx.Err()
+				}
+				return nil, false, fmt.Errorf("event stream silent and state check failed: %w", err)
+			}
+			if obs.GameOver || obs.Turn > notBefore {
+				l.logger.Info("state taken from the HTTP slice",
+					"turn", obs.Turn, "score", obs.Score, "event_timeout", l.eventTimeout.String())
+				return obs, obs.GameOver, nil
+			}
+			l.logger.Info("event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait",
+				"turn", obs.Turn, "event_timeout", l.eventTimeout.String())
+			timer.Reset(l.eventTimeout)
+		}
+	}
+}
+
+// resetBudget restarts a timer that has not necessarily fired. Go 1.22 timers
+// keep a fired value in the channel, so Stop() alone is not enough: the stale
+// value would make the next select return immediately and the event wait would
+// degrade into an HTTP read per loop iteration.
+func resetBudget(t *time.Timer, d time.Duration) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	t.Reset(d)
+}
+
+// finalState reads the last snapshot after GAME_OVER. The event does not
+// carry one, so this HTTP read is the only way to print the result.
+func (l *Loop) finalState(ctx context.Context) (*models.Observation, error) {
+	return l.api.GetObservation(ctx)
 }
 
 // printFinalState prints the final game state including leaderboard.
