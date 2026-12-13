@@ -214,6 +214,65 @@ def test_game_over_event_returns_final_observation():
     assert api.state_calls == 1
 
 
+def test_game_over_event_with_unreadable_state_still_reports_a_finished_match():
+    """§13.4: a GAME_OVER whose final snapshot cannot be read is still a game
+    over. Returning None made _play_game report "reconnect budget exhausted"
+    and run() exited the process instead of waiting for the next match — the
+    Go client keeps a synthetic game_over snapshot in the same case."""
+    class UnreadableGameOverApi:
+        player_name = "StudentBot"
+
+        def __init__(self):
+            self._ws = object()  # connection still alive
+
+        async def receive_event(self, timeout=10.0):
+            return Event(type="GAME_OVER", turn=5, message="game over")
+
+        def get_observation(self):
+            raise RuntimeError("observation failed with status 500")
+
+    api = UnreadableGameOverApi()
+    loop = GameLoop(api_client=api, strategy=None)
+    loop._ws = object()
+
+    result = asyncio.run(loop._wait_for_observation())
+
+    assert result is not None, "the game-over branch reported a stop, not a match end"
+    assert result.game_over
+    assert result.cells == [] and result.players == []
+
+
+def test_unreadable_final_snapshot_waits_for_the_next_game(monkeypatch):
+    """Same case one level up: run() must reach the wait for the next match
+    (§13.4) instead of returning from the loop as if the budget were spent."""
+    events = [
+        Event(type="OBSERVATION", turn=1, observation=make_observation()),
+        Event(type="GAME_OVER", turn=1, message="game over"),
+    ]
+
+    class UnreadableScriptedApi(ScriptedApi):
+        def get_observation(self):
+            raise RuntimeError("observation failed with status 500")
+
+        def get_leaderboard(self):
+            return {"status": {"turn": 1}, "leaderboard": []}
+
+    api = UnreadableScriptedApi(events)
+
+    class NextGameLoop(SingleGameLoop):
+        waited = False
+
+        async def _wait_for_next_game(self, max_reconnects: int) -> bool:
+            self.waited = True
+            return False
+
+    loop = NextGameLoop(api_client=api, strategy=PassStrategy())
+    asyncio.run(loop.run())
+
+    assert loop.waited, "the client exited instead of waiting for the next match"
+    assert api.closed
+
+
 def test_reconnect_raises_when_join_reports_already_registered():
     """AGENTS §13.2: 'player name ... already registered' is fatal — the
     client must stop, not crash, and not report it as a clean
@@ -1144,6 +1203,31 @@ def test_setup_logging_unreachable_log_path_degrades_to_console(tmp_path, capsys
         err = capsys.readouterr().err
         assert "cannot create log directory" in err
         assert "cannot open log file" in err
+    finally:
+        for h in root.handlers:
+            if isinstance(h, logging.FileHandler):
+                h.close()
+        root.handlers = saved_handlers
+        root.level = saved_level
+
+
+def test_setup_logging_console_output_goes_to_stdout(tmp_path, capsys):
+    """AGENTS §12: the console half of the dual writer is stdout — Go writes
+    through io.MultiWriter(os.Stdout, file), C# through Console.WriteLine.
+    logging.basicConfig defaults to stderr, so the whole client transcript
+    landed on stderr and `client.py > out.txt` captured nothing."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        root.handlers.clear()
+        log_file = tmp_path / "bot.log"
+        setup_logging("INFO", str(log_file))
+        logging.getLogger("client.game_loop").info("GAME OVER")
+
+        captured = capsys.readouterr()
+        assert "GAME OVER" in captured.out, "console log must be on stdout"
+        assert "GAME OVER" not in captured.err
+        assert "GAME OVER" in log_file.read_text(), "the same line must reach the log file"
     finally:
         for h in root.handlers:
             if isinstance(h, logging.FileHandler):

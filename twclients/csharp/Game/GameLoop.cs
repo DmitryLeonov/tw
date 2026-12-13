@@ -293,17 +293,18 @@ public class GameLoop
                     return new RunResult(RunOutcome.Cancelled, current);
                 }
 
-                if (gameOver)
+                // The wait reports a lost connection by throwing and the end
+                // of the match by gameOver=true; a null observation comes back
+                // only together with gameOver=true (the GAME_OVER branch whose
+                // final snapshot could not be read), so a null here is the
+                // same end of the match without a snapshot to report. The
+                // paused-match case never comes through here at all — it is
+                // handled inside AwaitNextObservationAsync, which keeps
+                // waiting on the same connection. Checking the null together
+                // with gameOver is what lets the compiler see that the rest
+                // of the loop only runs on a real observation.
+                if (next == null || gameOver)
                     return new RunResult(RunOutcome.Over, next ?? current);
-
-                if (next == null)
-                {
-                    // Nothing new arrived while the connection stayed alive:
-                    // the match is paused or waiting to start.: this
-                    // is not an error and must not drop a healthy connection —
-                    // keep waiting on the same connection.
-                    continue;
-                }
 
                 if (next.Turn > notBefore)
                     notBefore = next.Turn;

@@ -475,6 +475,60 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
+    /// Dispose() during an active receive must not be recorded as a connection
+    /// failure (audit #300). Dispose used to cancel the pump and abort the
+    /// socket without waiting for the pump: the pending ReceiveAsync then
+    /// completed with WebSocketException instead of OperationCanceledException,
+    /// the peer-silent filter in ReadPumpAsync no longer matched (the
+    /// cancellation was already set), and the pump stored a failure and logged
+    /// "[WS] Connection lost" — a normal stop and every planned reconnect
+    /// reported a connection failure in the log. The fix makes Dispose wait
+    /// for the pump before tearing the socket down, so the observable contract
+    /// is: when Dispose returns, the pump has already exited (its channel is
+    /// completed) and no failure was recorded.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_DuringActiveReceive_ExitsQuietly()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (baseUrl, listener) = StartWebSocketMock(async ws =>
+        {
+            // Silent peer: the pump stays parked in ReceiveAsync.
+            _ = ws;
+            await hold.Task;
+        });
+
+        try
+        {
+            var socket = await DialAsync(baseUrl);
+            // Long keepalive pair: the read deadline (sum of the two) is 10 s,
+            // so the only thing that can end this pump is Dispose itself.
+            var conn = new WebSocketConnection(socket,
+                TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200)); // let the pump enter the receive
+
+            conn.Dispose();
+
+            // The wait belongs to Dispose: after it returns the pump is gone,
+            // not still unwinding somewhere on the thread pool.
+            Assert.True(conn.Events.Completion.IsCompleted,
+                "Dispose returned while the read pump was still running — it does not "
+                + "wait for the pump before aborting the socket (audit #300)");
+
+            // And the pump exited through the cancellation path: had the abort
+            // raced it, the catch in ReadPumpAsync would have stored a failure
+            // and logged the connection loss.
+            Assert.Null(conn.Failure);
+        }
+        finally
+        {
+            hold.TrySetResult();
+            listener.Stop();
+        }
+    }
+
+    /// <summary>
     /// The loop's normal exit path closes the connection politely; either way
     /// the binding must stop accepting work afterwards, so a stale connection
     /// cannot be used to submit an action after its socket is gone.

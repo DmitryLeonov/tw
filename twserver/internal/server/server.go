@@ -255,7 +255,9 @@ func (s *Server) StopGame() {
 	// naturally has already been saved by broadcastGameOver.
 	s.rounds.SaveResultsOnStop()
 
-	// 4. Reset engine state (single call — does NOT set stopped flag).
+	// 4. Reset engine state. Reset also clears the stopped flag and the
+	// reserved names — step 8 repeats the flag part to make the intent of
+	// this sequence explicit.
 	s.engine.Reset()
 
 	// 5. Clear players and recreate gameStarted channel.
@@ -790,23 +792,28 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	s.engine.SetConnected(p.ID, true)
 
 	// Connect stamps the generation atomically with the registration:
 	// fetching it in a second call could capture a concurrent reconnect's
 	// generation and the deferred cleanup would evict the live connection
 	outbound, gen := s.rounds.Connect(p.ID)
-	s.mu.Unlock()
-
 	if outbound == nil {
 		// The event loop exited between the game-over check above and the
 		// registration (natural end of the match races the handshake):
 		// there is no consumer for this connection's actions — drop it.
 		// The client learns the real state from the HTTP state check it
 		// performs on a failed connection (twclients/AGENTS §13.2).
+		// The connected flag is deliberately left untouched: this path
+		// returns before the deferred cleanup below, so a flag set here
+		// would stay true for the rest of the process — the viewer,
+		// /api/v1/status and the leaderboard would show a player who was
+		// never registered.
+		s.mu.Unlock()
 		_ = conn.Close()
 		return
 	}
+	s.engine.SetConnected(p.ID, true)
+	s.mu.Unlock()
 
 	defer func() {
 		// Disconnect policy:
@@ -840,35 +847,7 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 	}()
 
-	go func() {
-		pingTicker := time.NewTicker(wsPingPeriod)
-		defer pingTicker.Stop()
-
-		for {
-			select {
-			case event, open := <-outbound:
-				if !open {
-					conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-					_ = conn.WriteMessage(websocket.CloseMessage, []byte{})
-					// The queue is drained and the close frame is out —
-					// release the socket now instead of leaving it until
-					// the reader's deadline (cleanupAll no longer closes
-					// it). Idempotent with the deferred Close.
-					_ = conn.Close()
-					return
-				}
-				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				if err := conn.WriteJSON(event); err != nil {
-					return
-				}
-			case <-pingTicker.C:
-				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-					return
-				}
-			}
-		}
-	}()
+	go wsWriter(conn, outbound)
 
 	conn.SetReadLimit(64 * 1024)
 	// Arm the read deadline immediately: a client that connects and never
@@ -886,6 +865,51 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.rounds.SubmitAction(p.ID, msg)
+	}
+}
+
+// wsWriterConn is the part of *websocket.Conn the outbound pump uses. The
+// narrow interface exists so the close-on-error behaviour of wsWriter is
+// testable without a live socket.
+type wsWriterConn interface {
+	SetWriteDeadline(t time.Time) error
+	WriteMessage(messageType int, data []byte) error
+	WriteJSON(v any) error
+	Close() error
+}
+
+// wsWriter drains one player's outbound queue into their socket.
+//
+// Every exit closes the socket. The queue-closed path used to do it
+// explicitly, but the two write-error paths only returned: a client whose
+// TCP buffer stalled stayed half-connected until the reader's pong deadline
+// (wsPongWait) expired, so for up to that long the player was still
+// registered with connected: true in the viewer, /api/v1/status and the
+// leaderboard while nothing reached them. The deferred Close is idempotent
+// with the handler's own deferred Close.
+func wsWriter(conn wsWriterConn, outbound <-chan game.Event) {
+	pingTicker := time.NewTicker(wsPingPeriod)
+	defer pingTicker.Stop()
+	defer conn.Close()
+
+	for {
+		select {
+		case event, open := <-outbound:
+			if !open {
+				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+				_ = conn.WriteMessage(websocket.CloseMessage, []byte{})
+				return
+			}
+			conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if err := conn.WriteJSON(event); err != nil {
+				return
+			}
+		case <-pingTicker.C:
+			conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
 	}
 }
 

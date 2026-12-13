@@ -146,8 +146,10 @@ func (bm *BotManager) ResetContext() {
 // occupy a slot and leave the engine waiting for an action that never
 // arrives (twserver/AGENTS §3.1, §7).
 func (bm *BotManager) StartBotsOnDemand(count int) error {
+	// Unlocked explicitly rather than deferred: the rollback path has to
+	// wait for bot goroutines, and bm.mu must not be held while it does
+	// (see the rollback below).
 	bm.mu.Lock()
-	defer bm.mu.Unlock()
 
 	// Fresh roster per match: rebuild before selecting agents, so a
 	// strategy's state never leaks from one match into the next. A
@@ -156,12 +158,14 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 	if bm.agentFactory != nil {
 		list, err := bm.agentFactory()
 		if err != nil {
+			bm.mu.Unlock()
 			return fmt.Errorf("bot setup failed: %w", err)
 		}
 		bm.agents = list
 	}
 
 	if count <= 0 || len(bm.agents) == 0 {
+		bm.mu.Unlock()
 		return nil
 	}
 	// Never slice past the available agents: an oversized request starts
@@ -222,16 +226,23 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 	}
 
 	if startErr == nil {
+		bm.mu.Unlock()
 		return nil
 	}
 
 	// Rollback: stop the loops of this call, then remove their engine and
-	// RoundManager state. wg.Wait is safe under bm.mu — bot goroutines
-	// never take bm.mu.
+	// RoundManager state. Same order as Shutdown: cancel, release bm.mu,
+	// wg.Wait, relock, tear state down. bm.mu is not held while waiting —
+	// a bot goroutine can be inside RoundManager.SubmitAction, and the
+	// event loop reaches bm.mu through the outcome handler
+	// (rm.SetActionOutcome -> recordOutcome), so holding it across the
+	// wait would stall the match for as long as that send blocks.
 	for _, b := range started {
 		b.cancel()
 	}
+	bm.mu.Unlock()
 	bm.wg.Wait()
+	bm.mu.Lock()
 	for _, b := range started {
 		bm.roundManager.Forget(b.playerID)
 		bm.engine.RemovePlayer(b.playerID)
@@ -239,6 +250,7 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 		delete(bm.botNames, b.playerID)
 	}
 	bm.bots = bm.bots[:firstNew]
+	bm.mu.Unlock()
 
 	return startErr
 }

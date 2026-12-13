@@ -22,7 +22,7 @@ type Engine struct {
 	matchID       string
 	turn          int
 	gameOver      bool
-	stopped       bool // true after stop/reset — prevents new joins until game starts
+	stopped       bool // set when the match ends on its own; Join refuses until Reset/ResetStopped
 	cells         map[Point]*Cell
 	players       map[string]*Player
 	tokenToPlayer map[string]string
@@ -61,6 +61,12 @@ type Engine struct {
 // client-side read limit — the Python websockets default of 1 MiB.
 const maxBoardDim = 100
 
+// DefaultMarkThreshold is the scoring cap used when the configuration leaves
+// mark_threshold unset or non-positive. It lives in the engine (not only in
+// the config loader) because Config.Mark has no other meaning for
+// MarkThreshold <= 0: the cap would be zero and no player could ever score.
+const DefaultMarkThreshold = 5
+
 func NewEngine(cfg Config) *Engine {
 	// Lower bound 1: an explicit max_players: 1 is a legitimate solo match
 	// (useful for tests/debugging) and must be honoured. Only invalid
@@ -97,6 +103,22 @@ func NewEngine(cfg Config) *Engine {
 	}
 	if cfg.Height > maxBoardDim {
 		cfg.Height = maxBoardDim
+	}
+	// Upper bound for the roster, structural rather than invented: every
+	// participant starts on its own cell, so the map itself is the ceiling.
+	// Without it max_players is unbounded (neither the config loader nor
+	// MAX_PLAYERS caps it) while Join builds one spawnPositions slice of that
+	// length per join under the engine mutex, and BuildBotList creates the
+	// same number of bot agents.
+	if cfg.MaxPlayers > cfg.Width*cfg.Height {
+		cfg.MaxPlayers = cfg.Width * cfg.Height
+	}
+	// A non-positive cap would make Config.Mark return 0 for any territory,
+	// so nobody could ever score; the documented default takes over. The
+	// config loader applies the same default (bot_config.go), this clamp
+	// covers every other way of building an engine.
+	if cfg.MarkThreshold <= 0 {
+		cfg.MarkThreshold = DefaultMarkThreshold
 	}
 	id := randomHex(8)
 	e := &Engine{
@@ -813,7 +835,9 @@ func (e *Engine) ResultsForTurn(turn int) []Result {
 
 // Reset resets the game state to turn 0 while keeping all registered players.
 // Cells are restored to their initial state, pending actions and results are cleared.
-// Does NOT set stopped — the caller controls whether re-registration is allowed.
+// It also clears stopped and the reserved names: the reset behind StopGame is
+// precisely the point where registration opens again (StartGame reaches the
+// same effect through ResetStopped, without touching the state).
 func (e *Engine) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -921,6 +945,10 @@ func (e *Engine) removePlayerLocked(playerID string, reserveName bool) bool {
 	for _, c := range e.cells {
 		if c.Owner == playerID {
 			c.Owner = ""
+			// A neutral cell always has base health: without this reset a
+			// cell the removed player had fortified (or a base at 5) stays
+			// tougher than the rest of the map for whoever takes it next.
+			c.Health = 3
 			// Release the cell with its original terrain: a former base
 			// must not stay "base" on a resource cell forever.
 			c.Type = initialCellType(c.X, c.Y)

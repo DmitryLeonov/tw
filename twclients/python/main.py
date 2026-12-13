@@ -197,10 +197,15 @@ def setup_logging(level: str, log_file: str = "") -> None:
     # basicConfig must run BEFORE adding the file handler: it is a no-op
     # when the root logger already has handlers, so calling it afterwards
     # left stdout logging unconfigured (no console output at all).
+    # stream=sys.stdout: the default stream is stderr, while AGENTS §12
+    # requires all three clients to duplicate their output to stdout plus
+    # the log file — Go writes through io.MultiWriter(os.Stdout, file), C#
+    # through Console.WriteLine.
     logging.basicConfig(
         level=numeric_level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
+        stream=sys.stdout,
     )
 
     if normalized not in _LOG_LEVELS:
@@ -213,17 +218,22 @@ def setup_logging(level: str, log_file: str = "") -> None:
         # An unreachable log path must not kill the client: the Go client
         # warns and keeps running console-only (AGENTS §12.1). mkdir and
         # FileHandler used to raise before the first log line — a traceback
-        # for what is really a degraded logging setup. basicConfig's stream
-        # handler is on stderr, so these warnings land there as in Go.
-        warn = logging.getLogger("main")
+        # for what is really a degraded logging setup.
+        # Written straight to stderr rather than through the logger: the
+        # logger now writes to stdout (§12), and these warnings are the
+        # documented exception — Go prints them with
+        # fmt.Fprintf(os.Stderr, "Warning: cannot ...").
+        def warn(message: str, *args: object) -> None:
+            print(f"Warning: {message % args}", file=sys.stderr)
+
         try:
             Path(log_file).parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            warn.warning("cannot create log directory %s: %s", Path(log_file).parent, exc)
+            warn("cannot create log directory %s: %s", Path(log_file).parent, exc)
         try:
             file_handler = logging.FileHandler(log_file)
         except OSError as exc:
-            warn.warning("cannot open log file %s: %s", log_file, exc)
+            warn("cannot open log file %s: %s", log_file, exc)
         else:
             file_handler.setLevel(numeric_level)
             file_handler.setFormatter(logging.Formatter(

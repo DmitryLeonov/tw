@@ -12,7 +12,7 @@ namespace TerritoryWars;
 ///   ActionMessage/Point are single words fixed by [JsonPropertyName], so
 ///   camelCase and the default policy produce the same bytes; the policy
 ///   is kept because it is what the client has always sent and what
-///   ActionSerializationTests pins (twclients/AGENTS §19.4 — the server
+///   ActionSerializationTests pins (twclients/AGENTS §19.1 — the server
 ///   parses the action without regard to case).
 /// - <see cref="ReceiveOptions"/> — inbound JSON. Multi-word wire keys
 ///   (snake_case) are matched by [JsonPropertyName]; this option is what

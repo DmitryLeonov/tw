@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"twserver/internal/game"
 )
 
 // BotStrategy defines the available bot strategies.
@@ -70,7 +72,7 @@ func DefaultConfig() *GameConfig {
 		TurnDelay:            "15s",
 		ResultsDir:           DefaultResultsDir,
 		MarkRate:             10,
-		MarkThreshold:        5,
+		MarkThreshold:        game.DefaultMarkThreshold,
 		ViewerUpdateInterval: "5s",
 		BotDecisionTimeout:   "5s",
 	}
@@ -135,7 +137,7 @@ func LoadConfig(path string) (*GameConfig, error) {
 		cfg.MarkRate = 10
 	}
 	if cfg.MarkThreshold <= 0 {
-		cfg.MarkThreshold = 5
+		cfg.MarkThreshold = game.DefaultMarkThreshold
 	}
 	if cfg.BotDecisionTimeout == "" {
 		cfg.BotDecisionTimeout = "5s"

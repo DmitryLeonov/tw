@@ -222,3 +222,59 @@ func dialWSRaw(ts *httptest.Server, token string) (*websocket.Conn, error) {
 	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
 	return conn, err
 }
+
+// TestWSHandler_RefusedRegistrationLeavesPlayerDisconnected: the handshake
+// marked the player connected before trying to register the connection, and
+// when the registration failed (the event loop is gone — the state a natural
+// game over leaves behind while the tokens are still alive) the handler
+// returned without reaching its deferred cleanup. The flag stayed true for
+// the rest of the process: the viewer, /api/v1/status and the leaderboard
+// showed a participant who was never registered.
+//
+// The event loop is taken down directly here because the natural race
+// (game over between the IsGameOver check and Connect) cannot be timed from
+// a test; the state is the same — loop stopped, tokens alive, upgrade and
+// Authenticate succeed, only the registration fails.
+func TestWSHandler_RefusedRegistrationLeavesPlayerDisconnected(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2, MaxTurns: 200, TurnDelay: 100 * time.Millisecond, Width: 10, Height: 10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+	ts := httptest.NewServer(testMux(srv))
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	id, token := joinPlayer(t, ts, "Refused")
+
+	srv.rounds.Stop()
+
+	conn, err := dialWSRaw(ts, token)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	// The socket is upgraded and then dropped by the handler; drain it so
+	// the handler's exit is observed before the flag is checked.
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			break
+		}
+	}
+	_ = conn.Close()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for {
+		for _, p := range srv.engine.Leaderboard() {
+			if p.ID == id && p.Connected {
+				t.Fatal("a refused WS registration left the player marked connected")
+			}
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"twserver/internal/game"
 )
 
 func TestLoadConfig_DefaultValues(t *testing.T) {
@@ -54,6 +56,44 @@ func TestLoadConfig_MaxPlayersClampToDefault(t *testing.T) {
 	}
 	if DefaultConfig().MaxPlayers != DefaultMaxPlayers {
 		t.Errorf("DefaultConfig max_players = %d, want %d", DefaultConfig().MaxPlayers, DefaultMaxPlayers)
+	}
+}
+
+// TestLoadConfig_MarkThresholdClampToDefault: a missing or non-positive
+// mark_threshold resolves to the engine's own default constant, not to a
+// second copy of the number in the loader. Config.Mark clamps the grade to
+// MarkThreshold, so a zero cap would switch scoring off for the whole match.
+func TestLoadConfig_MarkThresholdClampToDefault(t *testing.T) {
+	for _, body := range []string{`{}`, `{"mark_threshold": 0}`, `{"mark_threshold": -3}`} {
+		tmp := t.TempDir()
+		path := filepath.Join(tmp, "config.json")
+		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig(%s): %v", body, err)
+		}
+		if cfg.MarkThreshold != game.DefaultMarkThreshold {
+			t.Errorf("config %s: mark_threshold = %d, want %d", body, cfg.MarkThreshold, game.DefaultMarkThreshold)
+		}
+	}
+	if DefaultConfig().MarkThreshold != game.DefaultMarkThreshold {
+		t.Errorf("DefaultConfig mark_threshold = %d, want %d", DefaultConfig().MarkThreshold, game.DefaultMarkThreshold)
+	}
+	// An explicit cap stays untouched — the clamp only replaces values that
+	// would disable scoring.
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(path, []byte(`{"mark_threshold": 2}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.MarkThreshold != 2 {
+		t.Errorf("mark_threshold = %d, want 2", cfg.MarkThreshold)
 	}
 }
 

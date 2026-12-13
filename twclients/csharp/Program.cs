@@ -213,6 +213,10 @@ catch (Exception ex)
 apiClient.Dispose();
 
 Logger.WriteLine("[EXIT] Client shut down gracefully.");
+// Closes the log file: the writer is AutoFlush, so no line is lost, but
+// without this the descriptor stays open until the process exits and the
+// public Dispose() on Logger is a method nothing ever calls.
+Logger.Dispose();
 return exitCode;
 
 // Usage error: message + usage to stderr, exit 1 — the shape the Go

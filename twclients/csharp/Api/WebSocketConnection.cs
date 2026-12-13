@@ -66,6 +66,14 @@ public sealed class WebSocketConnection : IDisposable
     /// </summary>
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// How long Dispose() waits for the read pump to react to its
+    /// cancellation before aborting the socket anyway. Long enough for the
+    /// cancellation to reach a pending receive, short enough that a socket
+    /// ignoring it cannot stall the client's exit.
+    /// </summary>
+    private static readonly TimeSpan PumpDrainTimeout = TimeSpan.FromSeconds(1);
+
     private readonly ClientWebSocket _ws;
     private readonly TimeSpan _pingInterval;
     private readonly TimeSpan _pongTimeout;
@@ -142,7 +150,10 @@ public sealed class WebSocketConnection : IDisposable
         }
         finally
         {
-            _writeLock.Release();
+            // Dispose() releases the semaphore once the pump is down; a send
+            // that was still unwinding at that moment must not fail on the
+            // release itself — the connection is already gone.
+            try { _writeLock.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -185,8 +196,21 @@ public sealed class WebSocketConnection : IDisposable
         // application-exit path, and waiting for a server that never answers
         // used to hang it.
         _pumpCts.Cancel();
+        // The pump is waited for BEFORE the socket is torn down. Aborting
+        // first raced the pump's pending ReceiveAsync: when the socket died
+        // before the cancellation landed, the pump caught WebSocketException
+        // instead of OperationCanceledException, the "peer silent" filter in
+        // ReadPumpAsync no longer matched (the cancellation was already set),
+        // and a normal stop or a planned reconnect logged a connection
+        // failure. The wait is bounded — Dispose must never hang on a socket
+        // that ignores the cancellation.
+        try { _pump.Wait(PumpDrainTimeout); } catch { }
         SafeAbort();
         _ws.Dispose();
+        // Both are released once the pump is gone: nothing can take the
+        // cancellation token or the write lock after this point.
+        _pumpCts.Dispose();
+        _writeLock.Dispose();
     }
 
     /// <summary>

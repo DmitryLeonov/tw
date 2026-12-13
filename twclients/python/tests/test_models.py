@@ -174,6 +174,20 @@ class TestObservation:
         the border. Adjacency with the wrap lives in the strategy."""
         assert not hasattr(Observation, "get_adjacent_cells")
 
+    def test_final_snapshot(self):
+        """Stand-in for the last state when the HTTP read after GAME_OVER
+        failed: game_over must be True and every required field present, so
+        the loop can report a finished match instead of stopping."""
+        obs = Observation.final_snapshot()
+        assert obs.game_over is True
+        assert obs.turn == 0
+        assert obs.cells == [] and obs.players == [] and obs.available_actions == []
+        assert obs.get_owned_cells() == []
+        assert obs.to_dict()["game_over"] is True
+
+        named = Observation.final_snapshot(match_id="m9", player_id="p7")
+        assert (named.match_id, named.player_id) == ("m9", "p7")
+
 
 # ------------------------------------------------------------------
 # Action

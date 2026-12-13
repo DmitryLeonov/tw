@@ -660,6 +660,13 @@ func (l *Loop) printFinalState(ctx context.Context, obs *models.Observation) {
 						"rank", i+1, "player_id", m["player_id"], "points", score)
 				}
 			}
+		} else {
+			// The request succeeded, so the silence is about the payload:
+			// without this the client announces "fetching final
+			// leaderboard" and then reports nothing at all — neither an
+			// error nor a warning — when the response has no
+			// "leaderboard" key or holds something other than a list.
+			l.logger.Warn("leaderboard response has no list")
 		}
 	}
 	l.logger.Info("==============================")

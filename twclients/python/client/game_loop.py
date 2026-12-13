@@ -528,14 +528,19 @@ class GameLoop:
                 # so this HTTP read is the only way to get the final snapshot.
                 # get_observation is a synchronous HTTP call — awaiting it
                 # raised TypeError, swallowed below, so the final state was
-                # lost. A snapshot that cannot be read falls back to the
-                # §13.2 recovery, which finds game_over=true over HTTP and
-                # reaches the same wait-for-next-game state (§13.4).
+                # lost. A snapshot that cannot be read still has to be a
+                # finished match: _play_game reads a plain None as "the
+                # reconnect budget is spent" and exits the process instead of
+                # waiting for the next game (§13.4). The synthetic snapshot is
+                # what the Go client does in the same case (loop.go).
                 try:
                     obs = self.api_client.get_observation()
                     return obs
-                except Exception:
-                    return None
+                except Exception as exc:
+                    logger.warning(
+                        "final state could not be read after game over: %s", exc,
+                    )
+                    return Observation.final_snapshot()
 
             if event.type == "ERROR":
                 # A rejected action must NOT end the wait: the main loop

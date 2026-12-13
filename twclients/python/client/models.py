@@ -138,6 +138,30 @@ class Observation:
     def from_json(cls, raw: str) -> "Observation":
         return cls.from_dict(json.loads(raw))
 
+    @classmethod
+    def final_snapshot(cls, match_id: str = "", player_id: str = "") -> "Observation":
+        """Stand-in for the last state when it could not be read.
+
+        The GAME_OVER event carries no payload, so the final snapshot comes
+        from an HTTP read; if that read fails, the loop still has to report a
+        finished match. Returning nothing instead is read as "no more
+        matches" and exits the process, while the Go client keeps a matching
+        synthetic snapshot (golang/internal/game/loop.go).
+        """
+        return cls(
+            match_id=match_id,
+            player_id=player_id,
+            turn=0,
+            game_over=True,
+            width=0,
+            height=0,
+            energy=0,
+            score=0,
+            cells=[],
+            players=[],
+            available_actions=[],
+        )
+
     def get_owned_cells(self) -> List[Cell]:
         """Return cells owned by this player."""
         return [c for c in self.cells if c.owner == self.player_id]

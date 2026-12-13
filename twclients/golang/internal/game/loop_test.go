@@ -113,6 +113,39 @@ func TestPrintFinalStateMalformedLeaderboard(t *testing.T) {
 	}
 }
 
+// TestPrintFinalStateLeaderboardWithoutList: a leaderboard request that
+// succeeds but carries no list (missing "leaderboard" key, or a value of the
+// wrong type) used to leave the client announcing "fetching final
+// leaderboard" and then reporting nothing — no error, no warning. The
+// payload problem must be visible in the log.
+func TestPrintFinalStateLeaderboardWithoutList(t *testing.T) {
+	for _, body := range []string{
+		`{"status":{"turn":5}}`,         // no leaderboard key at all
+		`{"leaderboard":"unavailable"}`, // not a list
+		`{"leaderboard":{"p1":30}}`,     // object instead of a list
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/leaderboard" {
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, body)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+
+		var logBuf strings.Builder
+		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+		l := NewWithLogger(api.New(srv.URL, "tok"), nil, logger, 10)
+
+		l.printFinalState(context.Background(), &models.Observation{Turn: 5, Score: 42, PlayerID: "p1"})
+		srv.Close()
+
+		if !strings.Contains(logBuf.String(), "leaderboard response has no list") {
+			t.Errorf("body %s: the missing list was reported as nothing at all\nlog: %s", body, logBuf.String())
+		}
+	}
+}
+
 // TestRejoinInheritsHTTPTimeout: the re-join client must use
 // the configured http_timeout, not the built-in default. The mock join
 // endpoint answers slower than the configured timeout: with the fix the

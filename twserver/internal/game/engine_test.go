@@ -3,6 +3,7 @@ package game
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -82,6 +83,71 @@ func TestNewEngine_ClampsLargeMapToUpperBound(t *testing.T) {
 	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 100, Height: 99})
 	if e.cfg.Width != 100 || e.cfg.Height != 99 {
 		t.Fatalf("expected 100x99, got %dx%d", e.cfg.Width, e.cfg.Height)
+	}
+}
+
+// TestNewEngine_ClampsMaxPlayersToBoardSize pins the upper bound for the
+// roster: the map itself, because every participant starts on its own cell.
+// Neither the config loader nor MAX_PLAYERS caps max_players, so an absurd
+// value made every Join allocate a spawnPositions slice of that length under
+// the engine mutex and BuildBotList build the same number of agents.
+func TestNewEngine_ClampsMaxPlayersToBoardSize(t *testing.T) {
+	for _, v := range []int{101, 10000} {
+		e := NewEngine(Config{MaxPlayers: v, MaxTurns: 5, Width: 10, Height: 10})
+		if e.cfg.MaxPlayers != 100 {
+			t.Fatalf("MaxPlayers=%d on a 10x10 board: expected 100, got %d", v, e.cfg.MaxPlayers)
+		}
+		if st := e.Status(); st.MaxPlayers != 100 {
+			t.Fatalf("MaxPlayers=%d: Status reports %d, want 100", v, st.MaxPlayers)
+		}
+		// The clamped roster is enforced, not just reported.
+		for i := 0; i < 100; i++ {
+			if _, err := e.Join("p" + strconv.Itoa(i)); err != nil {
+				t.Fatalf("join %d on the clamped roster: %v", i, err)
+			}
+		}
+		if _, err := e.Join("Overflow"); err == nil {
+			t.Fatalf("MaxPlayers=%d: the 101st join must be refused on a 10x10 board", v)
+		}
+	}
+	// A roster at the board size and any smaller roster are honoured as given.
+	e := NewEngine(Config{MaxPlayers: 100, MaxTurns: 5, Width: 10, Height: 10})
+	if e.cfg.MaxPlayers != 100 {
+		t.Fatalf("expected 100, got %d", e.cfg.MaxPlayers)
+	}
+	e = NewEngine(Config{MaxPlayers: 4, MaxTurns: 5, Width: 40, Height: 40})
+	if e.cfg.MaxPlayers != 4 {
+		t.Fatalf("expected 4, got %d", e.cfg.MaxPlayers)
+	}
+}
+
+// TestNewEngine_ClampsMarkThresholdToDefault pins the scoring cap: a
+// non-positive mark_threshold is replaced by the documented default instead
+// of disabling scoring. Config.Mark clamps the mark to MarkThreshold, so a
+// zero or negative cap made every final grade 0 for every player — the match
+// ran to the last turn and nobody could win. The config loader applies the
+// same default; this clamp covers every other way of building an engine
+// (library use, tests, future entry points).
+func TestNewEngine_ClampsMarkThresholdToDefault(t *testing.T) {
+	for _, v := range []int{0, -5} {
+		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 10, Height: 10, MarkRate: 10, MarkThreshold: v})
+		if e.cfg.MarkThreshold != DefaultMarkThreshold {
+			t.Fatalf("MarkThreshold=%d: expected the default %d, got %d", v, DefaultMarkThreshold, e.cfg.MarkThreshold)
+		}
+		if got := e.cfg.Mark(1000); got != DefaultMarkThreshold {
+			t.Fatalf("MarkThreshold=%d: Mark(1000) = %d, want the default cap %d", v, got, DefaultMarkThreshold)
+		}
+	}
+	// An explicit cap is honoured, including a deliberately small one — the
+	// clamp only replaces values that would switch scoring off.
+	for _, v := range []int{1, 5, 9} {
+		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 10, Height: 10, MarkRate: 10, MarkThreshold: v})
+		if e.cfg.MarkThreshold != v {
+			t.Fatalf("MarkThreshold=%d: expected it honoured, got %d", v, e.cfg.MarkThreshold)
+		}
+		if got := e.cfg.Mark(1000); got != v {
+			t.Fatalf("MarkThreshold=%d: Mark(1000) = %d, want %d", v, got, v)
+		}
 	}
 }
 
@@ -1246,6 +1312,51 @@ func TestRemovePlayer_RestoresTerrainType(t *testing.T) {
 		if typ != want[p] {
 			t.Errorf("cell %v: terrain type after RemovePlayer is %q, pristine is %q", p, typ, want[p])
 		}
+	}
+}
+
+// TestRemovePlayer_ResetsCellHealth: a released cell must come back at the
+// neutral health. Fortify raises a cell above 3 and a base starts at 5, so
+// without the health reset the next owner inherits the removed player's
+// fortifications and the map silently changes balance after an operator
+// removal or a pre-start disconnect.
+func TestRemovePlayer_ResetsCellHealth(t *testing.T) {
+	e := newFastEngine(2)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	bobBase := Point{bob.X, bob.Y}
+	e.Submit(bob.ID, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "fortify", Target: &bobBase}}})
+	resolveCurrentTurn(t, e)
+
+	obs, err := e.Observation(alice.ID)
+	if err != nil {
+		t.Fatalf("observation: %v", err)
+	}
+	if c := cellAt(t, obs, bobBase.X, bobBase.Y); c.Health != 7 {
+		t.Fatalf("base health after fortify = %d, want 7 (fixture precondition)", c.Health)
+	}
+
+	if !e.RemovePlayer(bob.ID) {
+		t.Fatal("expected RemovePlayer to report the removal")
+	}
+
+	obs, err = e.Observation(alice.ID)
+	if err != nil {
+		t.Fatalf("observation after removal: %v", err)
+	}
+	c := cellAt(t, obs, bobBase.X, bobBase.Y)
+	if c.Owner != "" {
+		t.Errorf("released cell owner = %q, want neutral", c.Owner)
+	}
+	if c.Health != 3 {
+		t.Errorf("released cell health = %d, want 3 (a neutral cell is always at base health)", c.Health)
 	}
 }
 
