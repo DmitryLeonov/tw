@@ -490,6 +490,15 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	if strings.Contains(s, `data-sort="score"`) {
 		t.Error("the Score column must be hidden from the results table")
 	}
+	// The Status header carries no word: the cells are self-describing
+	// glyphs and the column is not sortable, so only the tooltip keeps the
+	// name available (audit #243).
+	if !strings.Contains(s, `<th title="Status"></th>`) {
+		t.Error("the Status header must be an empty cell with a tooltip")
+	}
+	if strings.Contains(s, ">Status</th>") {
+		t.Error("the Status header word must be gone")
+	}
 	if strings.Contains(s, "<td>${p.score}</td>") {
 		t.Error("score cells must be gone from both rebuild sites")
 	}
