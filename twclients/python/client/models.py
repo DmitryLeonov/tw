@@ -142,16 +142,11 @@ class Observation:
         """Return cells owned by this player."""
         return [c for c in self.cells if c.owner == self.player_id]
 
-    def get_adjacent_cells(self, cell: Cell) -> List[Cell]:
-        """Return cells adjacent (N/S/E/W) to the given cell."""
-        neighbors = [
-            (cell.x - 1, cell.y),
-            (cell.x + 1, cell.y),
-            (cell.x, cell.y - 1),
-            (cell.x, cell.y + 1),
-        ]
-        cell_map = {(c.x, c.y): c for c in self.cells}
-        return [cell_map[pt] for pt in neighbors if pt in cell_map]
+    # No adjacency helper here on purpose (audit #212): the engine wraps the
+    # map (toroidal, see twserver/internal/game/engine.go), and a convenience
+    # helper that scans raw x±1/y±1 silently returns wrong neighbours on the
+    # border. The strategy computes adjacency with the modulo wrap it can see
+    # in client/strategy.py; the Go and C# models expose no helper either.
 
     def is_valid_coord(self, x: int, y: int) -> bool:
         """Check whether (x, y) is within the map bounds."""

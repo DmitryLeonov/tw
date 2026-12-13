@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"syscall"
 	"time"
 
@@ -18,30 +17,13 @@ import (
 	"twserver/internal/server"
 )
 
-// multiWriter writes to both stdout and a log file.
-type multiWriter struct {
-	mu   sync.Mutex
-	out  io.Writer
-	file io.Writer
-}
-
-func (w *multiWriter) Write(p []byte) (n int, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.file != nil {
-		if _, ferr := w.file.Write(p); ferr != nil {
-			return 0, ferr
-		}
-	}
-	return w.out.Write(p)
-}
-
 func main() {
 	// Command-line flags.
 	configPath := flag.String("config", "", "Path to JSON config file (optional)")
 	flag.Parse()
 
-	port := env("PORT", "8080")
+	// The listen port is resolved from the config value plus PORT once, the
+	// same way for both startup paths (audit #221): see resolvePort.
 	// The player-cap default comes from the server package constant so the
 	// env-only and config-file paths cannot diverge (audit #65).
 	players := intEnv("MAX_PLAYERS", server.DefaultMaxPlayers)
@@ -52,20 +34,23 @@ func main() {
 
 	var engine *game.Engine
 	var srv *server.Server
-	var mw *multiWriter
 	var logFile *os.File
+	var cfg *server.GameConfig
 
 	if *configPath != "" {
 		// Load JSON config.
-		cfg, err := server.LoadConfig(*configPath)
+		loaded, err := server.LoadConfig(*configPath)
 		if err != nil {
 			log.Fatalf("Failed to load config: %v", err)
 		}
+		cfg = loaded
 		log.Printf("Loaded config from %s", *configPath)
 		log.Printf("MarkRate=%d MarkThreshold=%d", cfg.MarkRate, cfg.MarkThreshold)
 
-		// Set up multi-writer for stdout + log file from config.
-		mw = &multiWriter{out: os.Stdout}
+		// Duplicate the log into stdout and the log file configured below
+		// (io.MultiWriter — the hand-rolled dual writer it replaces added a
+		// mutex the logger already provides, audit #213).
+		writers := []io.Writer{os.Stdout}
 		if cfg.LogsDir != "" {
 			if err := os.MkdirAll(cfg.LogsDir, 0755); err != nil {
 				log.Fatalf("Failed to create logs dir %s: %v", cfg.LogsDir, err)
@@ -76,7 +61,7 @@ func main() {
 				log.Fatalf("Failed to open log file %s: %v", logPath, err)
 			}
 			logFile = f
-			mw.file = f
+			writers = append(writers, f)
 			log.Printf("Logging to %s", logPath)
 		}
 		// LoadConfig guarantees a results directory (DefaultResultsDir when
@@ -85,14 +70,10 @@ func main() {
 		if err := os.MkdirAll(cfg.ResultsDir, 0755); err != nil {
 			log.Fatalf("Failed to create results dir %s: %v", cfg.ResultsDir, err)
 		}
-		log.SetOutput(mw)
+		log.SetOutput(io.MultiWriter(writers...))
 
-		// Override with env vars if set.
-		if p := env("PORT", ""); p != "" {
-			cfg.Port = intEnv("PORT", cfg.Port)
-		}
-		// config.json port wins over the built-in default listen port.
-		port = strconv.Itoa(cfg.Port)
+		// Override with env vars if set. PORT is handled once below for both
+		// startup paths (audit #221).
 		if mp := env("MAX_PLAYERS", ""); mp != "" {
 			cfg.MaxPlayers = intEnv("MAX_PLAYERS", cfg.MaxPlayers)
 		}
@@ -119,7 +100,7 @@ func main() {
 		// No config file: built-in defaults (bots disabled). Production
 		// always runs through NewWithConfig so behavior cannot diverge
 		// between configured and unconfigured startups.
-		cfg := server.DefaultConfig()
+		cfg = server.DefaultConfig()
 		cfg.MaxPlayers = players
 		cfg.MaxTurns = maxTurns
 		turnDelay := resolveTurnDelay(cfg.TurnDelay)
@@ -136,15 +117,19 @@ func main() {
 		srv = server.NewWithConfig(engine, cfg)
 	}
 
+	// One port resolution for both startup paths: PORT overrides the
+	// configured port, an unset or invalid PORT keeps it (audit #221).
+	port := resolvePort(cfg.Port)
+
 	// Routing table (API + viewer + JSON 404 for unknown /api/v1/* paths)
 	// is owned by the server package so it is testable (audit #43).
 	handler := srv.Handler()
 
-	addr := ":" + port
+	addr := ":" + strconv.Itoa(port)
 	log.Printf("Territory Wars server listening on %s", addr)
-	log.Printf("WebSocket: ws://localhost:%s/ws?token=PLAYER_TOKEN", port)
+	log.Printf("WebSocket: ws://localhost:%d/ws?token=PLAYER_TOKEN", port)
 	if viewer := srv.GetViewer(); viewer != nil {
-		log.Printf("Viewer: http://localhost:%s/viewer", port)
+		log.Printf("Viewer: http://localhost:%d/viewer", port)
 	}
 
 	httpServer := newHTTPServer(addr, withCORS(handler), viewerInterval)
@@ -272,6 +257,22 @@ func intEnv(key string, fallback int) int {
 		return fallback
 	}
 	return v
+}
+
+// resolvePort returns the listen port for this startup: PORT (read as a
+// number) wins over the configured port; an unset, unparsable or
+// non-positive PORT keeps the configured one — the same soft rule the other
+// numeric parameters get (twserver/AGENTS §10).
+//
+// PORT used to be read twice: as a string for the config-less startup, which
+// accepted PORT=abc into the address ":abc" and PORT=0 into a randomly chosen
+// port, and as a number only when a config file was given (audit #221). The
+// name is pinned by TestResolvePort.
+func resolvePort(cfgPort int) int {
+	if p := intEnv("PORT", 0); p > 0 {
+		return p
+	}
+	return cfgPort
 }
 
 func withCORS(next http.Handler) http.Handler {

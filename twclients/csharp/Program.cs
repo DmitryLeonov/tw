@@ -130,7 +130,6 @@ catch (OperationCanceledException) when (!cts.IsCancellationRequested)
     // HttpClient timeout: TaskCanceledException derives from
     // OperationCanceledException but is NOT a user interrupt.
     Logger.WriteLine($"[AUTH] Registration failed: no response within {timeoutSeconds}s");
-    Logger.WriteLine("[EXIT] Client shut down gracefully.");
     return 1;
 }
 catch (OperationCanceledException)
@@ -145,7 +144,6 @@ catch (Exception ex)
     {
         Logger.WriteLine("[AUTH] Registration closed — cannot play this game.");
     }
-    Logger.WriteLine("[EXIT] Client shut down gracefully.");
     return 1;
 }
 
@@ -168,7 +166,12 @@ try
     // observation arrives on it exactly like every later one (§6.1). Dialing
     // it here as well used to leave the loop's first state read on HTTP.
     var gameLoop = new GameLoop(apiClient, strategy, maxRetries);
-    await gameLoop.RunAsync(cts.Token);
+    var outcome = await gameLoop.RunAsync(cts.Token);
+    // A fatal join verdict (§13.2) is a failure the operator has to see in the
+    // exit code; a clean stop — Ctrl+C or an exhausted reconnect budget — is
+    // not (AGENTS §13.1.7, audit #206: all three clients agree on 1).
+    if (outcome == GameLoop.GameOutcome.Fatal)
+        exitCode = 1;
 }
 catch (OperationCanceledException) when (!cts.IsCancellationRequested)
 {

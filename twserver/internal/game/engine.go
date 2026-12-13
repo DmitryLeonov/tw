@@ -63,11 +63,16 @@ func NewEngine(cfg Config) *Engine {
 	if cfg.TurnDelay <= 0 {
 		cfg.TurnDelay = 15 * time.Second
 	}
+	// Lower bound, not a substitution: a map smaller than 10×10 is clamped to
+	// 10×10 — the smallest size the engine can place starting positions on —
+	// instead of being replaced by the default 40. Silently growing a
+	// deliberately small test map to 40×40 hid the misconfiguration
+	// (audit #222, docs/api-spec.md §Configuration defaults).
 	if cfg.Width < 10 {
-		cfg.Width = 40
+		cfg.Width = 10
 	}
 	if cfg.Height < 10 {
-		cfg.Height = 40
+		cfg.Height = 10
 	}
 	id := randomHex(8)
 	e := &Engine{
@@ -569,13 +574,9 @@ func (e *Engine) adjacentToOwnedLocked(playerID string, target Point) bool {
 	return false
 }
 
-// ExpandTargets returns neutral cells adjacent to the player's territory.
-func (e *Engine) ExpandTargets(playerID string) []Point {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.expandTargets(playerID)
-}
-
+// expandTargets returns neutral cells adjacent to the player's territory.
+// They are published to the player through ObservationDTO.ExpandTargets; the
+// engine itself never needs an exported form (audit #220).
 func (e *Engine) expandTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -586,13 +587,8 @@ func (e *Engine) expandTargets(playerID string) []Point {
 	return targets
 }
 
-// AttackTargets returns enemy cells adjacent to the player's territory.
-func (e *Engine) AttackTargets(playerID string) []Point {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.attackTargets(playerID)
-}
-
+// attackTargets returns enemy cells adjacent to the player's territory
+// (published through ObservationDTO.AttackTargets, audit #220).
 func (e *Engine) attackTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -603,13 +599,8 @@ func (e *Engine) attackTargets(playerID string) []Point {
 	return targets
 }
 
-// FortifyTargets returns the player's own cells.
-func (e *Engine) FortifyTargets(playerID string) []Point {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.fortifyTargets(playerID)
-}
-
+// fortifyTargets returns the player's own cells (published through
+// ObservationDTO.FortifyTargets, audit #220).
 func (e *Engine) fortifyTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -827,13 +818,6 @@ func (e *Engine) ResetStopped() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.stopped = false
-}
-
-// SetStopped sets the stopped flag.
-func (e *Engine) SetStopped(v bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.stopped = v
 }
 
 // ClearTokens invalidates all player tokens. Reconnecting clients will get

@@ -2,6 +2,7 @@ package game
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -639,6 +640,60 @@ func TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping(t *testing.T) {
 	// the same scenario, so Run returns nil here.
 	if err != nil {
 		t.Fatalf("expected clean stop (nil error), got %v", err)
+	}
+}
+
+// TestBackoffIsInterruptible (audit #215, AGENTS §13.1.5/§13.1.7): Ctrl+C is
+// the documented stop path, but the reconnect loop slept through it with
+// time.Sleep, so a stop pressed during the backoff looked like a hang for up
+// to 2 s — inconsistent with waitForNextGame in the same file, which already
+// waited on a cancellable timer.
+func TestBackoffIsInterruptible(t *testing.T) {
+	var upgrades int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":1,"game_over":false,"player_id":"p1"}`)
+		case "/ws":
+			atomic.AddInt32(&upgrades, 1)
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			conn.Close() // accept, then drop immediately
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// maxRetries is deliberately large: if the backoff ignored the context,
+	// Run would stay in the reconnect cycle for maxRetries×2 s after the stop.
+	l := NewWithLogger(api.New(srv.URL, "tok"), passStrategy{}, discardLog(), 50)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- l.Run(ctx) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for atomic.LoadInt32(&upgrades) < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if atomic.LoadInt32(&upgrades) < 2 {
+		t.Fatal("the loop never entered the reconnect cycle")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Run error = %v, want context.Canceled", err)
+		}
+	case <-time.After(reconnectDelay - 500*time.Millisecond):
+		t.Fatalf("Run still had not returned %s after cancel: the reconnect backoff is not cancellable",
+			reconnectDelay-500*time.Millisecond)
 	}
 }
 

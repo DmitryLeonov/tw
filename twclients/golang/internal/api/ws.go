@@ -188,11 +188,23 @@ func (w *WSConnection) readPump() {
 			return
 		default:
 			// The consumer is stuck. Dropping keeps the pump alive: a pump
-			// blocked on a send would stop answering pings and get a healthy
-			// connection closed. The loop recovers the state through the
-			// HTTP slice of §6.1 instead.
-			w.logger.Warn("event buffer full, event dropped",
-				"type", evt.Type, "turn", evt.Turn, "buffer", wsEventBuffer)
+			// blocked on a send would stop reading frames and get a healthy
+			// connection closed. The oldest event goes, not this one — the
+			// loop acts on the newest state, and AGENTS §6.2/§19.2 pin the
+			// drop-oldest policy (audit #223).
+			select {
+			case old := <-w.events:
+				w.logger.Warn("event buffer full, oldest event dropped",
+					"type", old.Type, "turn", old.Turn, "buffer", wsEventBuffer)
+			default:
+			}
+			// Single producer: the slot just freed guarantees this send.
+			select {
+			case w.events <- evt:
+			case <-w.done:
+				w.readErr = ErrConnectionLost
+				return
+			}
 		}
 	}
 }

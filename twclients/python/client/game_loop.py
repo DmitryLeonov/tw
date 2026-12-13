@@ -13,6 +13,21 @@ from .strategy import IGameStrategy
 logger = logging.getLogger(__name__)
 
 
+class FatalRejoinError(RuntimeError):
+    """The server rejected a re-join with a verdict it will not lift (§13.2).
+
+    This is NOT the ordinary stop: exhausting the reconnect budget is the
+    designed way to leave a match whose server disappeared (§13.1.5, exit
+    code 0), while a fatal verdict means the server refuses this client for
+    the match. All three reference clients report it with exit code 1
+    (AGENTS §13.1.7, audit #206), so it travels out of run() as its own
+    exception instead of hiding in the clean-stop return."""
+
+    def __init__(self, verdict: str) -> None:
+        super().__init__(verdict)
+        self.verdict = verdict
+
+
 class _Disconnected:
     """Sentinel type: the WebSocket itself was lost.
 
@@ -34,6 +49,24 @@ DISCONNECTED = _Disconnected()
 # into the next server run. The retries used to run back-to-back and
 # the Python client died ~1 s after a server shutdown (audit #102).
 RECONNECT_DELAY_SECONDS = 2.0
+
+# Join rejections the server will not lift for this match, so retrying is
+# pointless (AGENTS §13.2). "game stopped" is unreachable over HTTP today and
+# "registration is closed" is legacy, both matched for compatibility with
+# older servers (§13.2).
+_FATAL_JOIN_MARKERS = (
+    "game stopped",
+    "match is full",
+    "already registered",
+    "game already started",
+)
+
+
+def _is_fatal_join_verdict(error: Exception) -> bool:
+    """One place decides which join errors end the client (§13.2) — the
+    recovery path and the wait-for-next-game path must agree."""
+    message = str(error).lower()
+    return any(marker in message for marker in _FATAL_JOIN_MARKERS)
 
 
 class GameLoop:
@@ -93,21 +126,17 @@ class GameLoop:
         is printed, then _wait_for_next_game stays alive until the server
         resets the match, re-joins per §13.2 and plays the next game. run()
         returns when the reconnect budget is exhausted (the designed ~20 s
-        stop after the server disappears, §13.1.5) or a join is rejected
-        fatally.
+        stop after the server disappears, §13.1.5) and raises
+        FatalRejoinError when a join is rejected fatally — the two have
+        different exit codes (§13.1.7, audit #206).
         """
         logger.info("Starting game loop")
 
         max_reconnects = self.max_retries
 
-        # Everything from the first connect on must run inside the
-        # try/finally: a failing initial connect() used to skip the
-        # finally and leak the HTTP client / sockets (audit #88).
+        # The connection is opened inside _play_game, through the same
+        # recovery path as every later dial (audit #204).
         try:
-            # --- Connect ---
-            self._ws = await self.api_client.connect()
-            logger.info("WebSocket connected")
-
             while True:
                 observation = await self._play_game(max_reconnects)
                 if observation is None:
@@ -136,6 +165,22 @@ class GameLoop:
         """
         self._reconnects = 0
         self._last_progress_turn = None
+
+        # --- First connection. The WS handshake is an ordinary connection
+        # attempt (§13.1.8), so a failure must not escape run() as a fatal
+        # error: it is logged here, the wait below then reports the missing
+        # connection as DISCONNECTED, and _recover/_reconnect retry it with
+        # the shared budget and the 2 s backoff — or find game_over over HTTP
+        # and move on to waiting for the next match (§13.4). Same ordering as
+        # connectOrReconnect in Go and ConnectOrRecoverAsync in C# (audit
+        # #204). A dial that is already up (the wait-for-next-game path
+        # reconnected) is left alone.
+        if self._ws is None:
+            try:
+                self._ws = await self.api_client.connect()
+                logger.info("WebSocket connected")
+            except Exception as exc:
+                logger.warning("WebSocket connect failed: %s", exc)
 
         # --- First state arrives on the state channel, exactly like every
         # later one: the server sends CONNECTED + OBSERVATION right after
@@ -248,7 +293,9 @@ class GameLoop:
             within max_retries×2 s ≈ 20 s (§13.1.5, audit #102).
 
         Returns True when the client may resume playing with the current
-        token.
+        token. Raises FatalRejoinError on a fatal join verdict (§13.2) —
+        that is exit code 1, not the clean stop of the exhausted budget
+        (§13.1.7, audit #206).
         """
         logger.info("Waiting for the server to start the next game")
         failures = 0
@@ -271,12 +318,9 @@ class GameLoop:
                 self.api_client.join(self.api_client.player_name)
                 logger.info("Re-joined game for the next match")
             except Exception as exc:
-                message = str(exc).lower()
-                if ("game stopped" in message or "match is full" in message
-                        or "already registered" in message
-                        or "game already started" in message):
+                if _is_fatal_join_verdict(exc):
                     logger.info("Cannot re-join: %s", exc)
-                    return False
+                    raise FatalRejoinError(str(exc)) from exc
                 logger.warning("Re-join failed: %s", exc)
                 failures += 1
                 if failures >= max_reconnects:
@@ -309,8 +353,23 @@ class GameLoop:
         call sites — a connection that keeps dying without turn progress
         reaches the cap instead of churning forever (audit #128).
         Returns the Observation, or None when the loop must stop.
+        Raises FatalRejoinError straight through: a verdict the server will
+        not lift must not be swallowed by the retry loop (§13.2, audit #127).
         """
         while True:
+            # §13.1.5 (audit #203): the backoff belongs to the attempt, not
+            # to how the previous attempt ended. Sleeping only after a
+            # DISCONNECTED result let a flapping connection — the dial and
+            # the state arrive, but the socket dies before the turn resolves
+            # — burn the whole budget in milliseconds, because every
+            # _reconnect then succeeded and returned without a pause.
+            # Gating the sleep on self._reconnects (reset only by
+            # _note_progress, i.e. by real turn progress) also covers the
+            # retries spread over several _recover calls, which is what the
+            # Go and C# play loops do: they back off before every dial that
+            # follows a recovery without progress.
+            if self._reconnects:
+                await asyncio.sleep(RECONNECT_DELAY_SECONDS)
             self._reconnects += 1
             if self._reconnects >= max_reconnects:
                 logger.info("Max reconnects reached (%d), stopping", max_reconnects)
@@ -321,7 +380,6 @@ class GameLoop:
             if observation is not DISCONNECTED:
                 return observation
             logger.warning("Still disconnected after recovery — retrying")
-            await asyncio.sleep(RECONNECT_DELAY_SECONDS)
 
     async def _reconnect(self) -> Optional[Observation]:
         """Recover after a lost WebSocket connection.
@@ -338,12 +396,18 @@ class GameLoop:
         Returns the next Observation, the DISCONNECTED sentinel when the
         fresh connection was lost again (also on retryable join/connect
         errors), or None to stop the loop.
+        Raises FatalRejoinError on a re-join rejection the server will not
+        lift (§13.2) — the verdict has to reach run(), not be counted as one
+        more reconnect attempt.
         """
         token_valid = False
         try:
             obs = self.api_client.get_observation()
             if obs.game_over:
-                logger.info("Game is over — stopping")
+                # Not a stop: the caller returns to the game-over branch,
+                # which prints the final state and waits for the next match
+                # (§13.4).
+                logger.info("Game is over — waiting for the next match")
                 return obs
             token_valid = True
         except Exception as exc:
@@ -355,14 +419,14 @@ class GameLoop:
                 self.api_client.join(self.api_client.player_name)
                 rejoined = True
             except Exception as exc:
-                message = str(exc).lower()
                 # Fatal re-join rejections (twclients/AGENTS §13.2): the
                 # server will not accept this client again in this match.
-                if ("game stopped" in message or "match is full" in message
-                        or "already registered" in message
-                        or "game already started" in message):
+                # The verdict stops the whole loop, and run_game maps it to
+                # exit code 1 — a refusal by the server is a failure, not the
+                # designed clean stop of an exhausted budget (§13.1.7, #206).
+                if _is_fatal_join_verdict(exc):
                     logger.info("Cannot re-join: %s", exc)
-                    return None
+                    raise FatalRejoinError(str(exc)) from exc
                 # Anything else (network error, timeout, transient 5xx)
                 # is retryable per §13.2: raising out of _reconnect let it
                 # escape run() and bypassed max_reconnects (audit #88).

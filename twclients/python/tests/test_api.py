@@ -4,6 +4,8 @@ import asyncio
 import inspect
 import json
 import logging
+import time
+from itertools import repeat
 
 import pytest
 import websockets
@@ -243,6 +245,65 @@ class TestCanonicalTransport:
         payload = json.loads(sent[0])
         assert payload == {"type": "ACTION", "turn": 3, "actions": [{"type": "pass"}]}
         assert not http_calls, "an action was submitted over HTTP (§6.1 allows one action path)"
+
+
+class TestUndecodableEventFrames:
+    """AGENTS §4/§6.1 (audit #210): a frame the models cannot decode is bad
+    data, not a reason to end the process. Decoding used to sit outside the
+    error handling of receive_event, so one odd payload — a heartbeat written
+    by an older server, a truncated frame, a payload without "type" — raised
+    out of run() and killed the client."""
+
+    @staticmethod
+    def _client(frames):
+        """GameApiClient wired to a fake socket replaying `frames`."""
+        iterator = iter(frames)
+        state = {"reads": 0}
+
+        class _FakeWS:
+            @staticmethod
+            async def recv():
+                state["reads"] += 1
+                return next(iterator)
+
+        client = GameApiClient(base_url="http://localhost:8080", token="t")
+        client._ws = _FakeWS()
+        return client, state
+
+    def test_undecodable_frame_is_skipped_and_the_next_one_is_used(self, caplog):
+        client, state = self._client([
+            "not json at all",              # json.JSONDecodeError
+            '{"turn": 1}',                  # no "type" key -> KeyError
+            '{"type":"OBSERVATION","turn":2,"observation":null}',
+        ])
+        try:
+            with caplog.at_level(logging.WARNING):
+                event = asyncio.run(client.receive_event(timeout=5))
+        finally:
+            client._http_client.close()
+
+        assert event is not None and event.type == "OBSERVATION"
+        assert state["reads"] == 3, "the two bad frames must be read and skipped"
+        assert client._ws is not None, "the socket must survive a bad frame"
+        assert "undecodable" in caplog.text
+
+    def test_broken_frames_do_not_extend_the_event_budget(self, caplog):
+        """The timeout bounds the whole call, not every frame read: a peer that
+        keeps pushing garbage must not postpone the HTTP state slice of §6.1
+        forever — and must not be mistaken for a dead socket."""
+        caplog.set_level(logging.CRITICAL)  # the warnings are not the point here
+        client, state = self._client(repeat("{}"))
+        started = time.monotonic()
+        try:
+            event = asyncio.run(client.receive_event(timeout=0.05))
+        finally:
+            client._http_client.close()
+        elapsed = time.monotonic() - started
+
+        assert event is None, "a window full of garbage is reported as 'no event'"
+        assert state["reads"] > 1, "the reader must keep reading inside one window"
+        assert elapsed < 1.0, f"receive_event ran {elapsed:.2f}s past its budget"
+        assert client._ws is not None, "undecodable frames are not a lost connection"
 
 
 class TestModelSerialization:

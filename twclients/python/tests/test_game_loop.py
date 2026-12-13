@@ -8,7 +8,7 @@ import logging
 import pytest
 
 from client.api import EVENT_TIMEOUT_SECONDS
-from client.game_loop import DISCONNECTED, GameLoop
+from client.game_loop import DISCONNECTED, FatalRejoinError, GameLoop
 from client.models import Action, Event, JoinResponse, Observation, PublicPlayer
 from main import setup_logging
 
@@ -94,14 +94,18 @@ def test_reconnect_stops_when_game_over():
     assert result is not None and result.game_over
 
 
-def test_reconnect_exits_when_join_reports_game_stopped():
+def test_reconnect_raises_when_join_reports_game_stopped():
+    """AGENTS §13.2/§13.1.7 (audit #206): a verdict the server will not lift
+    ends the loop as an error, not as the clean stop of an exhausted budget —
+    the Go client returns errFatalJoin and C# reports GameOutcome.Fatal, and
+    both exit 1."""
     api = FakeApi(state_raises=True,
                   join_error="join failed with status 400: game stopped — restart to play again")
     loop = DeadLoop(api_client=api, strategy=None)
 
-    result = asyncio.run(loop._reconnect())
+    with pytest.raises(FatalRejoinError):
+        asyncio.run(loop._reconnect())
 
-    assert result is None
     assert api.connects == 0
 
 
@@ -193,18 +197,20 @@ def test_game_over_event_returns_final_observation():
     assert api.state_calls == 1
 
 
-def test_reconnect_exits_when_join_reports_already_registered():
+def test_reconnect_raises_when_join_reports_already_registered():
     """AGENTS §13.2: 'player name ... already registered' is fatal — the
-    client must stop gracefully, not crash (audit #49)."""
+    client must stop, not crash (audit #49), and not report it as a clean
+    stop (audit #206)."""
     api = FakeApi(state_raises=True, join_error=(
         'join failed with status 409: {"error":"player name \\"StudentBot\\" '
         'already registered as p1"}'
     ))
     loop = DeadLoop(api_client=api, strategy=None)
 
-    result = asyncio.run(loop._reconnect())
+    with pytest.raises(FatalRejoinError) as exc:
+        asyncio.run(loop._reconnect())
 
-    assert result is None
+    assert "already registered" in str(exc.value)
     assert api.connects == 0
 
 
@@ -520,6 +526,33 @@ def test_flapping_connection_stops_at_max_reconnects(monkeypatch):
     assert api.connects == 4, f"reconnected {api.connects} times, want 4"
 
 
+def test_flapping_reconnect_pays_the_backoff(monkeypatch):
+    """Audit #203 (§13.1.5): the pause was charged only after a DISCONNECTED
+    result, so a connection that reconnects cleanly but never lets a turn
+    resolve burned the whole budget in milliseconds — the client died at once
+    instead of ~20 s after the server went bad, and could re-register into the
+    NEXT server run. Every attempt after one without turn progress must pay the
+    pause, including the attempts that looked successful."""
+    import client.game_loop as gl
+
+    delays = []
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(gl.asyncio, "sleep", fake_sleep)
+
+    api = FlappingApi()
+    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=4)
+
+    asyncio.run(loop.run())
+
+    assert api.connects == 4, f"reconnected {api.connects} times, want 4"
+    assert delays == [gl.RECONNECT_DELAY_SECONDS] * 3, (
+        f"backoff pauses = {delays}: the pause belongs to the attempt, not to how "
+        "the previous attempt ended")
+
+
 class ScriptedFlapApi:
     """Fake API replaying a script of "obsN" (observation of turn N) and
     "die" (the connection is lost) markers."""
@@ -817,15 +850,20 @@ def test_silent_stream_with_failing_slice_returns_the_disconnected_sentinel():
     assert result is DISCONNECTED
 
 
-def test_run_closes_client_when_initial_connect_fails():
-    """Audit #88: the initial connect() ran before the try/finally, so a
-    failing connect skipped api_client.close() (leaked HTTP client)."""
+def test_run_recovers_from_a_failed_initial_connect_and_closes(monkeypatch):
+    """Audit #88 + audit #204: the initial connect() used to run before the
+    try/finally, so a failing handshake skipped api_client.close() (leaked HTTP
+    client) and escaped run() as a fatal error. The WS handshake is an ordinary
+    connection attempt (§13.1.8): it is retried through the shared budget like
+    every later dial — the Go and C# clients dial inside their recovery path
+    too. Exhausting that budget is the designed clean stop (§13.1.5)."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
     api = FakeApi(ws_error=OSError("connection refused"))
-    loop = GameLoop(api_client=api, strategy=PassStrategy())
+    loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=3)
 
-    with pytest.raises(OSError):
-        asyncio.run(loop.run())
+    asyncio.run(loop.run())  # must return, not raise
 
+    assert api.connects == 3, "the failed initial dial must be retried through the budget"
     assert api.closed
 
 
@@ -856,19 +894,20 @@ def test_run_game_closes_client_on_unknown_strategy(monkeypatch):
     assert created["client"].closed
 
 
-def test_reconnect_exits_when_join_reports_game_already_started():
+def test_reconnect_raises_when_join_reports_game_already_started():
     """Audit #94: the server rejects joins after the match started
     (server.go Join); no client matched this fatal string — the client
-    kept re-joining until max_reconnects instead of exiting gracefully."""
+    kept re-joining until max_reconnects instead of exiting. Audit #206:
+    the verdict leaves run() as an error so the process exits 1."""
     api = FakeApi(state_raises=True, join_error=(
         'join failed with status 409: {"error":"game already started — '
         'new players can join only before the start"}'
     ))
     loop = DeadLoop(api_client=api, strategy=None)
 
-    result = asyncio.run(loop._reconnect())
+    with pytest.raises(FatalRejoinError):
+        asyncio.run(loop._reconnect())
 
-    assert result is None
     assert api.connects == 0
 
 
@@ -879,8 +918,9 @@ class SurvivalApi:
     final observation is fetchable). Two polls later StopGame runs: the
     token is invalidated (401) and the join window reopens — the client
     must re-join and play game 2. Game 2 ends the same way, but the next
-    join is rejected fatally ("game already started"), which is the test's
-    deterministic stop."""
+    join is rejected fatally ("game already started") — the deterministic
+    stop of this test, and an error rather than a clean return (§13.1.7).
+    """
 
     player_name = "StudentBot"
 
@@ -953,12 +993,15 @@ def test_run_survives_game_over_and_plays_next_game(monkeypatch):
     the §13.2 recovery path, and only when StopGame invalidated the token
     before the client saw game_over — Go/Python deterministically exited.
     Now the loop must re-join after the token invalidation and play the
-    next match, stopping gracefully on the fatal join."""
+    next match, and the fatal join that finally refuses it must leave run()
+    as an error — exit code 1 in all three clients (§13.1.7, audit #206).
+    """
     monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
     api = SurvivalApi()
     loop = GameLoop(api_client=api, strategy=PassStrategy(), max_retries=10)
 
-    asyncio.run(loop.run())  # must not hang and must not raise
+    with pytest.raises(FatalRejoinError):
+        asyncio.run(loop.run())  # must not hang
 
     assert api.joins == 2, f"expected one re-join + one fatal rejection, got {api.joins}"
     assert api.submits == 2, (

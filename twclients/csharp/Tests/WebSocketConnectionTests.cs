@@ -154,7 +154,11 @@ public class WebSocketConnectionTests
                 using var client = await listener.AcceptTcpClientAsync();
                 var stream = client.GetStream();
                 var buf = new byte[4096];
-                await stream.ReadAsync(buf, 0, buf.Length); // the upgrade request
+                // Wait until the upgrade request actually arrives. ReadExactly
+                // of one byte states that assumption explicitly; the content is
+                // irrelevant here (a plain Read of the whole buffer would
+                // pretend to have the full request — CA2022).
+                await stream.ReadExactlyAsync(buf.AsMemory(0, 1));
                 // ...and stay silent: no 101, no reset.
                 await Task.Delay(TimeSpan.FromSeconds(30));
             }

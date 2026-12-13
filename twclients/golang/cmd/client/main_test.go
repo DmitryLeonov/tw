@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +106,70 @@ func TestRunExitsOneOnJoinFailure(t *testing.T) {
 	code := run(context.Background(), []string{"--config", writeConfig(t, "simple"), "--server", srv.URL})
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1 for a join rejection", code)
+	}
+}
+
+// TestRunExitsOneOnFatalRejoin (audit #206): a re-join the server will never
+// accept ("already registered", §13.2) is a real failure, not the graceful
+// stop of §13.1.5/§13.4 — all three clients must report it with exit code 1.
+// The mock drops the WebSocket right after the handshake, so the loop reaches
+// the §13.2 recovery path: the state check fails with 401 and the re-join is
+// rejected.
+func TestRunExitsOneOnFatalRejoin(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	// Atomic: the handler runs on the server goroutines while the test reads
+	// the counters after run() returns.
+	var joins, wsDials atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/join":
+			joins.Add(1)
+			if joins.Load() == 1 {
+				w.WriteHeader(http.StatusCreated)
+				io.WriteString(w, `{"player_id":"p1","token":"t1","websocket_url":"/ws"}`)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"player name \"TestBot\" already registered as p1"}`)
+		case "/api/v1/state":
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":"unauthorized"}`)
+		case "/ws":
+			wsDials.Add(1)
+			if wsDials.Load() == 1 {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				// Handshake accepted, then the socket dies without ever sending
+				// an observation — the loop goes into recovery.
+				_ = conn.Close()
+				return
+			}
+			// Recovery dials are refused, so the client falls through to the
+			// §13.2 state check and the re-join.
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"game already started — new players can join only before the start"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	done := make(chan int, 1)
+	go func() {
+		done <- run(context.Background(), []string{"--config", writeConfig(t, "simple"), "--server", srv.URL})
+	}()
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1: a fatal re-join verdict is a failure, not a graceful stop", code)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run() did not stop after a fatal re-join verdict")
+	}
+	if got := joins.Load(); got != 2 {
+		t.Errorf("join calls = %d, want 2 (initial join + one fatal re-join, no retries)", got)
 	}
 }
 

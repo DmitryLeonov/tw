@@ -8,8 +8,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -184,19 +182,27 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 // later StartGame would wait the full Ready() timeout and report success over
 // a dead loop (audit #149). Every wait below is bounded (bot loops and the
 // run loop react to context cancellation), so the lock is held only briefly.
+//
+// The event loop goes down FIRST, before the bots (audit #202): a bot loop
+// blocks in RoundManager.SubmitAction waiting for the shared inbound queue,
+// and while the match is paused that queue is not drained at all. With a
+// match larger than the queue (256 slots), the surplus bots are parked in
+// that send, so botManager.Shutdown's wg.Wait would wait forever for bots
+// that only its own cancellation cannot release — cancelling the loop context
+// first is what lets every blocked SubmitAction return.
 func (s *Server) Shutdown() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	cancel := s.shutdownCancel
 	cancel()
-	s.botManager.Shutdown()
 	// Quitting through the console while a match is running is also a game
 	// stop, so it has to leave a results record before the process exits
 	// (audit #104). Shutdown() first brings the run loop down, so no
 	// broadcastGameOver can race with this save.
 	s.rounds.Shutdown()
 	s.rounds.SaveResultsOnStop()
+	s.botManager.Shutdown()
 }
 
 // Stop stops the game — invalidates all tokens, disconnects clients, resets state.
@@ -800,12 +806,4 @@ func limitBody(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
-}
-
-func intEnvDefault(key string, fallback int) int {
-	v, err := strconv.Atoi(os.Getenv(key))
-	if err != nil || v <= 0 {
-		return fallback
-	}
-	return v
 }

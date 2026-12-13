@@ -211,7 +211,7 @@ public class GameApiClient : IDisposable
     /// actions (twclients/AGENTS §6.1) and returns its binding. The game loop
     /// owns the returned connection and closes it when the connection is
     /// replaced or the game ends; the client keeps the reference only to
-    /// answer IsConnected and to release it on Dispose.
+    /// release it on Dispose.
     /// </summary>
     public async Task<WebSocketConnection> ConnectWebSocketAsync(CancellationToken ct)
     {
@@ -301,13 +301,6 @@ public class GameApiClient : IDisposable
         _wsConnection = new WebSocketConnection(socket);
         return _wsConnection;
     }
-
-    /// <summary>
-    /// True while the state channel of the current connection can still be
-    /// used. The game loop checks the connection object it holds; this is the
-    /// same verdict for callers that only have the client.
-    /// </summary>
-    public bool IsConnected() => _wsConnection is { IsAlive: true };
 
     /// <summary>
     /// Disposes the WebSocket connection and HttpClient.

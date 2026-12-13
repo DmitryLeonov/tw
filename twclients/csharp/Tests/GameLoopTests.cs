@@ -946,6 +946,70 @@ public class GameLoopTests
     }
 
     /// <summary>
+    /// §13.2 + audit #206: a fatal join verdict inside the match (the state
+    /// check says the token is gone, the re-join is refused with the server's
+    /// "already registered" verdict) ends the loop with the Fatal outcome,
+    /// which Program.cs turns into exit code 1 — the same verdict the Go and
+    /// Python clients report. Retrying it would repeat a verdict the server
+    /// will not lift.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_FatalJoinVerdict_ReportsFatalOutcome()
+    {
+        var mock = StartMockServer(
+            (ws, _) => Task.CompletedTask,
+            _ => (401, """{"error":"invalid or missing token"}"""),
+            _ => (409, """{"error":"player name \"TestBot\" already registered as p1"}"""),
+            wsRejectStatus: 401);
+        try
+        {
+            using var api = new GameApiClient(mock.BaseUrl, "stale-token", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 5,
+                reconnectDelay: TimeSpan.FromMilliseconds(100));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var outcome = await loop.RunAsync(cts.Token);
+
+            Assert.Equal(GameLoop.GameOutcome.Fatal, outcome);
+            Assert.Equal(1, mock.JoinCalls); // no retries after the verdict (§13.2)
+        }
+        finally
+        {
+            mock.Stop();
+        }
+    }
+
+    /// <summary>
+    /// §13.1.5 + audit #206: exhausting the reconnect budget is the designed
+    /// stop, not a failure — the outcome stays Stop and the process exits 0 in
+    /// all three clients.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_ExhaustedReconnectBudget_ReportsStopOutcome()
+    {
+        var mock = StartMockServer(
+            (ws, _) => Task.CompletedTask,
+            _ => (401, """{"error":"invalid or missing token"}"""),
+            _ => (500, """{"error":"internal mock failure"}"""),
+            wsRejectStatus: 401);
+        try
+        {
+            using var api = new GameApiClient(mock.BaseUrl, "stale-token", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3,
+                reconnectDelay: TimeSpan.FromMilliseconds(100));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+            var outcome = await loop.RunAsync(cts.Token);
+
+            Assert.Equal(GameLoop.GameOutcome.Stop, outcome);
+        }
+        finally
+        {
+            mock.Stop();
+        }
+    }
+
+    /// <summary>
     /// §13.4/§13.2: while waiting for the next game, a fatal join rejection
     /// ("game already started") must stop the client gracefully instead of
     /// retrying (audit #127).
@@ -982,6 +1046,7 @@ public class GameLoopTests
             Assert.True(run.IsCompleted,
                 "client kept waiting despite the fatal join rejection (§13.2)");
             Assert.False(run.IsFaulted);
+            Assert.Equal(GameLoop.GameOutcome.Fatal, await run); // exit code 1 (#206)
             Assert.Equal(1, mock.JoinCalls);
         }
         finally
@@ -1026,6 +1091,7 @@ public class GameLoopTests
             Assert.True(run.IsCompleted,
                 "client kept re-joining despite the exhausted reconnect budget (§13.1.5)");
             Assert.False(run.IsFaulted);
+            Assert.Equal(GameLoop.GameOutcome.Stop, await run); // clean stop, exit 0 (#206)
             Assert.Equal(3, mock.JoinCalls);
         }
         finally

@@ -18,6 +18,12 @@ func newRecordingRoundManager(t *testing.T, cfg game.Config) (*RoundManager, *ga
 	gameStarted := make(chan struct{})
 	rm := NewRoundManager(engine, gameStarted)
 	rm.SetResultsDir(t.TempDir())
+	// The run loop is live from NewRoundManager on and may write a results
+	// file into the test's TempDir; without this it outlives the test and
+	// TempDir's cleanup removes the directory under it ("directory not
+	// empty", audit #205). Registered after SetResultsDir on purpose: cleanups
+	// run LIFO, so the loop is shut down before the TempDir is removed.
+	t.Cleanup(rm.Shutdown)
 	rm.mu.Lock()
 	rm.recordTurnTimer = true
 	rm.mu.Unlock()
