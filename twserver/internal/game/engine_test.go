@@ -63,6 +63,28 @@ func TestNewEngine_ClampsSmallMapToLowerBound(t *testing.T) {
 	}
 }
 
+// TestNewEngine_ClampsLargeMapToUpperBound pins the upper bound for the map
+// size: anything above 100 is lowered to 100, not refused at startup. The
+// full OBSERVATION is one WS frame and 100×100 keeps it inside the smallest
+// client-side read limit (Python's 1 MiB default); clamping mirrors the
+// lower bound — the operator's number is corrected, the server still starts.
+func TestNewEngine_ClampsLargeMapToUpperBound(t *testing.T) {
+	for _, v := range []int{101, 500} {
+		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: v, Height: v})
+		if e.cfg.Width != 100 || e.cfg.Height != 100 {
+			t.Fatalf("Width/Height=%d: expected 100x100, got %dx%d", v, e.cfg.Width, e.cfg.Height)
+		}
+		if len(e.cells) != 10000 {
+			t.Fatalf("Width/Height=%d: expected a 10000-cell map, got %d cells", v, len(e.cells))
+		}
+	}
+	// A size at the bound is honoured as given.
+	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 100, Height: 99})
+	if e.cfg.Width != 100 || e.cfg.Height != 99 {
+		t.Fatalf("expected 100x99, got %dx%d", e.cfg.Width, e.cfg.Height)
+	}
+}
+
 func TestJoin_ReturnsPlayerWithToken(t *testing.T) {
 	e := newTestEngine(t)
 	p, err := e.Join("Alice")

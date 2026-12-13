@@ -102,18 +102,20 @@ func TestLoadConfig_InvalidJSON(t *testing.T) {
 	}
 }
 
-// TestLoadConfig_BoardSizeLimit pins the upper bound on width/height:
-// the full OBSERVATION is one WS frame, and the largest board must stay
-// inside the smallest client-side read limit (Python's 1 MiB default).
-func TestLoadConfig_BoardSizeLimit(t *testing.T) {
+// TestLoadConfig_BoardSizePassthrough pins the loader's share of the board
+// size rules: `<= 0` gets the default 40, everything else loads unchanged —
+// the upper bound is NewEngine's clamp (engine_test.go), not a startup
+// rejection here.
+func TestLoadConfig_BoardSizePassthrough(t *testing.T) {
 	cases := []struct {
-		name    string
-		json    string
-		wantErr bool
+		name         string
+		json         string
+		wantW, wantH int
 	}{
-		{"boundary 100x100", `{"width": 100, "height": 100}`, false},
-		{"width over", `{"width": 101, "height": 40}`, true},
-		{"height over", `{"width": 40, "height": 101}`, true},
+		{"boundary 100x100", `{"width": 100, "height": 100}`, 100, 100},
+		{"width over the engine bound", `{"width": 101, "height": 40}`, 101, 40},
+		{"height over the engine bound", `{"width": 40, "height": 101}`, 40, 101},
+		{"non-positive gets the default", `{"width": -5, "height": 0}`, 40, 40},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,17 +124,11 @@ func TestLoadConfig_BoardSizeLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg, err := LoadConfig(path)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("expected error for %s", tc.json)
-				}
-				return
-			}
 			if err != nil {
-				t.Fatalf("boundary board must load: %v", err)
+				t.Fatalf("board size must load without rejection: %v", err)
 			}
-			if cfg.Width != 100 || cfg.Height != 100 {
-				t.Errorf("dims = %dx%d, want 100x100", cfg.Width, cfg.Height)
+			if cfg.Width != tc.wantW || cfg.Height != tc.wantH {
+				t.Errorf("dims = %dx%d, want %dx%d", cfg.Width, cfg.Height, tc.wantW, tc.wantH)
 			}
 		})
 	}

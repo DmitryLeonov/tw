@@ -56,6 +56,11 @@ type Engine struct {
 	turnChanged chan struct{}
 }
 
+// maxBoardDim is the upper bound NewEngine clamps width/height to. It keeps
+// the largest single WS frame (the full OBSERVATION) inside the smallest
+// client-side read limit — the Python websockets default of 1 MiB.
+const maxBoardDim = 100
+
 func NewEngine(cfg Config) *Engine {
 	// Lower bound 1: an explicit max_players: 1 is a legitimate solo match
 	// (useful for tests/debugging) and must be honoured. Only invalid
@@ -80,6 +85,18 @@ func NewEngine(cfg Config) *Engine {
 	}
 	if cfg.Height < 10 {
 		cfg.Height = 10
+	}
+	// Upper bound, also a clamp: the full OBSERVATION travels over WS as one
+	// frame, and the smallest client-side read limit is the Python websockets
+	// default max_size = 1 MiB (~133×133 cells). 100×100 keeps the largest
+	// snapshot (~0.6 MiB of cells) inside every client's limit, so a larger
+	// request is lowered to 100 rather than refused at startup or silently
+	// breaking clients mid-match.
+	if cfg.Width > maxBoardDim {
+		cfg.Width = maxBoardDim
+	}
+	if cfg.Height > maxBoardDim {
+		cfg.Height = maxBoardDim
 	}
 	id := randomHex(8)
 	e := &Engine{
