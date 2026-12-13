@@ -240,6 +240,28 @@
   #status-dot.disconnected { background: #f44336; }
   #status-dot.stale { background: #ff9800; }
 
+  /* Match control buttons (audit #233) — player-style glyphs for the
+     console commands. The endpoints they call accept requests from localhost
+     only, so the page shows them only when it was loaded from a loopback
+     host; that check is UX, the server-side check is the real gate. Hidden
+     by default: the results snapshot never gets a live server to command. */
+  #match-controls { display: none; align-items: center; gap: 4px; }
+  #match-controls.visible { display: inline-flex; }
+  #match-controls button {
+    width: 28px; height: 24px;
+    padding: 0;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  #match-controls button:hover:not(:disabled) { background: var(--border); }
+  #match-controls button:disabled { opacity: 0.35; cursor: default; }
+  #mc-msg { color: var(--accent); font-size: 11px; }
+
   /* Match phase in "Status" — the server classifies it (api-spec §12.2),
      the page only renders the label and its colour. */
   #game-status.phase-waiting { color: #ff9800; }
@@ -258,6 +280,15 @@
       <span>Players: <strong id="player-count">—</strong></span>
       <span>Bots: <strong id="bot-count">—</strong></span>
       <span>Status: <strong id="game-status">—</strong></span>
+      <!-- Match controls (audit #233): shown only when the page is loaded
+           from a loopback host and the server is reachable; availability
+           follows the phase the server reports in state.phase. -->
+      <span id="match-controls">
+        <button id="mc-start" title="Start match" aria-label="Start match" disabled>▶</button>
+        <button id="mc-toggle" title="Pause match" aria-label="Pause match" disabled>⏸</button>
+        <button id="mc-stop" title="Stop match" aria-label="Stop match" disabled>⏹</button>
+        <span id="mc-msg" aria-live="polite"></span>
+      </span>
       <span id="status-indicator"><span id="status-dot" class="disconnected"></span><span id="status-text">Connecting...</span></span>
     </div>
   </div>
@@ -353,6 +384,11 @@
   const playersBody = document.getElementById('players-body');
   const historyList = document.getElementById('history-list');
   const historyDetail = document.getElementById('history-detail');
+  const controlsEl = document.getElementById('match-controls');
+  const startBtn = document.getElementById('mc-start');
+  const toggleBtn = document.getElementById('mc-toggle');
+  const stopBtn = document.getElementById('mc-stop');
+  const controlMsg = document.getElementById('mc-msg');
 
   // --- Helpers ---
   function getPlayerColor(id) {
@@ -474,16 +510,89 @@
     stopped: 'Stopped',
   };
 
+  // Phase of the frame we are rendering. Snapshots recorded before the field
+  // existed fall back to game_over, exactly as the label above does.
+  function currentPhase() {
+    if (!gameState) return null;
+    return gameState.phase || (gameState.game_over ? 'stopped' : 'playing');
+  }
+
   function updateMatchInfo() {
     if (!gameState) return;
     turnNumEl.textContent = gameState.turn;
     playerCountEl.textContent = (gameState.players || []).length;
     const bots = (gameState.bot_players || []).length;
     botCountEl.textContent = bots;
-    const phase = gameState.phase || (gameState.game_over ? 'stopped' : 'playing');
+    const phase = currentPhase();
     gameStatusEl.textContent = PHASE_LABELS[phase] || phase;
     gameStatusEl.className = 'phase-' + phase;
   }
+
+  // --- Match controls (audit #233) ---
+  // Buttons for the console commands: POST /api/v1/start, /pause, /resume,
+  // /stop. Those endpoints answer only to requests from localhost, so the
+  // page offers them only when it was loaded from a loopback host — a UX
+  // gate, the server-side check stays the only real restriction. Availability
+  // is derived from the phase the server reports; the page never decides
+  // whether a command is legal, the server does, and its refusal is shown.
+  const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+  let commandInFlight = false;
+  let lastPhase = null;
+
+  function pageIsLoopback() {
+    // location.hostname is bracketed for an IPv6 literal URL ("[::1]").
+    return LOOPBACK_HOSTS.indexOf((location.hostname || '').toLowerCase()) !== -1;
+  }
+
+  function updateMatchControls() {
+    const phase = currentPhase();
+    // A phase change makes an earlier refusal message meaningless.
+    if (phase !== lastPhase) controlMsg.textContent = '';
+    lastPhase = phase;
+
+    // start: registration window only; pause/resume: while the round loop is
+    // running; stop: any match that has started, including the finished one
+    // waiting for the operator to stop it.
+    startBtn.disabled = commandInFlight || phase !== 'waiting';
+    const running = phase === 'playing' || phase === 'paused';
+    toggleBtn.disabled = commandInFlight || !running;
+    stopBtn.disabled = commandInFlight || !(running || phase === 'stopped');
+
+    // One button for pause and resume: it shows the glyph of the action it
+    // would send now.
+    const paused = phase === 'paused';
+    toggleBtn.textContent = paused ? '▶' : '⏸';
+    const word = paused ? 'Resume' : 'Pause';
+    toggleBtn.title = word + ' match';
+    toggleBtn.setAttribute('aria-label', word + ' match');
+  }
+
+  function sendCommand(path) {
+    if (commandInFlight) return;
+    commandInFlight = true;
+    controlMsg.textContent = '';
+    updateMatchControls();
+    fetch(path, { method: 'POST' })
+      .then(r => r.json().catch(() => ({})).then(body => ({ ok: r.ok, body: body || {} })))
+      .then(res => {
+        // Console endpoints answer {"status": ...} on success and
+        // {"error": ...} with 403/405/409 on refusal. The new phase itself
+        // arrives over SSE — the server pushes a frame on every phase change.
+        const text = res.body.error || res.body.status || '';
+        if (!res.ok || res.body.error) controlMsg.textContent = text || 'command rejected';
+      })
+      .catch(() => { controlMsg.textContent = 'command failed'; })
+      .finally(() => {
+        commandInFlight = false;
+        updateMatchControls();
+      });
+  }
+
+  startBtn.addEventListener('click', () => sendCommand('/api/v1/start'));
+  toggleBtn.addEventListener('click', () =>
+    sendCommand(currentPhase() === 'paused' ? '/api/v1/resume' : '/api/v1/pause'));
+  stopBtn.addEventListener('click', () => sendCommand('/api/v1/stop'));
 
   function updatePlayersTable() {
     if (!gameState) return;
@@ -569,6 +678,7 @@
 
   function render() {
     updateMatchInfo();
+    updateMatchControls();
     updatePlayersTable();
     updateArrows();
     updateHistory();
@@ -764,6 +874,11 @@
     statusText.textContent = 'Snapshot';
     render();
   } else {
+    // Live mode: offer the match-control buttons only to a page loaded from a
+    // loopback host, because the commands they send are accepted from
+    // localhost only (audit #233). The results snapshot above keeps them
+    // hidden — there is no live server to command.
+    if (pageIsLoopback()) controlsEl.className = 'visible';
     connectSSE();
   }
 })();
