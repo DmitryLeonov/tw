@@ -136,11 +136,7 @@ JoinResponse joinResult;
 try
 {
     var joinPayload = new { name = name };
-    var joinOptions = new System.Text.Json.JsonSerializerOptions
-    {
-        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
-    };
-    var joinJson = System.Text.Json.JsonSerializer.Serialize(joinPayload, joinOptions);
+    var joinJson = System.Text.Json.JsonSerializer.Serialize(joinPayload, Wire.SendOptions);
     var joinContent = new System.Net.Http.StringContent(joinJson, Encoding.UTF8);
     joinContent.Headers.ContentType!.MediaType = "application/json";
 

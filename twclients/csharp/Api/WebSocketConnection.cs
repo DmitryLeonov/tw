@@ -66,18 +66,6 @@ public sealed class WebSocketConnection : IDisposable
     /// </summary>
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(2);
 
-    /// <summary>
-    /// Wire options for outbound frames. The property names of ActionMessage
-    /// are single words, so camelCase and the default policy produce the same
-    /// bytes; the policy is kept because it is what the client has always
-    /// sent and what ActionSerializationTests pins (twclients/AGENTS §19.4 —
-    /// the server parses the action without regard to case).
-    /// </summary>
-    private static readonly JsonSerializerOptions WireOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
-
     private readonly ClientWebSocket _ws;
     private readonly TimeSpan _pingInterval;
     private readonly TimeSpan _pongTimeout;
@@ -136,7 +124,7 @@ public sealed class WebSocketConnection : IDisposable
         var failure = Failure;
         if (failure != null)
             throw new WebSocketException("WebSocket connection is closed", failure);
-        var json = JsonSerializer.Serialize(message, WireOptions);
+        var json = JsonSerializer.Serialize(message, Wire.SendOptions);
         var bytes = Encoding.UTF8.GetBytes(json);
 
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
@@ -248,7 +236,7 @@ public sealed class WebSocketConnection : IDisposable
                     // [JsonPropertyName] but plain camelCase for the rest
                     // (turn, score, energy), so deserializing without the
                     // policy silently leaves those at their default value.
-                    evt = JsonSerializer.Deserialize<ServerEvent>(text, WireOptions);
+                    evt = JsonSerializer.Deserialize<ServerEvent>(text, Wire.ReceiveOptions);
                 }
                 catch (JsonException ex)
                 {

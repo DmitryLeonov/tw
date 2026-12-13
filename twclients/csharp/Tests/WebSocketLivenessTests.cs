@@ -249,12 +249,13 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// The pump must decode server frames with the same wire options the writer
-    /// uses. The server's JSON spells most keys in lower case (turn, score,
-    /// energy), which the models only match through the camelCase naming policy:
-    /// deserializing without it binds the [JsonPropertyName] fields and silently
-    /// leaves every number at 0 — a client that sees turn 0 forever and never
-    /// plays again (§4 — identical treatment of one Observation in all clients).
+    /// The pump must decode server frames with the production receive options
+    /// (Wire.ReceiveOptions). The server's JSON spells most keys in lower case
+    /// (turn, score, energy), which the un-attributed model properties only
+    /// match through case-insensitive matching: deserializing without it binds
+    /// the [JsonPropertyName] fields and silently leaves every number at 0 —
+    /// a client that sees turn 0 forever and never plays again (§4 — identical
+    /// treatment of one Observation in all clients).
     /// </summary>
     [Fact]
     public async Task ReadPump_DecodesNumbersWithTheWireOptions()

@@ -69,11 +69,7 @@ public class GameApiClient : IDisposable
             response.EnsureSuccessStatusCode();
 
             var json = await response.Content.ReadAsStringAsync(ct);
-            var options = new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            };
-            return JsonSerializer.Deserialize<Observation>(json, options)
+            return JsonSerializer.Deserialize<Observation>(json, Wire.ReceiveOptions)
                    ?? throw new InvalidOperationException(
                        "Server returned null observation.");
         }
@@ -103,12 +99,8 @@ public class GameApiClient : IDisposable
             response.EnsureSuccessStatusCode();
 
             var json = await response.Content.ReadAsStringAsync(ct);
-            var options = new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            };
             var result = JsonSerializer.Deserialize<
-                Dictionary<string, object>>(json, options)
+                Dictionary<string, object>>(json, Wire.ReceiveOptions)
                 ?? throw new InvalidOperationException(
                     "Server returned null leaderboard.");
             return result;
@@ -132,11 +124,7 @@ public class GameApiClient : IDisposable
         CancellationToken ct)
     {
         var payload = new { name = playerName };
-        var options = new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-        };
-        var json = JsonSerializer.Serialize(payload, options);
+        var json = JsonSerializer.Serialize(payload, Wire.SendOptions);
         var content = new StringContent(json, Encoding.UTF8,
             "application/json");
 
@@ -184,11 +172,7 @@ public class GameApiClient : IDisposable
                 $"join failed with status {statusCode}: {body}");
         }
 
-        var joinOptions = new JsonSerializerOptions
-        {
-            PropertyNameCaseInsensitive = true
-        };
-        return JsonSerializer.Deserialize<JoinResponse>(body, joinOptions)
+        return JsonSerializer.Deserialize<JoinResponse>(body, Wire.ReceiveOptions)
                ?? throw new InvalidOperationException(
                    "Server returned null join response.");
     }

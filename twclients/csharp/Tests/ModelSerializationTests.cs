@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text.Json;
+using TerritoryWars;
 using TerritoryWars.Models;
 using Xunit;
 
@@ -12,24 +13,14 @@ namespace TerritoryWarsClient.Tests;
 /// The game-loop tests feed the mock API hand-written JSON with empty
 /// "cells"/"players" arrays, so nothing pinned that a real observation —
 /// snake_case keys, omitted "owner", omitted "turn", omitted "target" —
-/// decodes into the model properties at all. The options
-/// mirror GameApiClient/GameLoop (PropertyNameCaseInsensitive = true),
-/// because that is what makes the un-attributed properties (Turn, Cells,
-/// Token, Health) match their lowercase wire keys.
+/// decodes into the model properties at all. The tests use the production
+/// Wire.ReceiveOptions/Wire.SendOptions directly, so what is pinned here is
+/// what the client actually parses and sends; ReceiveOptions is what makes
+/// the un-attributed properties (Turn, Cells, Token, Health) match their
+/// lowercase wire keys.
 /// </summary>
 public class ModelSerializationTests
 {
-    private static readonly JsonSerializerOptions WireOptions = new()
-    {
-        PropertyNameCaseInsensitive = true
-    };
-
-    // Same options GameApiClient.SubmitActionAsync uses.
-    private static readonly JsonSerializerOptions SendOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
-
     // A real /api/v1/state body, trimmed but otherwise as the server writes it.
     private const string ObservationJson = """
         {
@@ -58,7 +49,7 @@ public class ModelSerializationTests
     [Fact]
     public void Observation_DecodesServerWireShape()
     {
-        var obs = JsonSerializer.Deserialize<Observation>(ObservationJson, WireOptions);
+        var obs = JsonSerializer.Deserialize<Observation>(ObservationJson, Wire.ReceiveOptions);
 
         Assert.NotNull(obs);
         Assert.Equal("match-1", obs.MatchId);
@@ -92,7 +83,7 @@ public class ModelSerializationTests
         // Go: Owner string `json:"owner,omitempty"` — an unowned cell has no
         // key at all, so the model must not end up null-referenced.
         var cell = JsonSerializer.Deserialize<Cell>(
-            """{"x":0,"y":0,"health":10,"type":"plain"}""", WireOptions);
+            """{"x":0,"y":0,"health":10,"type":"plain"}""", Wire.ReceiveOptions);
 
         Assert.NotNull(cell);
         Assert.Equal("", cell.Owner);
@@ -105,7 +96,7 @@ public class ModelSerializationTests
     {
         // The loop's stop condition depends on this key.
         var obs = JsonSerializer.Deserialize<Observation>(
-            """{"turn":200,"game_over":true,"cells":[],"players":[]}""", WireOptions);
+            """{"turn":200,"game_over":true,"cells":[],"players":[]}""", Wire.ReceiveOptions);
 
         Assert.NotNull(obs);
         Assert.True(obs.GameOver);
@@ -117,7 +108,7 @@ public class ModelSerializationTests
         // api-spec §11 /: "turn" is omitted for turn 0 and a
         // missing key must read as turn 0, not as "no turn information".
         var evt = JsonSerializer.Deserialize<ServerEvent>(
-            """{"type":"ACTION_ACCEPTED","message":"ok"}""", WireOptions);
+            """{"type":"ACTION_ACCEPTED","message":"ok"}""", Wire.ReceiveOptions);
 
         Assert.NotNull(evt);
         Assert.Equal("ACTION_ACCEPTED", evt.Type);
@@ -143,7 +134,7 @@ public class ModelSerializationTests
                  "accepted": false, "reason": "not adjacent"}
               ]
             }
-            """, WireOptions);
+            """, Wire.ReceiveOptions);
 
         Assert.NotNull(evt);
         Assert.Equal(12, evt.Turn);
@@ -164,7 +155,7 @@ public class ModelSerializationTests
     public void JoinResponse_DecodesServerShape()
     {
         var join = JsonSerializer.Deserialize<JoinResponse>(
-            """{"player_id":"p01","token":"a1b2c3","websocket_url":"/ws"}""", WireOptions);
+            """{"player_id":"p01","token":"a1b2c3","websocket_url":"/ws"}""", Wire.ReceiveOptions);
 
         Assert.NotNull(join);
         Assert.Equal("p01", join.PlayerId);
@@ -190,12 +181,12 @@ public class ModelSerializationTests
             }
         };
 
-        var json = JsonSerializer.Serialize(message, SendOptions);
+        var json = JsonSerializer.Serialize(message, Wire.SendOptions);
         // pass carries no keys besides "type" — no phantom target.
         Assert.Contains("""[{"type":"pass"},""", json);
         Assert.Contains("\"target\":{\"x\":6,\"y\":7}", json);
 
-        var back = JsonSerializer.Deserialize<ActionMessage>(json, WireOptions);
+        var back = JsonSerializer.Deserialize<ActionMessage>(json, Wire.ReceiveOptions);
         Assert.NotNull(back);
         Assert.Equal("ACTION", back.Type);
         Assert.Equal(3, back.Turn);
