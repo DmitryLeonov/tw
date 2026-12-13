@@ -47,6 +47,11 @@ type GameConfig struct {
 // disagree (20 vs 30).
 const DefaultMaxPlayers = 30
 
+// maxBoardDim is the upper bound for width/height accepted by LoadConfig.
+// It keeps the largest single WS frame (the full OBSERVATION) inside the
+// smallest client-side read limit — the Python websockets default of 1 MiB.
+const maxBoardDim = 100
+
 // DefaultResultsDir is the results directory used when the configuration does
 // not name one. Results are never optional: every match, including a stopped
 // one, has to leave a record.
@@ -100,6 +105,16 @@ func LoadConfig(path string) (*GameConfig, error) {
 	}
 	if cfg.Height <= 0 {
 		cfg.Height = 40
+	}
+	// Upper bound on the board (AGENTS §10): the full OBSERVATION travels
+	// over WS as one frame, and the smallest client-side read limit is the
+	// Python websockets default max_size = 1 MiB (~133×133 cells). 100×100
+	// keeps the largest snapshot (~0.6 MiB of cells) inside every client's
+	// limit; a larger board is refused at startup rather than silently
+	// breaking clients mid-match.
+	if cfg.Width > maxBoardDim || cfg.Height > maxBoardDim {
+		return nil, fmt.Errorf("width/height must not exceed %d (got %dx%d)",
+			maxBoardDim, cfg.Width, cfg.Height)
 	}
 	if cfg.TurnDelay == "" {
 		cfg.TurnDelay = "15s"

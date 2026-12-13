@@ -102,6 +102,42 @@ func TestLoadConfig_InvalidJSON(t *testing.T) {
 	}
 }
 
+// TestLoadConfig_BoardSizeLimit pins the upper bound on width/height:
+// the full OBSERVATION is one WS frame, and the largest board must stay
+// inside the smallest client-side read limit (Python's 1 MiB default).
+func TestLoadConfig_BoardSizeLimit(t *testing.T) {
+	cases := []struct {
+		name    string
+		json    string
+		wantErr bool
+	}{
+		{"boundary 100x100", `{"width": 100, "height": 100}`, false},
+		{"width over", `{"width": 101, "height": 40}`, true},
+		{"height over", `{"width": 40, "height": 101}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(tc.json), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfig(path)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %s", tc.json)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("boundary board must load: %v", err)
+			}
+			if cfg.Width != 100 || cfg.Height != 100 {
+				t.Errorf("dims = %dx%d, want 100x100", cfg.Width, cfg.Height)
+			}
+		})
+	}
+}
+
 func TestLoadConfig_FileNotFound(t *testing.T) {
 	_, err := LoadConfig("/nonexistent/path/config.json")
 	if err == nil {
