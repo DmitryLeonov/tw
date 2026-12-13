@@ -239,6 +239,13 @@
   #status-dot.connected { background: #4caf50; }
   #status-dot.disconnected { background: #f44336; }
   #status-dot.stale { background: #ff9800; }
+
+  /* Match phase in "Status" — the server classifies it (api-spec §12.2),
+     the page only renders the label and its colour. */
+  #game-status.phase-waiting { color: #ff9800; }
+  #game-status.phase-playing { color: #4caf50; }
+  #game-status.phase-paused  { color: #42a5f5; }
+  #game-status.phase-stopped { color: #9e9e9e; }
 </style>
 </head>
 <body>
@@ -457,13 +464,25 @@
     ctx.restore();
   }
 
+  // Match phase labels. The server classifies the phase and sends it as
+  // state.phase (api-spec §12.2); the page never derives game state itself.
+  // Snapshots recorded before the field existed fall back to game_over.
+  const PHASE_LABELS = {
+    waiting: 'Waiting',
+    playing: 'Playing',
+    paused: 'Paused',
+    stopped: 'Stopped',
+  };
+
   function updateMatchInfo() {
     if (!gameState) return;
     turnNumEl.textContent = gameState.turn;
     playerCountEl.textContent = (gameState.players || []).length;
     const bots = (gameState.bot_players || []).length;
     botCountEl.textContent = bots;
-    gameStatusEl.textContent = gameState.game_over ? 'Game Over' : 'Playing';
+    const phase = gameState.phase || (gameState.game_over ? 'stopped' : 'playing');
+    gameStatusEl.textContent = PHASE_LABELS[phase] || phase;
+    gameStatusEl.className = 'phase-' + phase;
   }
 
   function updatePlayersTable() {

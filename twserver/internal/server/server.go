@@ -86,7 +86,9 @@ func New(e *game.Engine) *Server {
 	rm := NewRoundManager(e, gameStarted)
 	bm := NewBotManager(e, rm, nil)
 	rm.SetBotBookkeeping(bm)
-	v := NewViewer(e, bm)
+	// The coordinator, not the engine, knows whether the match is running
+	// and whether it is paused — the viewer asks it through matchLifecycle.
+	v := NewViewer(e, bm, rm)
 
 	return &Server{
 		engine:         e,
@@ -129,7 +131,7 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 	if d, err := time.ParseDuration(cfg.BotDecisionTimeout); err == nil && d > 0 {
 		bm.SetDecisionTimeout(d)
 	}
-	v := NewViewer(e, bm)
+	v := NewViewer(e, bm, rm)
 	if d, err := time.ParseDuration(cfg.ViewerUpdateInterval); err == nil && d > 0 {
 		v.SetUpdateInterval(d)
 	}
@@ -276,6 +278,10 @@ func (s *Server) StopGame() {
 	s.shutdownCancel = cancel
 	if s.viewer != nil {
 		s.viewer.StartMonitoring(ctx)
+		// The match is gone and registration is open again: tell the page it
+		// is back in the "Waiting" phase instead of leaving the finished
+		// match on screen until the next tick (audit #232).
+		s.viewer.NotifyChange()
 	}
 }
 
@@ -316,11 +322,15 @@ func (s *Server) ResumeHTTP(w http.ResponseWriter, r *http.Request) {
 // Pause stops the event loop from processing actions and advancing turns.
 func (s *Server) Pause() {
 	s.rounds.Pause()
+	// Pause resolves no turn, so the monitoring loop would keep showing the
+	// old phase until the next updateInterval tick (audit #232).
+	s.viewer.NotifyChange()
 }
 
 // Resume unblocks the event loop to resume processing.
 func (s *Server) Resume() {
 	s.rounds.Resume()
+	s.viewer.NotifyChange()
 }
 
 // resetGameStartedLocked performs the channel swap. Callers must hold s.mu.
@@ -413,6 +423,10 @@ func (s *Server) gameHasStartedLocked() bool {
 func (s *Server) StartGame() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Whatever the outcome, the viewer's phase may have changed (waiting →
+	// playing, or the "already running" answer on a finished match), and no
+	// turn has been resolved to wake the monitoring loop (audit #232).
+	defer s.viewer.NotifyChange()
 
 	select {
 	case <-s.gameStarted:

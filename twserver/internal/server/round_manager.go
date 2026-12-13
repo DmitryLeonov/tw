@@ -843,7 +843,11 @@ func (rm *RoundManager) PrintResults() error {
 	// HTML snapshot: the viewer page with the state frozen at save time, so
 	// the finished match can be reviewed later without a running server.
 	// A snapshot failure never invalidates the text record above.
-	state, entries := snapshotStateAndHistory(rm.engine, bots)
+	// The phase is fixed to "stopped" rather than derived: this record only
+	// ever describes a match that has ended — naturally, or because the
+	// operator stopped it — while the coordinator's live flags describe
+	// whatever loop happens to be running at save time.
+	state, entries := snapshotStateAndHistory(rm.engine, bots, PhaseStopped)
 	page, err := renderSnapshotHTML(state, entries)
 	if err != nil {
 		log.Printf("Warning: failed to render results snapshot: %v", err)
@@ -1140,6 +1144,31 @@ func (rm *RoundManager) Ready() <-chan struct{} {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	return rm.ready
+}
+
+// MatchStarted reports whether the event loop has entered the main
+// processing loop, i.e. the match is really running rather than waiting in
+// the registration window. It is the viewer's "Waiting" vs "Playing"
+// discriminator (twserver/AGENTS §9) — a read-only peek at `ready` under
+// mu, the same way SaveResultsOnStop reads it.
+func (rm *RoundManager) MatchStarted() bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	select {
+	case <-rm.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+// MatchPaused reports whether the operator paused the match. Read-only part
+// of the same viewer-facing lifecycle contract; pause stays match-scoped,
+// so this is false again after Restart (audit #82).
+func (rm *RoundManager) MatchPaused() bool {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	return rm.paused
 }
 
 // Reset stops the event loop and restarts it with a fresh context.

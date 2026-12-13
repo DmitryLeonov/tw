@@ -1169,3 +1169,60 @@ resolveEvents:
 		t.Error("p01 never received TURN_RESOLVED for turn 0")
 	}
 }
+
+// TestMatchStarted_MatchPaused: the read-only lifecycle flags the viewer
+// classifies its Status from (audit #232). They must follow the event loop,
+// not the registration window, and pause must stay match-scoped (audit #82).
+func TestMatchStarted_MatchPaused(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  1 * time.Second,
+		Width:      10,
+		Height:     10,
+	})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
+	defer rm.Shutdown()
+
+	if rm.MatchStarted() {
+		t.Error("MatchStarted is true while the registration window is open")
+	}
+	if rm.MatchPaused() {
+		t.Error("MatchPaused is true for a fresh match")
+	}
+
+	close(gameStarted)
+	select {
+	case <-rm.Ready():
+	case <-time.After(3 * time.Second):
+		t.Fatal("event loop never entered the main loop")
+	}
+	if !rm.MatchStarted() {
+		t.Error("MatchStarted is false after the loop entered the match")
+	}
+
+	// A pause pressed inside the match is visible to the viewer.
+	rm.Pause()
+	if !rm.MatchPaused() {
+		t.Error("MatchPaused is false after Pause")
+	}
+	rm.Resume()
+	if rm.MatchPaused() {
+		t.Error("MatchPaused is true after Resume")
+	}
+
+	// Tearing the match down clears the pause and puts the loop back in the
+	// registration window, so the next match does not look already running.
+	rm.Pause()
+	rm.SetGameStarted(make(chan struct{}))
+	rm.Stop()
+	rm.Restart()
+	if rm.MatchPaused() {
+		t.Error("Restart kept a pause from the previous match")
+	}
+	if rm.MatchStarted() {
+		t.Error("MatchStarted is true after Restart with a fresh registration window")
+	}
+}

@@ -79,14 +79,16 @@ func renderSnapshotHTML(state map[string]interface{}, history interface{}) ([]by
 // snapshotStateAndHistory builds the viewer snapshot payload from the live
 // components. Like every other viewer read it only consumes Engine/BotManager
 // state (twserver/AGENTS §9: the visualization never computes game results).
-func snapshotStateAndHistory(engine *game.Engine, bots botBookkeeping) (map[string]interface{}, []BotLogEntry) {
+// The phase is supplied by the caller because the snapshot describes a match
+// that has already ended, not the phase the server happens to be in.
+func snapshotStateAndHistory(engine *game.Engine, bots botBookkeeping, phase MatchPhase) (map[string]interface{}, []BotLogEntry) {
 	var botIDs map[string]bool
 	var entries []BotLogEntry
 	if bots != nil {
 		botIDs = bots.BotIDs()
 		entries = bots.LogEntries()
 	}
-	return buildViewerState(engine, botIDs, entries), entries
+	return buildViewerState(engine, botIDs, entries, phase), entries
 }
 
 // uniqueResultsPath picks results.<stamp>.<ext>; if that name is already

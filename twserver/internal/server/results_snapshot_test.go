@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -179,5 +180,40 @@ func TestRenderSnapshotHTML_ScriptTokensCannotComeFromData(t *testing.T) {
 	}
 	if len(decoded.State.Players) != 1 || decoded.State.Players[0].Name != hostile {
 		t.Errorf("hostile name did not survive the escaping round trip: %+v", decoded.State.Players)
+	}
+}
+
+// TestSnapshotRecordShowsStoppedPhase: the HTML record always describes a
+// match that has ended, so the frozen page must open in the "Stopped" status
+// — deriving the phase from the live coordinator instead would show whatever
+// the server happened to be doing when the file was written (audit #232).
+func TestSnapshotRecordShowsStoppedPhase(t *testing.T) {
+	e := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 1000, TurnDelay: 20 * time.Millisecond, Width: 8, Height: 8})
+	s := New(e)
+	dir := t.TempDir()
+	s.rounds.SetResultsDir(dir)
+	t.Cleanup(s.Shutdown)
+
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := s.StartGame(); !started || err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	for e.Turn() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.StopGame()
+
+	htmls, _ := filepath.Glob(filepath.Join(dir, "results.*.html"))
+	if len(htmls) != 1 {
+		t.Fatalf("expected one HTML snapshot, got %v", htmls)
+	}
+	data, err := os.ReadFile(htmls[0])
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	if !bytes.Contains(data, []byte(`"phase":"stopped"`)) {
+		t.Error("snapshot payload does not carry the stopped phase")
 	}
 }
