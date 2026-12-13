@@ -125,7 +125,9 @@ again).
 
 When the page is opened from `localhost`, `127.0.0.1` or `[::1]`, it also
 shows match-control buttons: one action button — `▶` (start), `⏸` (pause) or
-`⏯` (resume), depending on the current match phase — and a `⏹` (stop) button.
+`⏯` (resume), depending on the current match phase — and a stop button, `⏹`
+while the match runs and `↻` once the match has finished but the operator has
+not closed it yet (pressing it returns the server to the waiting state).
 They send `POST` requests to the existing console endpoints `/api/v1/start`,
 `/api/v1/pause`, `/api/v1/resume` and `/api/v1/stop`, which accept requests
 from localhost only; the server's refusal is printed next to the buttons. In
