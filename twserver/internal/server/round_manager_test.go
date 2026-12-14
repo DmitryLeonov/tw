@@ -864,7 +864,8 @@ func TestRoundManager_ConcurrentControlRace(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	rm.Restart()
 	time.Sleep(100 * time.Millisecond)
-	rm.Reset()
+	rm.Stop()
+	rm.Restart()
 	time.Sleep(50 * time.Millisecond)
 
 	close(stop)

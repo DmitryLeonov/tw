@@ -143,6 +143,14 @@ type RoundManager struct {
 	recordTurnTimer bool
 	turnTimerStops  []bool
 
+	// Test instrumentation: when recordExitDefers is set (before the loop
+	// is started), the loop-exit defers append their names to exitDefers
+	// under rm.mu in execution order: "flag" for the loopRunning clear,
+	// "done" for wg.Done. Tests pin the order — see
+	// TestRun_ClearsLivenessFlagBeforeSignallingExit.
+	recordExitDefers bool
+	exitDefers       []string
+
 	// Test instrumentation: faultBeforeTextWrite, when set before a save,
 	// receives the freshly claimed text file right before its content is
 	// written. Tests use it to force a post-claim write failure (closing
@@ -534,20 +542,36 @@ func (rm *RoundManager) run() {
 	// The loop is the only consumer of actionCh: clear the liveness flag
 	// on every exit path, whatever caused the exit (register refuses
 	// late WS handshakes once it is false; NewRoundManager/Restart set
-	// it before launching this goroutine).
+	// it before launching this goroutine). The clear is redundant on
+	// normal exits (exitLoop already cleared it) and covers a panicking
+	// exit, but it runs unconditionally — so its position below matters.
+	//
+	// Defer order matters (LIFO): BOTH the turn-timer stop and the
+	// loopRunning clear must run BEFORE wg.Done releases wg.Wait.
+	// turnTimer is owned by exactly one run() at a time, and Restart
+	// re-opens registration (loopRunning = true) for the next match right
+	// after that wait: a flag clear landing after wg.Done could close
+	// registration for the whole next match (see
+	// TestRun_ClearsLivenessFlagBeforeSignallingExit). Whatever exit path
+	// the loop takes, the last armed turn timer must be stopped — until
+	// Go 1.23 an unstopped timer stays in the runtime timer heap until it
+	// fires.
+	defer func() {
+		if rm.recordExitDefers {
+			rm.mu.Lock()
+			rm.exitDefers = append(rm.exitDefers, "done")
+			rm.mu.Unlock()
+		}
+		rm.wg.Done()
+	}()
 	defer func() {
 		rm.mu.Lock()
 		rm.loopRunning = false
+		if rm.recordExitDefers {
+			rm.exitDefers = append(rm.exitDefers, "flag")
+		}
 		rm.mu.Unlock()
 	}()
-
-	// Defer order matters (LIFO): the turn timer must be stopped BEFORE
-	// wg.Done releases wg.Wait — Restart/Reset start the next run() right
-	// after that wait, and turnTimer is owned by exactly one run() at a
-	// time. Whatever exit path the loop takes, the last armed turn timer
-	// must be stopped — until Go 1.23 an unstopped timer stays in the
-	// runtime timer heap until it fires.
-	defer rm.wg.Done()
 	defer rm.stopTurnTimer()
 
 	// Track the last resolved turn to avoid re-broadcasting.
@@ -1397,14 +1421,4 @@ func (rm *RoundManager) MatchPaused() bool {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	return rm.paused
-}
-
-// Reset stops the event loop and restarts it with a fresh context.
-// Used by the "stop" command to fully halt turn processing.
-func (rm *RoundManager) Reset() {
-	// Same semantics as Stop+Restart (and reuses them, so the match-scoped
-	// state Restart clears — paused, ready — cannot drift between the two
-	// restart paths).
-	rm.Stop()
-	rm.Restart()
 }
