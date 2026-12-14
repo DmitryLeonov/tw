@@ -239,3 +239,88 @@ class TestSimpleStrategy:
         )
         action = self.strategy.decide(obs)
         assert action.type == "pass"
+
+
+def test_aggressive_does_not_duplicate_simple_target_scanners():
+    """AGENTS §2 п.3 (root): бизнес-логика не дублируется.
+
+    AggressiveStrategy used to carry verbatim copies of SimpleStrategy's
+    attack/expand scanners (only the _neighbors reference differed), so a
+    fix to one scanner silently left the other stale. The shared scanning
+    lives in one module-level implementation; the class helpers delegate.
+    The pin is structural: no method body may be token-identical between
+    the two strategies.
+    """
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(
+        (Path(__file__).resolve().parent.parent / "client" / "strategy.py")
+        .read_text(encoding="utf-8")
+    )
+    class_names = {n.name for n in tree.body if isinstance(n, ast.ClassDef)}
+    bodies: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for item in node.body:
+            if isinstance(item, ast.FunctionDef):
+                key = f"{node.name}.{item.name}"
+                stmts = list(item.body)
+                # Docstrings are documentation, not logic: strip them so a
+                # verbatim copy without a docstring still matches.
+                if (stmts and isinstance(stmts[0], ast.Expr)
+                        and isinstance(stmts[0].value, ast.Constant)
+                        and isinstance(stmts[0].value.value, str)):
+                    stmts = stmts[1:]
+                module = ast.Module(body=stmts, type_ignores=[])
+
+                # The old copies differed only in how they reached the
+                # shared helper (self._neighbors vs SimpleStrategy._neighbors);
+                # normalize class-name receivers to "self" so a verbatim
+                # copy still compares equal.
+                class _Normalize(ast.NodeTransformer):
+                    def visit_Name(self, n):
+                        if n.id in class_names:
+                            n.id = "self"
+                        return n
+
+                module = _Normalize().visit(module)
+                bodies[key] = ast.dump(module)
+    simple = {k.split(".", 1)[1]: v for k, v in bodies.items()
+              if k.startswith("SimpleStrategy.")}
+    aggressive = {k.split(".", 1)[1]: v for k, v in bodies.items()
+                  if k.startswith("AggressiveStrategy.")}
+
+    # A one-line delegation to a shared module-level function is the fix,
+    # not duplication: only multi-statement identical bodies count.
+    module_funcs = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+    def is_delegation(name: str) -> bool:
+        node = next(n for n in tree.body
+                    if isinstance(n, ast.ClassDef) and n.name == "AggressiveStrategy")
+        fn = next(f for f in node.body
+                  if isinstance(f, ast.FunctionDef) and f.name == name)
+        stmts = fn.body
+        if (stmts and isinstance(stmts[0], ast.Expr)
+                and isinstance(stmts[0].value, ast.Constant)
+                and isinstance(stmts[0].value.value, str)):
+            stmts = stmts[1:]
+        if len(stmts) != 1:
+            return False
+        stmt = stmts[0]
+        if isinstance(stmt, ast.Return):
+            expr = stmt.value
+        elif isinstance(stmt, ast.Expr):
+            expr = stmt.value
+        else:
+            return False
+        return (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+                and expr.func.id in module_funcs)
+
+    shared = sorted(k for k, v in aggressive.items()
+                    if simple.get(k) == v and not is_delegation(k))
+    assert not shared, (
+        "AggressiveStrategy duplicates SimpleStrategy's implementation of: "
+        f"{', '.join(shared)} — extract the shared logic instead"
+    )
