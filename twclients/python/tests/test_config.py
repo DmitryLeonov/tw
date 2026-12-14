@@ -355,3 +355,41 @@ def test_main_flushes_config_warnings_to_the_log(tmp_path, monkeypatch, caplog):
     with caplog.at_level("WARNING"):
         assert client_main.main() == 0
     assert any("http_timeout" in r.getMessage() for r in caplog.records)
+
+
+# ---: явный --config "" тоже сообщает о ненайденном файле ---
+
+def test_build_config_empty_config_path_warns_and_uses_defaults():
+    """`--config ""`: guard `if args.config:` считал явно переданный пустой
+    путь «флаг не передан» и молча пропускал чтение — ни предупреждения, ни
+    следа в логе. Go (os.Stat("")) и C# (File.Exists) печатают «config file
+    not found — using defaults»; сам Python предупреждает и для пробельного
+    пути. §11.4: отсутствующий config-файл — дефолты + предупреждение."""
+    config = client_main.build_config(_args(config=""))
+    assert config["server"] == "http://127.0.0.1:8080"
+    assert any("not found" in w for w in config["warnings"])
+
+
+def test_load_config_directory_path_is_reported(tmp_path):
+    """Path("") == Path(".") проходил exists() — каталог (и пустой путь как
+    каталог) читался как config-файл. Проверка is_file() относит его к
+    ненайденному файлу: предупреждение вместо молчаливых дефолтов."""
+    warnings: list = []
+    assert client_main.load_config(str(tmp_path), warnings) == {}
+    assert any("not found" in w for w in warnings)
+
+
+# ---: ошибка командной строки — код выхода 1, как у Go и C# ---
+
+def test_parse_args_usage_error_exits_one(capsys):
+    """Неизвестная опция и опция без значения: argparse выходил с кодом 2,
+    тогда как Go (flag.ContinueOnError) и C# (UsageError) — с кодом 1;
+    §13.1.7 запрещает разные коды выхода при одинаковом сценарии."""
+    for argv in (["--bogus"], ["--name"]):
+        try:
+            client_main.parse_args(argv)
+        except SystemExit as exc:
+            assert exc.code == 1, f"{argv}: exit code {exc.code}, want 1"
+        else:
+            raise AssertionError(f"{argv}: usage error must not return")
+    assert "usage:" in capsys.readouterr().err.lower()

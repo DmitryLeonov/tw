@@ -55,7 +55,12 @@ def load_config(path: str, warnings: List[str]) -> Dict[str, Any]:
     (§12). main() flushes the collected list after setup_logging.
     """
     config_path = Path(path)
-    if not config_path.exists():
+    # is_file(), not exists(): Path("") == Path(".") exists as a directory,
+    # so an explicit `--config ""` (or a directory path) passed the old
+    # exists() check and was read as an empty config silently. A path that
+    # is not a regular file is the "missing file" case §11.4 requires to
+    # warn — the same notice Go (os.Stat("")) and C# (File.Exists) print.
+    if not config_path.is_file():
         warnings.append(f"config file {path} not found — using defaults")
         return {}
     # Битый или не-объектный JSON ронял процесс с трейсбеком
@@ -75,9 +80,21 @@ def load_config(path: str, warnings: List[str]) -> Dict[str, Any]:
     return file_config or {}
 
 
+class _UsageExitOneParser(argparse.ArgumentParser):
+    """argparse ends usage errors (unknown option, option without a value)
+    with code 2, while the Go client (flag.ContinueOnError) and the C#
+    client (UsageError) exit 1 — §13.1.7 forbids different exit codes for
+    the same scenario across the three clients. Usage and the message stay
+    on stderr, only the code is normalised."""
+
+    def error(self, message: str) -> None:  # pragma: no cover - argparse hook
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
-    parser = argparse.ArgumentParser(
+    parser = _UsageExitOneParser(
         description="Territory Wars Python Client",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
@@ -201,9 +218,13 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
     config: Dict[str, Any] = dict(defaults)
     warnings: List[str] = []
 
-    if args.config:
-        file_config = load_config(args.config, warnings)
-        config.update(file_config)
+    # No guard on args.config: an explicit `--config ""` used to be
+    # "falsy" and skipped the read entirely — no warning, no trace, while
+    # Go (os.Stat("")) and C# (File.Exists) report the missing file and
+    # Python's own whitespace path warns through load_config. §11.4:
+    # missing config file = defaults + warning, so load_config always runs.
+    file_config = load_config(args.config, warnings)
+    config.update(file_config)
 
     # A whitespace-only CLI value counts as "flag not given" before the
     # merge: C# routes CLI values through WithFallback/IsNullOrWhiteSpace
