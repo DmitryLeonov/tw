@@ -747,7 +747,9 @@ ws://localhost:8080/ws?token=<token>
   `defaultMaxPendingActions` = 8 сообщений. Лишние отклоняются событием
   `ERROR` с текстом `too many pending actions — wait for the current turn to
   resolve` (по одному на каждое лишнее сообщение), соединение при этом не
-  разрывается. Очередь `actionCh` общая (capacity 256), лимит нужен, чтобы
+  разрывается. Очередь `actionCh` общая (ёмкость
+  `max(256, defaultMaxPendingActions × max_players)` — покрывает сумму
+  per-player лимитов всего состава), лимит нужен, чтобы
   один участник не затормозил ходы остальных (`twserver/AGENTS.md` §4, п. 2).
 
 ## 12. Viewer API

@@ -95,7 +95,8 @@ if "!USE_WT!"=="false" if exist "%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe" (
 if "!USE_WT!"=="false" echo NOTE: Windows Terminal wt not found - processes will open in separate console windows.
 
 REM Refuse to run if a server from a previous session is still listening:
-REM the Go server ignores SIGINT/SIGTERM, so closing its window's Ctrl+C won't stop it.
+REM its own console window is interactive, so the server ignores Ctrl+C and
+REM SIGINT by design (twserver/AGENTS §5.5) - taskkill is the way out.
 curl -s -m 2 http://localhost:8080/health >nul 2>&1 && (
     echo ERROR: a server is already listening on :8080 [likely from a previous run].
     echo Stop it first:  taskkill /f /im twserver.exe
@@ -368,8 +369,9 @@ goto :console_loop
 :cmd_quit
 echo Stopping all processes...
 curl -s -m 5 -X POST http://localhost:8080/api/v1/stop >nul 2>&1
-REM Kill the server and all clients we launched. The server ignores SIGTERM
-REM by design and in wt mode we do not own their PIDs, so match command lines.
+REM Kill the server and all clients we launched. Windows has no graceful
+REM signal for the server (its console window is interactive) and in wt mode
+REM we do not own their PIDs, so match command lines.
 REM Patterns contain regex escapes so this PowerShell line cannot match itself.
 powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'bin\\twserver\.exe|twclient\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 echo All processes stopped.

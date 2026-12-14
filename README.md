@@ -42,8 +42,10 @@ stale binaries. Once the server answers `/health`, the viewer is opened in the
 default browser (`http://localhost:8080`); disable this with `--no-browser`.
 If a server from a previous session is still listening on
 :8080, the script exits with an error — stop the old one first
-(`kill -9 $(pgrep -f 'twserver/bin/twserver')`), since the server ignores
-SIGINT/SIGTERM by design.
+(`kill $(pgrep -f 'twserver/bin/twserver')`): a launcher-started server has
+no interactive console, and SIGINT/SIGTERM run its graceful shutdown there
+(while the console is interactive — e.g. the run.cmd server tab — those
+signals are ignored by design, and console `quit` is the way to exit).
 
 On Windows, `run.cmd` does the same and offers the identical numbered menu.
 If Windows Terminal (`wt`) is installed, `run.cmd` reopens itself in a new

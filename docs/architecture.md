@@ -130,7 +130,8 @@ RoundManager — единственный координатор раундов.
 **Правила RoundManager:**
 
 1. Один `run()` goroutine — единственный обработчик действий.
-2. Единая bounded inbound очередь действий (`actionCh`, capacity 256) —
+2. Единая bounded inbound очередь действий (`actionCh`, ёмкость
+   `max(256, defaultMaxPendingActions × max_players)`) —
    WS-хендлер пишет в неё, `run()` читает. Очередь общая, но честность
    обеспечивает per-player лимит необработанных действий
    (`defaultMaxPendingActions` = 8): превышение — действие отклоняется с ERROR,

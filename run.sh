@@ -79,11 +79,14 @@ for arg in "$@"; do
 done
 
 # Refuse to run if a server from a previous session is still listening:
-# the server ignores SIGINT/SIGTERM by design, so Ctrl+C elsewhere won't stop it,
-# and a second instance would silently fail to bind while run.sh drives the old one.
+# a second instance would silently fail to bind while run.sh drives the old
+# one. A server started here is headless (nohup takes stdin from an
+# unreadable file), so SIGINT/SIGTERM run its graceful quit sequence —
+# a plain kill stops it. Only a server with an interactive console ignores
+# those signals (twserver/AGENTS §5.5).
 if curl -s -m 2 http://localhost:8080/health > /dev/null 2>&1; then
   echo "ERROR: a server is already listening on :8080 (likely from a previous run)."
-  echo "Stop it first:   kill -9 \$(pgrep -f 'twserver/bin/twserver')"
+  echo "Stop it first:   kill \$(pgrep -f 'twserver/bin/twserver')"
   exit 1
 fi
 
@@ -330,7 +333,9 @@ while true; do
       for pid in "${SERVER_PIDS[@]}"; do
         kill "$pid" 2>/dev/null
       done
-      # The server ignores SIGTERM by design; make sure it is really gone.
+      # A headless server stops on SIGTERM (the quit sequence); the -9 pass
+      # is only a backstop for a wedged process or one with an interactive
+      # console, where signals are ignored by design.
       sleep 1
       for pid in "${SERVER_PIDS[@]}"; do
         kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
