@@ -144,6 +144,12 @@ def _positive_number(key: str, value: Any, default: float, warnings: List[str],
     usable, as it does through C#'s string-typed configuration stack.
     """
     try:
+        if isinstance(value, bool):
+            # bool is a subclass of int: int(True) == 1 would silently turn
+            # {"http_timeout": true} into a 1 s timeout with no warning,
+            # while Go's decoder and C#'s int.TryParse both reject it to the
+            # default with a warning (§11.4).
+            raise ValueError("bool value for a numeric key")
         if integer and isinstance(value, float):
             # A JSON float never reaches int() as a usable integer here:
             # 2.5 would truncate and 10.0 would smuggle a non-int literal

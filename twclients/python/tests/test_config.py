@@ -85,6 +85,24 @@ def test_build_config_rejects_non_numeric_timeouts(tmp_path):
     assert any("max_retries" in w for w in warnings)
 
 
+def test_build_config_rejects_bool_under_numeric_keys(tmp_path):
+    """bool is a subclass of int in Python: int(True) == 1, so
+    {"http_timeout": true} used to silently become a 1 s timeout and
+    {"max_retries": true} a budget of one — the client dropped on the first
+    connection loss without a single reconnect attempt, with no warning.
+    Go's decoder and C#'s int.TryParse reject the same file to the default
+    with a warning (§11.4, §13.1.7)."""
+    path = tmp_path / "config.json"
+    path.write_text('{"http_timeout": true, "max_retries": false}')
+    config = client_main.build_config(_args(config=str(path)))
+
+    assert config["http_timeout"] == 10
+    assert config["max_retries"] == 10
+    warnings = config["warnings"]
+    assert any("http_timeout" in w for w in warnings)
+    assert any("max_retries" in w for w in warnings)
+
+
 def test_build_config_usable_file_reports_no_warnings(tmp_path):
     """Parity with the Go and C# loaders: every warning names a key the
     file carried but the loader could not use — a complete, valid file

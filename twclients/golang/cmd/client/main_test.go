@@ -297,6 +297,54 @@ func TestRunTypeMismatchedConfigUsesDefaultsAndSaysSo(t *testing.T) {
 	}
 }
 
+// TestRunWhitespaceCLIArgsFallBackToConfigThenDefaults pins §11.4 for the
+// CLI layer: a whitespace-only flag counts as empty and must not reach the
+// game. Python validates string keys after the merge and C# routes CLI
+// values through IsNullOrWhiteSpace, so `--name "   "` starts those clients
+// on the file/default name; a verbatim Go override registered a whitespace
+// name, the server answered 409 "player name is required", and the same
+// command line exited 1 in Go and 0 in the others (§13.1.7). Same for
+// `--server "   "`: it used to build "   /api/v1/join" and die on the
+// transport before any join was attempted.
+func TestRunWhitespaceCLIArgsFallBackToConfigThenDefaults(t *testing.T) {
+	var joined atomic.Value // join request body of the last request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/join" {
+			body, _ := io.ReadAll(r.Body)
+			joined.Store(string(body))
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"match is full"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	// The config file supplies both the name and the server URL, so a
+	// whitespace-only flag must fall back to the file value, not the default.
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"server":"`+srv.URL+`","player_name":"TestBot","http_timeout":5,"log_level":"ERROR","strategy":"simple"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code := run(context.Background(), []string{
+		"--config", path,
+		"--server", "   ",
+		"--name", "   ",
+		"--log-level", "  ",
+	})
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1 from the join rejection", code)
+	}
+	body, ok := joined.Load().(string)
+	if !ok {
+		t.Fatal("the client never reached the join: a whitespace CLI value aborted the startup")
+	}
+	if !strings.Contains(body, `"name":"TestBot"`) {
+		t.Errorf("join payload = %q, want the config name TestBot: a whitespace-only --name must count as empty", body)
+	}
+}
+
 // TestSetupLoggerLevelParity (AGENTS §11): the shared log_level
 // key must accept the same values in Go and Python — DEBUG, INFO, WARN,
 // WARNING, ERROR. The old setupLogger knew only DEBUG/WARN/ERROR, so the

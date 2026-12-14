@@ -59,16 +59,22 @@ func run(ctx context.Context, args []string) int {
 		return 1
 	}
 
-	// Apply command-line overrides.
-	if *server != "" {
-		cfg.Server = *server
+	// Apply command-line overrides. Emptiness is judged trimmed, and a
+	// whitespace-only flag is treated as "flag not given": Python validates
+	// string keys after the merge (_string_value) and C# routes CLI values
+	// through WithFallback/IsNullOrWhiteSpace, so `--name "   "` starts those
+	// clients on the file/default name while a verbatim Go override reached
+	// the server and answered 409 "player name is required" — exit 1 where
+	// the others exit 0 (§11.4, §13.1.7). The value itself is kept as
+	// written, like config.Load's trimmed emptiness test.
+	setIfPresent := func(dst *string, v string) {
+		if strings.TrimSpace(v) != "" {
+			*dst = v
+		}
 	}
-	if *name != "" {
-		cfg.PlayerName = *name
-	}
-	if *logLevel != "" {
-		cfg.LogLevel = strings.ToUpper(*logLevel)
-	}
+	setIfPresent(&cfg.Server, *server)
+	setIfPresent(&cfg.PlayerName, *name)
+	setIfPresent(&cfg.LogLevel, strings.ToUpper(*logLevel))
 
 	// Set up logger.
 	logFile := ""
