@@ -102,7 +102,7 @@ twclients/csharp/
 ├── Program.cs                   # Точка входа
 ├── TerritoryWars.Client.csproj
 ├── Logger.cs                    # Dual writer (Console + file)
-├── Config.cs                    # Разрешение настроек (CLI > env > config.json > defaults)
+├── Config.cs                    # Разрешение настроек (CLI > config.json > defaults)
 ├── Wire.cs                      # Два общих JsonSerializerOptions: отправка и приём
 ├── ShutdownSignals.cs           # SIGTERM → тот же CancellationTokenSource, что Ctrl+C
 ├── Api/GameApiClient.cs         # HTTP API (join / state / leaderboard)
@@ -510,16 +510,21 @@ Python читает тот же файл рядом с собой, что Go и 
 
 CLI-аргументы: `--config`, `--server`, `--name`, `--strategy`.
 
-Env-переменные: `TERRITORYWARS_*` (префикс).
+Переменных окружения клиент не читает (§11.4, решение пользователя от 14.12.2026).
 
 ### 11.4 Приоритет конфигурации
 
-**Правило:** CLI-флаги > env `TERRITORYWARS_*` (только C#) > config.json >
-значения по умолчанию. Env-переопределение читает один C#-клиент
-(`ConfigLoader.LoadSources` добавляет `AddEnvironmentVariables(prefix:
-"TERRITORYWARS_")` после JSON-источника, поэтому env побеждает config.json —
-пин `Load_ReadsTerritoryWarsEnvVarPrefix`); Go и Python переменных окружения
-не читают вовсе.
+**Правило:** CLI-флаги > config.json > значения по умолчанию — один и тот же
+стек у всех трёх клиентов. Переменных окружения клиенты не читают вовсе
+(решение пользователя от 14.12.2026): env-переопределение `TERRITORYWARS_*`
+существовало только в C#-клиенте (`AddEnvironmentVariables(prefix:
+"TERRITORYWARS_")` после JSON-источника) и было убрано ради унификации с Go
+и Python, которые env не читали никогда — сценарий, ради которого читают env
+(контейнеризация, systemd, `PORT` у PaaS), реален для сервера и нереален для
+клиентских процессов на машинах студентов. Пин `Load_IgnoresTerritoryWarsEnvVars`
+требует, чтобы `TERRITORYWARS_*` не влияли ни на значения из файла, ни на
+дефолты. Переменные окружения читает только сервер (`PORT`, `MAX_PLAYERS`,
+`MAX_TURNS`, `TURN_DELAY_SECONDS` — docs/architecture.md §5, twserver/AGENTS §10).
 
 **Правило:** путь из `--config` разрешается относительно **текущего
 каталога** во всех трёх клиентах — у Go (`os.Open`) и Python (`open`) он так
@@ -939,7 +944,9 @@ cd twclients/python && uv run pytest tests/ -v
 - `Tests/ConfigTests.cs` — `ConfigLoader`: значения по умолчанию, чтение config.json,
   отсутствующий JSON-файл → значения по умолчанию (источник регистрируется с
   `optional: true`, тот же фолбэк, что у Go и Python, §11.4)
-  переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные и
+  переопределение CLI-аргументами, переменные окружения не читаются
+  (`Load_IgnoresTerritoryWarsEnvVars` — `TERRITORYWARS_*` не влияют ни на файл,
+  ни на дефолты, §11.4), некорректные и
   неположительные числа → defaults с записью в `ClientConfig.Warnings`
   (печатается после `Logger.Init` строками `[CONFIG] Warning:`, паритет с
   `Config.Warnings` Go и коллектором Python, §11.4), дробные формы `2.5`/`10.0`

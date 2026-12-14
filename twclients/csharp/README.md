@@ -219,16 +219,13 @@ relative path was applied silently.
 
 ### Environment Variables
 
-Configuration values can also be overridden via environment variables. The
-`Microsoft.Extensions.Configuration` prefix is `TERRITORYWARS_` (one underscore).
-Environment variables beat `config.json` but lose to CLI flags (AGENTS §11.4);
-this override exists only in the C# client — Go and Python read no environment
-variables at all:
-
-```bash
-export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"
-export TERRITORYWARS_PLAYERNAME="EnvBot"
-```
+The client reads no environment variables (AGENTS §11.4, user decision of
+14.12.2026). The env-override scenario (containers, systemd, PaaS `PORT`)
+applies to the server, not to student-run client processes, and the Go and
+Python clients never read env — `config.json` and the CLI flags above are
+the only configuration channels. (The server does read `PORT`, `MAX_PLAYERS`,
+`MAX_TURNS` and `TURN_DELAY_SECONDS`; see the root README and
+docs/architecture.md §6.)
 
 ## How to Write Custom Strategies
 
@@ -399,7 +396,7 @@ twclients/csharp/
 ├── config.json
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file
-├── Config.cs                     # Settings resolution (CLI > config/env > defaults)
+├── Config.cs                     # Settings resolution (CLI > config.json > defaults)
 ├── Wire.cs                       # Two shared JsonSerializerOptions: send and receive
 ├── ShutdownSignals.cs            # SIGTERM routes to the same cancellation as Ctrl+C
 ├── Api/

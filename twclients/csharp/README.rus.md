@@ -219,16 +219,12 @@ localhost) `localhost` резолвится сначала в `::1`, и попы
 
 ### Переменные окружения
 
-Значения конфигурации также можно переопределить переменными окружения.
-Префикс `Microsoft.Extensions.Configuration` — `TERRITORYWARS_` (одно подчёркивание).
-Переменные окружения побеждают `config.json`, но уступают CLI-флагам (AGENTS §11.4);
-это переопределение существует только в C#-клиенте — Go и Python переменные
-окружения не читают:
-
-```bash
-export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"
-export TERRITORYWARS_PLAYERNAME="EnvBot"
-```
+Клиент не читает переменные окружения (AGENTS §11.4, решение пользователя от
+14.12.2026). Сценарий env-переопределения (контейнеры, systemd, `PORT` у PaaS)
+реален для сервера, а не для клиентских процессов на машинах студентов, и
+Go/Python-клиенты env не читали никогда — каналы конфигурации только два:
+`config.json` и флаги выше. (Сервер переменные читает: `PORT`, `MAX_PLAYERS`,
+`MAX_TURNS`, `TURN_DELAY_SECONDS` — см. корневой README и docs/architecture.md §6.)
 
 ## Как написать собственную стратегию
 
@@ -398,7 +394,7 @@ twclients/csharp/
 ├── config.json
 ├── Program.cs                    # Точка входа
 ├── Logger.cs                     # Двойной вывод: консоль + файл журнала
-├── Config.cs                     # Разрешение настроек (CLI > config/env > defaults)
+├── Config.cs                     # Разрешение настроек (CLI > config.json > defaults)
 ├── Wire.cs                       # Два общих JsonSerializerOptions: отправка и приём
 ├── ShutdownSignals.cs            # SIGTERM → та же отмена, что и Ctrl+C
 ├── Api/

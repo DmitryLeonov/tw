@@ -409,7 +409,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 - `Strategy/IGameStrategy.cs` — интерфейс стратегии
 - `Strategy/SimpleStrategy.cs` — простая стратегия
 - `Logger.cs` — dual writer (Console + file)
-- `Config.cs` — разрешение настроек (CLI > config.json/env > defaults)
+- `Config.cs` — разрешение настроек (CLI > config.json > defaults)
 - `Wire.cs` — два общих `JsonSerializerOptions`: отправка и приём JSON
 - `ShutdownSignals.cs` — SIGTERM отменяет тот же `CancellationTokenSource`, что и Ctrl+C (§13.1.7)
 
@@ -547,9 +547,11 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 может резолвиться в `[::1]`, и последовательный dial (Python, .NET) зависает
 на IPv6-адресе (см. twclients/AGENTS.md §11).
 
-**Приоритет:** CLI-флаги > env `TERRITORYWARS_*` (только C#) > config.json >
-значения по умолчанию. Env-переопределение реализовано только в C#-клиенте и
-побеждает config.json; Go и Python переменных окружения не читают.
+**Приоритет:** CLI-флаги > config.json > значения по умолчанию — один стек у
+всех трёх клиентов. Переменных окружения клиенты не читают вовсе (решение
+пользователя от 14.12.2026, twclients/AGENTS §11.4): env-переопределение
+`TERRITORYWARS_*` было только в C#-клиенте и убрано ради унификации; env
+читает только сервер (§6).
 
 ## 7. Логирование
 
@@ -672,7 +674,7 @@ cd twclients/csharp && dotnet test Tests/
 | Файл | Что тестирует |
 |------|--------------|
 | `Tests/StrategyTests.cs` | Decide returns valid action type, handles empty cells, attack/expand/fortify/pass, defensive fallback, energy constraints |
-| `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, отсутствующий JSON-файл → defaults (`optional: true`), переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults с записью в `ClientConfig.Warnings` (печатается после `Logger.Init` строками `[CONFIG] Warning:`, паритет с `Config.Warnings` Go, §11.4), дробные `2.5`/`10.0` → defaults (§11.4), исправно читаемый файл не предупреждает вовсе, пустые/пробельные `ServerUrl`/`PlayerName`/`Strategy` в файле → defaults (паритет с Go «applies defaults for empty fields» и Python), а пустое/пробельное значение CLI-аргумента равно непереданному аргументу — сохраняется значение из файла (`Load_EmptyCliArgsFallBackToFileThenDefaults`, §11.4), путь лог-файла от имени игрока; разрешение пути `--config`: относительный путь привязан к текущему каталогу, `LoadSources` отдаёт стек и признак «файл найден» для одного и того же пути, проверка реальным запуском клиента из временного каталога; битый config.json — `[CONFIG] Error loading config: ...` в stderr и код выхода 1 (реальный запуск клиента через хелпер `ClientProcess`); пустой путь `--config ""` не роняет `AddJsonFile("")` — `LoadSources` сворачивает его в «файл не найден», дефолты с предупреждением (`LoadSources_EmptyConfigPathIsTreatedAsMissing` + реальный запуск `ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`, §11.4) |
+| `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, отсутствующий JSON-файл → defaults (`optional: true`), переопределение CLI-аргументами, переменные окружения не читаются (`Load_IgnoresTerritoryWarsEnvVars` — `TERRITORYWARS_*` не влияют ни на файл, ни на дефолты, §11.4), некорректные/неположительные числа → defaults с записью в `ClientConfig.Warnings` (печатается после `Logger.Init` строками `[CONFIG] Warning:`, паритет с `Config.Warnings` Go, §11.4), дробные `2.5`/`10.0` → defaults (§11.4), исправно читаемый файл не предупреждает вовсе, пустые/пробельные `ServerUrl`/`PlayerName`/`Strategy` в файле → defaults (паритет с Go «applies defaults for empty fields» и Python), а пустое/пробельное значение CLI-аргумента равно непереданному аргументу — сохраняется значение из файла (`Load_EmptyCliArgsFallBackToFileThenDefaults`, §11.4), путь лог-файла от имени игрока; разрешение пути `--config`: относительный путь привязан к текущему каталогу, `LoadSources` отдаёт стек и признак «файл найден» для одного и того же пути, проверка реальным запуском клиента из временного каталога; битый config.json — `[CONFIG] Error loading config: ...` в stderr и код выхода 1 (реальный запуск клиента через хелпер `ClientProcess`); пустой путь `--config ""` не роняет `AddJsonFile("")` — `LoadSources` сворачивает его в «файл не найден», дефолты с предупреждением (`LoadSources_EmptyConfigPathIsTreatedAsMissing` + реальный запуск `ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`, §11.4) |
 | `Tests/CliArgumentTests.cs` | Разбор CLI-аргументов: неизвестная опция и опция без значения — usage в stderr и код выхода 1 (реальный запуск клиента через хелпер `ClientProcess`); пустой `--config ""` — предупреждение и старт на дефолтах (`ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`, §11.4) |
 | `Tests/LoggerTests.cs` | `Logger.Init`: недоступный `logs_dir` (каталог логов под regular-файлом) — предупреждение в stderr и работа без файлового лога, без исключения; запись в файл идёт только через защищённый helper, `Logger.Dispose` закрывает писатель под try/catch с предупреждением «closing the log file failed» — ошибка флеша при завершении не превращает штатный выход в краш (`Dispose_ClosesTheFileWriterUnderTheGuard`) |
 | `Tests/JoinTests.cs` | Разбор join-ответов (200/201 → player+token, другие 2xx — 202/204/206 — отказ, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered»); auth — по запросу: POST `/join` не несёт `Authorization` (в том числе после потери токена — прежний отозванный bearer не должен уходить на join), `/state` и `/leaderboard` несут свежий токен из join-ответа |
