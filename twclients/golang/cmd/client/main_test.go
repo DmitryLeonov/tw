@@ -175,7 +175,7 @@ func TestRunExitsOneOnFatalRejoin(t *testing.T) {
 
 // TestRunExitsOneOnUnknownStrategy (parity): a configuration
 // error exits 1 even though the join succeeded.
-// TestRunExitsOneOnUnknownStrategy (#324): an unknown strategy name is a
+// TestRunExitsOneOnUnknownStrategy: an unknown strategy name is a
 // configuration error — exit 1 — and it must be caught before the join:
 // registration cannot be rolled back, so joining first would burn the
 // player name and every later run would hit a fatal 409 "already
@@ -200,7 +200,7 @@ func TestRunExitsOneOnUnknownStrategy(t *testing.T) {
 		t.Errorf("exit code = %d, want 1 for an unknown strategy", code)
 	}
 	if got := joins.Load(); got != 0 {
-		t.Errorf("join calls = %d, want 0: strategy validation must precede registration (#324)", got)
+		t.Errorf("join calls = %d, want 0: strategy validation must precede registration", got)
 	}
 }
 
@@ -246,6 +246,102 @@ func TestRunMissingConfigUsesDefaultsAndSaysSo(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "absent.json") {
 		t.Errorf("warning does not name the file, stdout=%q", string(out))
+	}
+}
+
+// TestRunTypeMismatchedConfigUsesDefaultsAndSaysSo: same startup contract as
+// the missing file above. A syntactically valid file whose numeric key holds
+// a string used to be a fatal "Error loading config" (exit 1) while the C#
+// and Python clients started on the defaults with a warning — one scenario,
+// two exit codes (§13.1.7). Such a key now keeps its default, the client gets
+// as far as the join, and the substitution is logged.
+func TestRunTypeMismatchedConfigUsesDefaultsAndSaysSo(t *testing.T) {
+	var joins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/join" {
+			joins.Add(1)
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"match is full"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"http_timeout": "ten", "max_retries": "many"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	code := run(context.Background(), []string{"--config", path, "--server", srv.URL})
+	os.Stdout = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+
+	if got := joins.Load(); got != 1 {
+		t.Errorf("join calls = %d, want 1: an unusable config value must not abort the startup (stdout=%q)", got, string(out))
+	}
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1 from the join rejection, not from the config", code)
+	}
+	for _, want := range []string{"http_timeout", "max_retries", "not usable"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("the substituted key %q is not reported, stdout=%q", want, string(out))
+		}
+	}
+}
+
+// TestRunWhitespaceCLIArgsFallBackToConfigThenDefaults pins §11.4 for the
+// CLI layer: a whitespace-only flag counts as empty and must not reach the
+// game. Python validates string keys after the merge and C# routes CLI
+// values through IsNullOrWhiteSpace, so `--name "   "` starts those clients
+// on the file/default name; a verbatim Go override registered a whitespace
+// name, the server answered 409 "player name is required", and the same
+// command line exited 1 in Go and 0 in the others (§13.1.7). Same for
+// `--server "   "`: it used to build "   /api/v1/join" and die on the
+// transport before any join was attempted.
+func TestRunWhitespaceCLIArgsFallBackToConfigThenDefaults(t *testing.T) {
+	var joined atomic.Value // join request body of the last request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/join" {
+			body, _ := io.ReadAll(r.Body)
+			joined.Store(string(body))
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":"match is full"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	// The config file supplies both the name and the server URL, so a
+	// whitespace-only flag must fall back to the file value, not the default.
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"server":"`+srv.URL+`","player_name":"TestBot","http_timeout":5,"log_level":"ERROR","strategy":"simple"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code := run(context.Background(), []string{
+		"--config", path,
+		"--server", "   ",
+		"--name", "   ",
+		"--log-level", "  ",
+	})
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1 from the join rejection", code)
+	}
+	body, ok := joined.Load().(string)
+	if !ok {
+		t.Fatal("the client never reached the join: a whitespace CLI value aborted the startup")
+	}
+	if !strings.Contains(body, `"name":"TestBot"`) {
+		t.Errorf("join payload = %q, want the config name TestBot: a whitespace-only --name must count as empty", body)
 	}
 }
 

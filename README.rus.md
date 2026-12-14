@@ -65,7 +65,7 @@ go build -o bin/twserver ./cmd/server/
 # Запуск клиентов в отдельных терминалах
 cd ../twclients/golang && go build -o bin/twclient ./cmd/client/ && ./bin/twclient --name GoClient --config config.json
 cd ../twclients/python && uv run python main.py --name PythonClient --config config.json
-cd ../twclients/csharp && dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name CSharpClient --config config.json --strategy simple
+cd ../twclients/csharp && dotnet publish -c Release && dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name CSharpClient --config config.json --strategy simple
 ```
 
 ## Архитектура
@@ -79,6 +79,8 @@ tw/
 ├── twserver/                 # Go-сервер игры
 │   ├── README.md
 │   ├── README.rus.md
+│   ├── build.sh / build.cmd      # Скрипты сборки
+│   ├── run.sh / run.cmd          # Запуск сервера отдельно
 │   ├── config.json           # Конфиг сервера (боты, лимиты, размер карты)
 │   ├── cmd/server/main.go    # Точка входа
 │   ├── internal/
@@ -91,12 +93,15 @@ tw/
     ├── golang/               # Go-клиент
     │   ├── README.md
     │   ├── README.rus.md
+    │   ├── build.sh / build.cmd  # Скрипты сборки
+    │   ├── run.sh / run.cmd      # Скрипты запуска клиента
     │   ├── cmd/client/main.go
     │   ├── internal/
     │   └── config.json
     ├── python/               # Python-клиент
     │   ├── README.md
     │   ├── README.rus.md
+    │   ├── run.sh / run.cmd      # Скрипты запуска клиента
     │   ├── main.py
     │   ├── client/
     │   │   ├── api.py
@@ -108,6 +113,8 @@ tw/
     └── csharp/               # C#-клиент
         ├── README.md
         ├── README.rus.md
+        ├── build.sh / build.cmd  # Скрипты сборки
+        ├── run.sh / run.cmd      # Скрипты запуска клиента
         ├── Program.cs
         ├── TerritoryWars.Client.csproj
         ├── Api/
@@ -222,6 +229,7 @@ done
 
 # C#
 cd twclients/csharp
+dotnet publish -c Release
 for i in 1 2 3 4 5; do
   dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "CSharpClient$i" --strategy simple &
 done
@@ -238,7 +246,7 @@ done
   2) stop   — остановить игру
   3) pause  — поставить на паузу
   4) resume — продолжить игру
-  5) state  — показать состояние игры
+  5) state  — показать состояние игры (viewer snapshot)
   6) leaderboard — показать таблицу лидеров
   q) quit   — остановить все процессы
 ```
@@ -260,7 +268,7 @@ done
 штатного завершения матча, пока его не закрыли, — `↻`: нажатие возвращает
 сервер в режим ожидания). Они вызывают консольные эндпоинты `/api/v1/start`,
 `/api/v1/pause`, `/api/v1/resume`, `/api/v1/stop` — они принимаются только с
-localhost. В фазе ожидания рядом с каждым подключённым не-ботом в списке
+localhost. В фазе ожидания рядом с каждым зарегистрированным не-ботом в списке
 участников появляется крестик `✕` — `POST /api/v1/remove` для этого клиента:
 он отключает клиента и отменяет его регистрацию; после старта матча сервер
 отказывает (`409`). Удаление также резервирует имя клиента до полного
@@ -340,14 +348,16 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 | Ошибка | Решение |
 |--------|---------|
 | `Connection refused` | Сервер не запущен: `./bin/twserver -config config.json` |
-| `401 Unauthorized` | Токен истёк. Перезапустите клиента. |
+| `401 Unauthorized` | Токен истёк — ничего делать не нужно: клиент сам это замечает, re-join за новым токеном и переподключение WebSocket (twclients/README.md). |
 | `Stale turn` | Клиент слишком медленный. Нормально при нагрузке. |
 | `Not enough energy` | Стратегия пытается действие без энергии. Используйте `pass`. |
 | `Target outside map` | Координаты вне границ. Используйте `% Width` / `% Height` для wrap-around. |
 
 ## Логи
 
-- Сервер: `logs/server.log` (поле `logs_dir` в `config.json`)
+- Сервер: `logs/server.log` (поле `logs_dir` в `config.json`; относительный
+  `logs_dir` разрешается относительно каталога конфиг-файла — api-spec §15, —
+  поэтому со штатным `twserver/config.json` файл лежит в `twserver/logs/server.log`)
 - Клиенты: stdout + log file (`logs_dir/player_name.log`)
 
 Чтобы изменить папку логов, установите `logs_dir` в `config.json`:

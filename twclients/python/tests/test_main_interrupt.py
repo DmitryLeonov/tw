@@ -50,7 +50,7 @@ def test_ctrl_c_on_await_exits_zero(monkeypatch, caplog):
 
 def test_ctrl_c_during_sync_call_exits_zero(monkeypatch):
     """The other half: a KeyboardInterrupt raised inside the coroutine —
-    reachable while the synchronous httpx call runs (§19.9) — is handled
+    reachable while the synchronous httpx call runs (§19.6) — is handled
     by run_game and still returns 0."""
 
     monkeypatch.setattr(
@@ -109,7 +109,7 @@ def test_fatal_rejoin_exits_one(monkeypatch, caplog):
 def test_exhausted_reconnect_budget_exits_zero(monkeypatch):
     """The other side of §13.1.5/§13.1.7: running out of reconnects while the
     server process is gone is the designed stop and gives 0 in all three
-    clients (pinned the Go half)."""
+    clients; the Go half is pinned in main_test.go."""
 
     monkeypatch.setattr(
         GameApiClient,

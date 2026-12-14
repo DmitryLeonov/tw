@@ -66,7 +66,7 @@ func DefaultConfig() *GameConfig {
 	return &GameConfig{
 		Port:                 8080,
 		MaxPlayers:           DefaultMaxPlayers,
-		MaxTurns:             200,
+		MaxTurns:             game.DefaultMaxTurns,
 		Width:                40,
 		Height:               40,
 		TurnDelay:            "15s",
@@ -95,7 +95,7 @@ func LoadConfig(path string) (*GameConfig, error) {
 		cfg.MaxPlayers = DefaultMaxPlayers
 	}
 	if cfg.MaxTurns <= 0 {
-		cfg.MaxTurns = 200
+		cfg.MaxTurns = game.DefaultMaxTurns
 	}
 	if cfg.Width <= 0 {
 		cfg.Width = 40

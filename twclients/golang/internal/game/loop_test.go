@@ -30,7 +30,7 @@ import (
 // while the others were already dead.
 func TestReconnectDelayParity(t *testing.T) {
 	if reconnectDelay != 2*time.Second {
-		t.Errorf("reconnectDelay = %v, want 2s (parity with C#/Python, audit #102)", reconnectDelay)
+		t.Errorf("reconnectDelay = %v, want 2s (parity with C#/Python)", reconnectDelay)
 	}
 }
 
@@ -213,10 +213,10 @@ func TestRejoinUsesSharedHTTPClient(t *testing.T) {
 	body := text[start : start+len(fn)+end]
 
 	if strings.Contains(body, "api.New(") {
-		t.Error("connectOrReconnect constructs a new api.Client per re-join attempt — re-join must reuse the shared client (audit #144)")
+		t.Error("connectOrReconnect constructs a new api.Client per re-join attempt — re-join must reuse the shared client")
 	}
 	if !strings.Contains(body, "l.api.Join(") {
-		t.Error("connectOrReconnect does not re-join through the shared client (l.api.Join) (audit #144)")
+		t.Error("connectOrReconnect does not re-join through the shared client (l.api.Join)")
 	}
 }
 
@@ -579,7 +579,7 @@ func TestSilentEventStreamWithFailingSliceReconnects(t *testing.T) {
 	_ = l.Run(ctx)
 
 	if n := atomic.LoadInt32(&upgrades); n < 2 {
-		t.Errorf("WebSocket connections = %d, want ≥2: a silent stream plus a failing slice must be treated as a lost connection (audit #198)", n)
+		t.Errorf("WebSocket connections = %d, want ≥2: a silent stream plus a failing slice must be treated as a lost connection", n)
 	}
 	if !strings.Contains(logBuf.String(), "event stream silent and state check failed") {
 		t.Errorf("the silent-stream diagnosis is missing:\n%s", logBuf.String())
@@ -687,7 +687,7 @@ func (panickingStrategy) Decide(obs *models.Observation) *models.Action {
 	panic("strategy bug: slice index out of range")
 }
 
-// TestRunSurvivesStrategyPanic (#322): a panic inside Strategy.Decide must
+// TestRunSurvivesStrategyPanic: a panic inside Strategy.Decide must
 // not take the process down — exit 2 is not part of the documented
 // contract (§13.1.7), and dying mid-match leaves the server holding the
 // registration, so a restart with the same name is a fatal 409 until the

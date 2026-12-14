@@ -660,7 +660,7 @@ func TestViewerSPAFallbackCarriesNoCacheHeaders(t *testing.T) {
 			"Expires":       "0",
 		} {
 			if got := resp.Header.Get(h); got != want {
-				t.Errorf("GET %s: %s = %q, want %q (audit #160)", path, h, got, want)
+				t.Errorf("GET %s: %s = %q, want %q", path, h, got, want)
 			}
 		}
 	}

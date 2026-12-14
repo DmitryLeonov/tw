@@ -91,7 +91,7 @@ uv run pytest tests/ -v
 
 ```bash
 # Register and play with default settings
-uv run python main.py --server http://localhost:8080 --name MyBot
+uv run python main.py --server http://127.0.0.1:8080 --name MyBot
 
 # Use a config file
 uv run python main.py --config config.json
@@ -150,11 +150,19 @@ A file that is not valid JSON is handled the same way — warning and defaults.
 This differs from the Go and C# clients on purpose: there a broken config is a
 startup error with exit code 1.
 
+A key whose value cannot be used is not fatal either: that key keeps its
+default, the other keys are still read, and the client logs a warning naming
+the key (once the logger is set up). This covers non-positive (`0`, `-1`) and
+any fractional (`2.5`, `10.0`) values of integer keys, while empty or
+whitespace-only string values (`server`, `player_name`, `strategy`) fall back
+to their defaults. A number written as a string (`"http_timeout": "10"`) is
+read fine — as in C#, and unlike Go, where such a key keeps its default.
+
 Output goes to stdout and, when `logs_dir` is set, to `logs_dir/<player_name>.log`.
 
 Available strategies:
 - **`simple`** — defensive mode when the weakest owned cell has health ≤ 3 (fortify → expand → pass); otherwise attack (cost 2) → expand (cost 1) → fortify (cost 2) → pass
-- **`aggressive`** — always attack (cost 2) when an adjacent enemy exists, then expand, then fortify, then pass; no defensive mode
+- **`aggressive`** — always attack (cost 2) when an adjacent enemy exists, then expand, then fortify only damaged cells (health ≤ 3), then pass; no defensive mode
 
 Note: Python has both `simple` and `aggressive`; the Go and C# clients implement `simple` only.
 
@@ -215,8 +223,8 @@ class MyStrategy(IGameStrategy):
         return Action(type="pass")  # placeholder
 
 async def main() -> None:
-    join = GameApiClient.register("http://localhost:8080", "MyBot")
-    api = GameApiClient(base_url="http://localhost:8080", token=join.token)
+    join = GameApiClient.register("http://127.0.0.1:8080", "MyBot")
+    api = GameApiClient(base_url="http://127.0.0.1:8080", token=join.token)
     loop = GameLoop(api_client=api, strategy=MyStrategy(), max_retries=10)
     try:
         await loop.run()
@@ -232,10 +240,10 @@ asyncio.run(main())
 
 ```python
 # Registration (static method, synchronous HTTP)
-join = GameApiClient.register("http://localhost:8080", "MyBot")
+join = GameApiClient.register("http://127.0.0.1:8080", "MyBot")
 
 # Instance construction
-client = GameApiClient(base_url="http://localhost:8080", token=join.token)
+client = GameApiClient(base_url="http://127.0.0.1:8080", token=join.token)
 
 # Synchronous HTTP methods (httpx.Client)
 obs = client.get_observation()             # GET /api/v1/state
@@ -363,6 +371,7 @@ one, then reconnect.
 ```
 twclients/python/
 ├── README.md
+├── README.rus.md
 ├── pyproject.toml
 ├── config.json
 ├── main.py
@@ -372,6 +381,7 @@ twclients/python/
 │   ├── game_loop.py
 │   ├── models.py
 │   └── strategy.py
+├── run.sh / run.cmd              # Run scripts
 └── tests/
     ├── __init__.py
     ├── test_models.py

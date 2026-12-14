@@ -79,7 +79,7 @@ func waitDone(t *testing.T, done <-chan struct{}) {
 // released the socket, but the two write-error branches only returned. The
 // reader then kept the handler alive until its pong deadline (wsPongWait,
 // 120 s), and during that window the player was still registered with
-// connected: true in the viewer, /api/v1/status and the leaderboard while
+// connected: true in the viewer and the leaderboard while
 // nothing reached them.
 func TestWSWriter_ClosesSocketOnEventWriteError(t *testing.T) {
 	conn := &fakeWSConn{writeErr: errors.New("write failed")}

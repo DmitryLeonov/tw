@@ -68,6 +68,50 @@ func TestLauncherParity_ReadinessAndMenu(t *testing.T) {
 	}
 }
 
+// TestLauncherParity_MenuReportsHttpStatus: the start/stop/pause/resume
+// menu items must report OK/FAIL by the HTTP status code. curl exits 0 on
+// 4xx/5xx too, so run.sh's `curl ... && echo " OK"` printed "OK" right
+// after a 409 "game already started" body, and run.cmd's
+// `curl ... || echo FAIL` printed nothing at all on failure. Both now run
+// the four control POSTs through one helper that captures %{http_code}.
+// The run.cmd quit cleanup is pinned here too: it must stay anchored on the
+// script directory, otherwise one launcher's "q" kills a second checkout's
+// match running in another window.
+func TestLauncherParity_MenuReportsHttpStatus(t *testing.T) {
+	sh := readLauncher(t, "run.sh")
+	cmd := readLauncher(t, "run.cmd")
+
+	for _, endpoint := range []string{"start", "stop", "pause", "resume"} {
+		if !strings.Contains(sh, `api_post "$SERVER_URL/api/v1/`+endpoint+`"`) {
+			t.Errorf("run.sh: menu %s bypasses the status-checking helper", endpoint)
+		}
+		if !strings.Contains(cmd, `call :api_post !SERVER_URL!/api/v1/`+endpoint) {
+			t.Errorf("run.cmd: menu %s bypasses the status-checking helper", endpoint)
+		}
+	}
+	for _, s := range []struct{ name, text string }{{"run.sh", sh}, {"run.cmd", cmd}} {
+		if !strings.Contains(s.text, `%{http_code}`) {
+			t.Errorf("%s: menu helper does not capture the HTTP status", s.name)
+		}
+	}
+	// The old success-by-exit-code pattern must stay gone from executable
+	// lines (the helper's comment may still name it to explain the fix).
+	for _, line := range strings.Split(sh, "\n") {
+		if trimmed := strings.TrimSpace(line); strings.Contains(trimmed, `&& echo " OK"`) && !strings.HasPrefix(trimmed, "#") {
+			t.Errorf(`run.sh: menu still reports success by curl's exit code: %s`, trimmed)
+		}
+	}
+	if !strings.Contains(cmd, "[regex]::Escape('!SCRIPT_DIR!')") {
+		t.Error("run.cmd: quit cleanup is not anchored on the script directory")
+	}
+	// The anchor only works while every launched command line carries an
+	// absolute path under SCRIPT_DIR — the wt tabs must not regress to a
+	// bare relative config.json.
+	if n := strings.Count(cmd, `--config "!CLIENTS_DIR!\`); n < 3 {
+		t.Errorf("run.cmd: %d wt tabs carry an absolute --config path, want 3 (go/python/csharp)", n)
+	}
+}
+
 func readLauncher(t *testing.T, name string) string {
 	t.Helper()
 	// Package dir is twserver/internal/server; the launchers live in the

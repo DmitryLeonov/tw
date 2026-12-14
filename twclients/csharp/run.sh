@@ -10,15 +10,19 @@ cd "$(dirname "$0")"
 echo "=== Starting Territory Wars C# client ==="
 NAME=CSharpClient
 CONFIG=config.json
-STRATEGY=simple
+# Empty by design: the launcher appends --strategy only when the operator
+# passed it. A seeded default was a CLI flag the operator never asked for,
+# and CLI beats config.json (§11.4) — Strategy in the file was silently
+# overridden, unlike the root run.sh which passes only --name/--config.
+STRATEGY=
 
 while [ $# -gt 0 ]; do
     case "$1" in
         # An option needs its value: a bare "shift 2" under set -e dies with
         # bash's "shift count out of range" and never reaches the Usage
         # branch, so "./run.sh --name" gave a raw shell error instead of the
-        # advertised message (audit #308). An empty value is refused too —
-        # run.cmd already does, the launchers must answer alike (#328).
+        # advertised message. An empty value is refused too —
+        # run.cmd already does, the launchers must answer alike.
         --name)
             if [ $# -lt 2 ] || [ -z "$2" ]; then
                 echo "Option --name requires a value" >&2
@@ -48,4 +52,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "$NAME" --config "$CONFIG" --strategy "$STRATEGY"
+ARGS=(--name "$NAME" --config "$CONFIG")
+if [ -n "$STRATEGY" ]; then
+    ARGS+=(--strategy "$STRATEGY")
+fi
+dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll "${ARGS[@]}"

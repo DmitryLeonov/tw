@@ -48,6 +48,7 @@
 ```
 twclients/golang/
 ├── cmd/client/main.go           # Точка входа
+├── cmd/client/main_test.go      # Коды выхода, логгер, config-фолбэки
 ├── internal/api/client.go       # HTTP API (join / state / leaderboard)
 ├── internal/api/ws.go           # WebSocket: read-pump событий + отправка действий
 ├── internal/config/config.go    # Загрузка конфигурации
@@ -55,7 +56,17 @@ twclients/golang/
 ├── internal/models/models.go    # Модели данных
 ├── internal/strategy/strategy.go # Интерфейс Strategy
 ├── internal/strategy/simple.go  # Простая стратегия
+├── internal/api/client_test.go  # join-хендшейк, WS-dial, BuildActionMessage
+├── internal/api/ws_write_test.go # сериализация записей в WS под -race
+├── internal/api/ws_liveness_test.go # keepalive и дедлайн чтения (§13.3)
+├── internal/config/config_test.go
+├── internal/game/loop_test.go   # игровой цикл, реконнект, §13.4
+├── internal/models/models_test.go
+├── internal/strategy/simple_test.go
 ├── config.json
+├── build.sh / build.cmd         # Скрипты сборки
+├── run.sh / run.cmd             # Скрипты запуска
+├── README.md / README.rus.md
 └── go.mod / go.sum
 ```
 
@@ -72,7 +83,10 @@ twclients/python/
 │   └── game_loop.py             # Игровой цикл
 ├── config.json
 ├── pyproject.toml
+├── run.sh / run.cmd             # Скрипты запуска
+├── README.md / README.rus.md
 └── tests/
+    ├── __init__.py
     ├── test_api.py
     ├── test_config.py
     ├── test_models.py
@@ -88,7 +102,7 @@ twclients/csharp/
 ├── Program.cs                   # Точка входа
 ├── TerritoryWars.Client.csproj
 ├── Logger.cs                    # Dual writer (Console + file)
-├── Config.cs                    # Разрешение настроек (CLI > config.json/env > defaults)
+├── Config.cs                    # Разрешение настроек (CLI > config.json > defaults)
 ├── Wire.cs                      # Два общих JsonSerializerOptions: отправка и приём
 ├── ShutdownSignals.cs           # SIGTERM → тот же CancellationTokenSource, что Ctrl+C
 ├── Api/GameApiClient.cs         # HTTP API (join / state / leaderboard)
@@ -221,9 +235,12 @@ twclients/csharp/
      `GET /api/v1/state`.
    - нечитаемый финальный снимок не завершает клиента: цикл продолжает с
      синтетическим маркером `game_over=true` (Go — `models.Observation{GameOver: true}`,
-     C# — пара `(null, true)` и «Final state unavailable» в выводе, Python —
+     C# — `Observation{GameOver = true}` при отсутствии любого наблюдения и
+     пара `(null, true)` при недоступном финальном срезе, «Final state
+     unavailable» в выводе, Python —
      `Observation.final_snapshot()`) и переходит в ожидание следующей игры
-     (§13.4); раньше в Python такой случай означал «стоп» и выходил с кодом 0.
+     (§13.4); раньше в Python такой случай означал «стоп» и выходил с кодом 0,
+     а в C# `GAME_OVER` без единого наблюдения пропускал финальный отчёт.
 
    Это единственные чтения состояния в штатном игровом цикле; опрос состояния
    по таймеру вместо них запрещён.
@@ -474,7 +491,7 @@ Python читает тот же файл рядом с собой, что Go и 
 означает одно и то же: откат на `INFO` с предупреждением в логе, а не молчаливая
 подмена. В Python набор не ограничен argparse — `--log-level debug`
 (регистр) и произвольные значения доходят до `setup_logging`, где и срабатывает
-фолбэк; раньше argparse отсекал их с кодом выхода 2, что расходилось с Go
+фолбэк; раньше argparse отсекал их с кодом выхода 2, что расходилось с Go.
 В C#-клиенте ключа `log_level` нет — его `Logger` пишет
 все сообщения без фильтра по уровню.
 
@@ -493,13 +510,23 @@ Python читает тот же файл рядом с собой, что Go и 
 
 CLI-аргументы: `--config`, `--server`, `--name`, `--strategy`.
 
-Env-переменные: `TERRITORYWARS_*` (префикс).
+Переменных окружения клиент не читает (§11.4, решение пользователя от 14.12.2026).
 
 ### 11.4 Приоритет конфигурации
 
-**Правило:** CLI-флаги > config.json > значения по умолчанию.
+**Правило:** CLI-флаги > config.json > значения по умолчанию — один и тот же
+стек у всех трёх клиентов. Переменных окружения клиенты не читают вовсе
+(решение пользователя от 14.12.2026): env-переопределение `TERRITORYWARS_*`
+существовало только в C#-клиенте (`AddEnvironmentVariables(prefix:
+"TERRITORYWARS_")` после JSON-источника) и было убрано ради унификации с Go
+и Python, которые env не читали никогда — сценарий, ради которого читают env
+(контейнеризация, systemd, `PORT` у PaaS), реален для сервера и нереален для
+клиентских процессов на машинах студентов. Пин `Load_IgnoresTerritoryWarsEnvVars`
+требует, чтобы `TERRITORYWARS_*` не влияли ни на значения из файла, ни на
+дефолты. Переменные окружения читает только сервер (`PORT`, `MAX_PLAYERS`,
+`MAX_TURNS`, `TURN_DELAY_SECONDS` — docs/architecture.md §5, twserver/AGENTS §10).
 
-**Правило :** путь из `--config` разрешается относительно **текущего
+**Правило:** путь из `--config` разрешается относительно **текущего
 каталога** во всех трёх клиентах — у Go (`os.Open`) и Python (`open`) он так
 работает по умолчанию. В C# так было не по умолчанию: `ConfigurationBuilder`
 привязывает относительный путь к `AppContext.BaseDirectory` (куда csproj
@@ -512,11 +539,75 @@ Env-переменные: `TERRITORYWARS_*` (префикс).
 он возвращает и стек источников, и признак «файл найден», — поэтому настройки и
 предупреждение не могут описывать разные файлы.
 
-**Правило :** отсутствующий config-файл — не ошибка (значения по умолчанию +
+**Правило:** отсутствующий config-файл — не ошибка (значения по умолчанию +
 предупреждение), но битый JSON — ошибка запуска: Go и C# печатают
 «Error loading config: ...» в stderr и завершаются с кодом 1. Python
 предупреждает и продолжает на значениях по умолчанию — осознанное отличие:
-фолбэк встроен в `load_config`, а не в точку вызова.
+фолбэк встроен в `load_config`, а не в точку вызова. Пустое значение
+`--config` (`--config ""`) во всех трёх клиентах равно непереданному пути:
+стек строится без файлов, клиент стартует на дефолтах с предупреждением о
+ненайденном файле (`ConfigFileFound=false`), а не падает и не молчит: C#
+раньше получал исключение `AddJsonFile("")` и код выхода 1, Python из-за
+guard'а `if config_path:` молча пропускал чтение. Каталог вместо файла тоже
+не молчаливая подмена: Python проверяет `is_file()` и предупреждает, как Go
+и C# (пины `LoadSources_EmptyConfigPathIsTreatedAsMissing`,
+`ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`,
+`test_build_config_empty_config_path_warns_and_uses_defaults`,
+`test_load_config_directory_path_is_reported`).
+
+**Правило:** значение ключа не своего типа (числовой ключ со строкой, как
+`"http_timeout": "ten"`, или строковый ключ с числом, как `"strategy": 5`)
+ошибкой запуска не является ни у одного клиента: ключ получает значение по
+умолчанию, а подмена отмечается предупреждением. Go ради этого разбирает файл
+по ключам (`map[string]json.RawMessage`) и собирает замечания в
+`Config.Warnings` — их пишет в лог `cmd/client` уже после создания логгера,
+иначе они остались бы только в stderr; C# собирает их в `ClientConfig.Warnings`
+(`ConfigLoader` дополняет их и из `ParsePositiveInt`) и печатает строками
+`[CONFIG] Warning:` после `Logger.Init`; Python копит список в `build_config`
+(`config["warnings"]`) и прогоняет его через логгер сразу после
+`setup_logging` — `build_config` выполняется раньше, и прямое сообщение в
+тот момент дошло бы только до stderr. Прежний Go
+`json.Unmarshal` всего документа в структуру отказывался всего из-за одного
+ключа, и один и тот же файл давал код выхода 1 в Go и 0 в Python и C#, что
+нарушает §13.1.7. Синтаксически битый JSON и документ не-объект остаются
+ошибкой запуска.
+
+**Правило:** числовые ключи (`http_timeout`, `max_retries`) во всех трёх
+привязках целые: Go декодирует их в `int` (encoding/json отвергает и `2.5`,
+и `10.0`), C# читает через `int.TryParse` (тоже отвергает), Python отвергает
+любую float-форму для этих ключей и берёт default с предупреждением. Дробное
+значение дало бы Python иной дедлайн, чем Go и C# на том же файле (§15).
+Целочисленная строка (`"10"`) остаётся годной в Python и C#: конфигурационный
+стек C# строифицирует все значения JSON, различить `10` и `"10"` он не может —
+задокументированное отличие, Go такую строку отвергает как значение не своего
+типа. Неположительное число (`0`, `-1`) откатывается к default с
+предупреждением во всех трёх клиентах — молчаливая подмена дефолтом
+нарушала бы §11.4 («подмена отмечается предупреждением»); JSON `true`/`false`
+под числовым ключом отвергается тоже во всех трёх: Go-декодер и C#
+`int.TryParse` не принимают его нативно, Python требует явной проверки
+`isinstance(value, bool)` — `bool` там подкласс `int`, и `int(True) == 1`
+молча превращал `{"max_retries": true}` в бюджет из одной попытки
+(пин `test_build_config_rejects_bool_under_numeric_keys`).
+
+**Правило:** пробельное значение строкового ключа (`"strategy": "   "`)
+приравнивается к пустому и получает default во всех трёх клиентах: C# через
+`IsNullOrWhiteSpace`, Go через `strings.TrimSpace` в проверке пустоты, Python
+через `.strip()`. Строгое сравнение с `""` в Go/Python давало exit 1 на
+пробельной `strategy` и регистрацию имени из пробелов там, где C# стартовал
+на значениях по умолчанию. Само значение сохраняется как написано — trimmed
+только проверка пустоты; пробельный `logs_dir` сворачивается в пустой
+(консольный режим), каталог из пробелов не создаётся. То же правило действует
+для **CLI-флагов**: пробельный флаг равен непереданному, значение из
+config-файла сохраняется — C# проводит значения флагов через
+`WithFallback`/`IsNullOrWhiteSpace` (запинено
+`Load_EmptyCliArgsFallBackToFileThenDefaults`), Go проверяет пустоту флага
+trimmed, Python пропускает такое значение до слияния. Go раньше подставлял
+флаги дословно уже после `config.Load`, и `--name "   "` регистрировал имя из
+пробелов (409 `player name is required`, exit 1) там, где C#/Python стартовали
+без флага (exit 0); Python же сливал `"   "` и затем скатывался к default,
+теряя годное значение из файла — финальное значение отличалось от C#. Пины
+`TestRunWhitespaceCLIArgsFallBackToConfigThenDefaults` и
+`test_build_config_whitespace_cli_flags_fall_back_to_file`.
 
 ## 12. Логирование
 
@@ -586,7 +677,7 @@ Log file: `logs_dir/player_name.log`.
    тестами во всех трёх клиентах. Пока сервер отвечает, бюджет не тратится:
    ожидание следующей игры (§13.4) не ограничено. Исчерпание бюджета
    реконнектов — штатное завершение: код выхода 0 во всех трёх клиентах,
-   как и при Ctrl+C (§13.1.7; — Go возвращал ошибку и выходил с 1).
+   как и при Ctrl+C (§13.1.7; раньше Go возвращал ошибку и выходил с 1).
 6. Ресурсы прежнего соединения освобождаются до создания нового: C#-клиент
    делает `Abort()` + `Dispose()` предыдущего `ClientWebSocket` в
    `ConnectWebSocketAsync`, иначе каждый реконнект оставляет незакрытый
@@ -641,7 +732,7 @@ Log file: `logs_dir/player_name.log`.
 as ...`, `game already started — new players can join only before the
 start`, `player name "..." was removed by the operator — re-registration
 is closed until the match is restarted` (имя зарезервировано операторским
-удалением `remove` до перезапуска матча — api-spec §17;; см. api-spec §3). Строка `game stopped — restart to play again`
+удалением `remove` до перезапуска матча — api-spec §17; см. api-spec §3). Строка `game stopped — restart to play again`
 по HTTP недостижима (guard сервера перед `Join` отвечает `game already
 started`), строка `registration is closed` — legacy; обе
 клиенты матчат защитно, для совместимости со старыми версиями сервера
@@ -666,9 +757,9 @@ started`), строка `registration is closed` — legacy; обе
 
 | Параметр | Go (`internal/api/ws.go`) | C# (`Api/WebSocketConnection.cs`) | Python (`client/api.py`) |
 |----------|---------------------------|-----------------------------------|--------------------------|
-| ping клиента | `WSPingInterval` = 20 с (свой тиккер) | `KeepAliveInterval` = 20 с | `ping_interval=20` |
-| бюджет pong | `WSPongTimeout` = 10 с | `KeepAliveInterval` + дедлайн чтения | `ping_timeout=10` |
-| дедлайн чтения сокета | `WSPingInterval + WSPongTimeout` = 30 с на каждый `ReadMessage` | `CancelAfter` на каждый `ReceiveAsync` | следует из `ping_timeout`: отсутствие pong валит `recv()` |
+| ping клиента | `WSPingInterval` = 20 с (свой тиккер) | `WsPingInterval` = 20 с (библиотечный `KeepAliveInterval` выставляется из него) | `ping_interval=20` |
+| бюджет pong | `WSPongTimeout` = 10 с | `WsPongTimeout` = 10 с | `ping_timeout=10` |
+| дедлайн чтения сокета | `WSPingInterval + WSPongTimeout` = 30 с на каждый `ReadMessage` | `_readDeadline` = `WsPingInterval + WsPongTimeout` = 30 с, `CancelAfter` на каждый `ReceiveAsync` | следует из `ping_timeout`: отсутствие pong валит `recv()` |
 | закрытие соединения | `Close()`: close-кадр через `WriteControl` с дедлайном `WSPongTimeout` (10 с), затем сокет закрывается без ожидания ответа пира | `CloseAsync()`: `CloseOutputAsync` под `CloseTimeout` = 2 с, ответ пира не ждётся; `Dispose()` close-handshake не делает вовсе | `close()` → `websockets` закрывает соединение с `close_timeout=5` |
 
 - Go отвечает pong через `SetPingHandler`, Go и C# читают события в
@@ -681,8 +772,9 @@ started`), строка `registration is closed` — legacy; обе
 
 **Правило:** Без pong-ответов сервер закроет соединение. Числа keepalive
 одинаковы во всех трёх привязках и запинены тестами
-(`TestKeepaliveBudgetParity`, `KeepaliveAndEventBudgets_AreIdenticalInAllThreeBindings`,
-`TestKeepaliveParity`): полутяжёлое соединение — TCP жив, кадров нет —
+(`TestKeepaliveBudgetParity` — Go,
+`KeepaliveAndEventBudgets_AreIdenticalInAllThreeBindings` — C#,
+pytest-класс `TestKeepaliveParity` — Python): полутяжёлое соединение — TCP жив, кадров нет —
 обязано быть замечено клиентом, а не пережидаться опросом состояния.
 
 Про close-handshake: во всех трёх привязках он ограничен по
@@ -717,7 +809,7 @@ Game over **не завершает клиента**. Все три клиент
 приводить в одно и то же состояние ожидания: клиент, переживший разрыв
 токенов, но увидевший game over раньше, не должен вести себя иначе.
 Бюджет реконнектов — на игру: новая игра начинается со свежим бюджетом.
-Раньше (до) явная ветка game over во всех трёх клиентах
+Раньше явная ветка game over во всех трёх клиентах
 завершала процесс, и перенос между играми случался только случайно —
 через §13.2, когда StopGame инвалидировал токены раньше, чем клиент
 успевал опросить `game_over=true`.
@@ -748,7 +840,7 @@ cd twclients/python && uv run pytest tests/ -v
 Тесты:
 - `test_api.py` — URL construction (http→ws, https→wss, trailing slash, port),
   WS-адрес из поля `websocket_url` join-ответа и его обновление при re-join
-  (§15), маскирование токена в логе handshake (§12)
+  (§15), маскирование токена в логе handshake (§12),
   набор успешных кодов `join` — ровно 200/201, другие 2xx считаются ошибкой
   (§4), `open_timeout` WS-handshake следует за `http_timeout`
   (§13.1.8), сериализация Action/Observation и `pass` без ключа
@@ -765,15 +857,43 @@ cd twclients/python && uv run pytest tests/ -v
   `DefaultConfig()` и C# `optional: true`), приоритет флагов над
   файлом, чтение существующего файла; числовые ключи валидируются — нечисло,
   `0` и отрицательное значение дают default с предупреждением, а не уходят в
-  `httpx`/`websockets` (паритет с Go `config.Load` и C# `ParsePositiveInt`,
+  `httpx`/`websockets` (паритет с поключевым фолбэком Go `config.Load` и C#
+  `ParsePositiveInt`); любая float-форма (`2.5`, `10.0`) для целых ключей
+  тоже отвергается с предупреждением, целочисленная строка `"10"` остаётся
+  годной (§11.4); JSON `true`/`false` под числовым ключом отвергается с
+  предупреждением — без guard'а `isinstance(value, bool)` Python молча делал
+  из `true` единицу (§11.4); строковые ключи с не-строением (`"server": 5`) и
+  пробельные значения (`"strategy": "   "`) получают default — не строка
+  отмечается предупреждением, пустота и пробелы молча (§11.4); пробельное
+  значение CLI-флага (`--name "   "`) равно непереданному флагу и не затирает
+  значение из файла — паритет с C#
+  (`test_build_config_whitespace_cli_flags_fall_back_to_file`, §11.4);
+  предупреждения `build_config` доходят до логгера: `main()` проигрывает
+  собранный список после `setup_logging`
+  (`test_main_flushes_config_warnings_to_the_log`, §11.4/§12);
+  пустое значение `--config` (`--config ""`) — тот же путь, что у
+  ненайденного файла: предупреждение и значения по умолчанию, а не тихий
+  стек без файла (`test_build_config_empty_config_path_warns_and_uses_defaults`
+  — раньше guard `if config_path:` молча пропускал чтение); каталог вместо
+  файла не остаётся молчаливой подменой дефолтами — `load_config` проверяет
+  `is_file()` и сообщает о проблеме чтения (`test_load_config_directory_path_is_reported`,
+  паритет с Go/C#); ошибка разбора argparse (неизвестная опция) — код выхода 1
+  с usage, а не 2: `--log-level` уже выведен из argparse ради фолбэка §11,
+  и коды выхода usage-ошибок выровнены с Go/C#
+  (`test_parse_args_usage_error_exits_one`, §13.1.7).
 - `test_models.py` — serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event),
   хелпер `Observation.final_snapshot` — синтетический снимок с `game_over=true`
   для случая нечитаемого финального состояния (§6.1 п.7);
   у модели нет не-тороидального хелпера смежности — карта заворачивается
   движком, и такой хелпер молча даёт неверных соседей на границе.
-- `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback).
+- `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback);
+  source-hygiene-пин `test_aggressive_does_not_duplicate_simple_target_scanners`:
+  `AggressiveStrategy` не несёт копию сканеров `SimpleStrategy` — общие
+  `_find_attack_target`/`_find_expand_target`/`_neighbors` живут одной
+  реализацией на уровне модуля, классовые хелперы остаются точками
+  расширения и делегируют им (корень AGENTS §2 п.3).
 - `test_main_interrupt.py` — коды выхода `main()` при Ctrl+C и SIGTERM
-  (§13.1.7), фатальном вердикте `join` (код 1
+  (§13.1.7), фатальном вердикте `join` (код 1 —
   `FatalRejoinError`, §13.2) и при исчерпании бюджета реконнектов (код 0) —
   те же коды, что у Go и C#.
 - `test_game_loop.py` — игровой цикл на mock-API: reconnect с re-join под новым
@@ -825,8 +945,17 @@ cd twclients/python && uv run pytest tests/ -v
 - `Tests/ConfigTests.cs` — `ConfigLoader`: значения по умолчанию, чтение config.json,
   отсутствующий JSON-файл → значения по умолчанию (источник регистрируется с
   `optional: true`, тот же фолбэк, что у Go и Python, §11.4)
-  переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные и
-  неположительные числа → defaults, путь лог-файла от имени игрока;
+  переопределение CLI-аргументами, переменные окружения не читаются
+  (`Load_IgnoresTerritoryWarsEnvVars` — `TERRITORYWARS_*` не влияют ни на файл,
+  ни на дефолты, §11.4), некорректные и
+  неположительные числа → defaults с записью в `ClientConfig.Warnings`
+  (печатается после `Logger.Init` строками `[CONFIG] Warning:`, паритет с
+  `Config.Warnings` Go и коллектором Python, §11.4), дробные формы `2.5`/`10.0`
+  → defaults (`int.TryParse`, §11.4), исправно читаемый файл не даёт
+  предупреждений вовсе, пустые и пробельные значения
+  `ServerUrl`/`PlayerName`/`Strategy` в файле и в CLI → defaults (паритет с Go
+  «applies defaults for empty fields» и Python: пустой `strategy` иначе даёт
+  exit 1, пустой `server` ломает Uri, пустое имя — 409); путь лог-файла от имени игрока;
   разрешение пути `--config` (§11.4): относительный путь привязан к
   текущему каталогу, абсолютный остаётся собой, некорректный не роняет клиента,
   `LoadSources` возвращает стек источников и признак «файл найден» для одного и
@@ -837,13 +966,27 @@ cd twclients/python && uv run pytest tests/ -v
   (`[CONFIG] Player: AnchorBot`, без предупреждения), а `ClientProcess_MalformedConfig_ExitsOneWithNotice`
   запускает клиент с битым config.json: предупреждение о ненайденном файле не
   распространяется на непарсящийся JSON — клиент печатает
-  `[CONFIG] Error loading config: ...` и выходит с кодом 1, как Go.
+  `[CONFIG] Error loading config: ...` и выходит с кодом 1, как Go;
+  пустой путь `--config ""` не роняет `AddJsonFile("")` — `LoadSources`
+  сворачивает его в «файл не найден»
+  (`LoadSources_EmptyConfigPathIsTreatedAsMissing`; реальный запуск того же
+  случая пинит `ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults` из
+  `CliArgumentTests.cs` — старт на дефолтах с предупреждением против
+  HttpListener-заглушки, §11.4).
 - `Tests/CliArgumentTests.cs` — разбор командной строки самим бинарником:
   неизвестная опция и опция без значения — сообщение, usage и код выхода 1
   (раньше парсер молча их игнорировал, usage не печатался; Go — exit 1 с usage
-  flag, Python — exit 2 с usage argparse).
+  flag, Python — тоже exit 1 с usage: `_UsageExitOneParser` выровнял коды,
+  argparse-двойка осталась только внутри argparse, §13.1.7). Пустой
+  `--config ""` — предупреждение и старт на дефолтах
+  (`ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`, §11.4).
 - `Tests/LoggerTests.cs` — недоступный путь лога: `Logger.Init` не бросает,
-  предупреждение в stderr, клиент работает только через консоль (§12).
+  предупреждение в stderr, клиент работает только через консоль (§12);
+  запись в файл идёт только через защищённый helper (source-hygiene: ни одного
+  незащищённого `_fileWriter?.WriteLine`), и `Logger.Dispose` закрывает
+  писатель под try/catch с предупреждением «closing the log file failed» —
+  ошибка флеша при завершении не превращает штатный выход в краш
+  (`Dispose_ClosesTheFileWriterUnderTheGuard`).
 - `Tests/JoinTests.cs` — разбор join-ответов (200 и 201 → player+token, другие
   2xx — 202/204/206 — отказ, 409 с телом ошибки сервера, невалидный JSON),
   классификация фатальных ошибок join
@@ -868,7 +1011,7 @@ cd twclients/python && uv run pytest tests/ -v
   выдерживается между попытками — в том числе когда само восстановление
   (WS-хендшей + состояние) успешно, а цикл падает снова: mock обслуживает
   upgrade, стратегия бросает исключение, счётчик handshakes подтверждает, что
-  ветка восстановления проходила не один раз (§13.1.5)
+  ветка восстановления проходила не один раз (§13.1.5);
   §13.4: выживание после game over — re-join после 401 и вторая
   игра (mock считает join-ы и WS-кадры второй игры), ожидание следующей игры
   при `game_over=true` с опросом состояния и финальным лидербордом, остановка
@@ -883,7 +1026,15 @@ cd twclients/python && uv run pytest tests/ -v
   «[GAME] Leaderboard response has no list», а не выдаётся молча пустой
   таблицей, и цикл остаётся в ожидании
   (`PrintFinalLeaderboard_ResponseWithoutList_WarnsAndKeepsWaiting`, паритет
-  с Go `TestPrintFinalStateLeaderboardWithoutList`).
+  с Go `TestPrintFinalStateLeaderboardWithoutList`); бракованная запись в
+  списке (не-объект, не-строковый `player_id`, не-числовой `score`)
+  пропускается или читается через `ValueKind`, таблица продолжается с той же
+  нумерацией, что Go/Python, и ложная «Could not fetch leaderboard» не
+  появляется (`PrintFinalLeaderboard_MalformedEntries_TableContinues`);
+  `GAME_OVER` без единого наблюдения и с недоступным финальным снимком всё
+  равно печатает финальный отчёт на синтезированном `GameOver=true`
+  наблюдении и уходит в ожидание следующей игры
+  (`RunAsync_GameOverWithoutAnySnapshot_StillReportsGameOver`, §6.1 п.7).
 - `Tests/WebSocketLivenessTests.cs` — живость канала состояния (§13.3):
   keepalive-числа и бюджет события совпадают с Go и Python;
   молчаливый пир превращается дедлайном чтения в ошибку соединения (иначе
@@ -913,7 +1064,7 @@ cd twclients/python && uv run pytest tests/ -v
   ограничен `http_timeout` (mock принимает TCP и не отвечает на upgrade —
   клиент обязан отказать ошибкой dial, а не зависнуть навсегда, §13.1.8);
   dial идёт по пути из `websocket_url` join-ответа (mock
-  считает, какой путь запросили), пустое значение → откат на `/ws` (§15,
+  считает, какой путь запросили), пустое значение → откат на `/ws` (§15).
 - `Tests/ActionSerializationTests.cs` — wire-формат `ACTION`: `pass` без ключа
   `target`, целевое действие с `"target":{"x":…,"y":…}` — паритет с
   `omitempty` в Go и опущенным ключом в Python (§15).
@@ -928,11 +1079,14 @@ cd twclients/python && uv run pytest tests/ -v
   (§3), round-trip `ActionMessage` опциями отправки и чтения (§15).
 - `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
   пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
-  `Logger.cs`) и нет `Microsoft.Extensions.Configuration.Binder`
-  (конфиг читается индексатором `IConfiguration`, байндинг не используется,
+  `Logger.cs`), нет `Microsoft.Extensions.Configuration.Binder`
+  (конфиг читается индексатором `IConfiguration`, байндинг не используется)
+  и нет `Microsoft.Extensions.Configuration.EnvironmentVariables` —
+  остатка удалённого env-переопределения (§11.4).
 - `Tests/SignalTests.cs` — SIGTERM отменяет `CancellationTokenSource`
-  вместо убийства процесса дефолтной диспозицией (143) — штатный стоп с
-  кодом 0 (§13.1.7).
+  вместо убийства процесса дефолтной диспозицией (143): сигнал подаётся
+  хост-процессу теста, проверяются отмена токена и выживание процесса;
+  код выхода собранного бинарника этим тестом не проверяется (§13.1.7).
 
 ```bash
 cd twclients/csharp && dotnet build && dotnet test Tests/
@@ -943,20 +1097,35 @@ cd twclients/csharp && dotnet run -- --config config.json
 
 Тесты Go-клиента:
 - `cmd/client/main_test.go` — коды выхода `run(ctx, args)`: 0 при отмене
-  контекста (Ctrl+C — штатная остановка, паритет с Python/C#)
+  контекста (Ctrl+C — штатная остановка, паритет с Python/C#),
   1 при отказе join, неизвестной стратегии и битом config.json (mock-сервер);
   фатальный вердикт re-join (`already registered` после потери соединения)
   даёт код 1, а не 0 — тот же код, что у Python (`FatalRejoinError`) и C#
   (`GameOutcome.Fatal`), mock считает попытки join и подтверждает, что ретраев
-  не было (§13.1.7/§13.2)
+  не было (§13.1.7/§13.2);
   паритет уровней `setupLogger` — общий набор `DEBUG, INFO, WARN, WARNING,
   ERROR` и откат на `INFO` с предупреждением для неизвестного значения
   (§11); отсутствующий config.json — клиент работает на значениях
-  по умолчанию и сообщает о ненайденном файле (§11.4); недоступный путь лога —
+  по умолчанию и сообщает о ненайденном файле (§11.4); значение не своего типа
+  в config.json тоже не останавливает запуск — клиент доходит до join, а
+  подмена каждого такого ключа попадает в лог (§11.4); пробельные значения
+  CLI-флагов (`--name "   "`, `--server "   "`) равны непереданному флагу —
+  берётся значение из файла, паритет с Python/C# (§11.4, §13.1.7); недоступный путь лога —
   предупреждение в stderr (`cannot create log directory` / `cannot open log
   file`) и рабочий логгер без файла, клиент не останавливается (§12).
 - `internal/config/config_test.go` — загрузка конфигурации (значения по
-  умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений).
+  умолчанию, разбор `http_timeout`/`max_retries`, подмена ненулевых значений);
+  значение не своего типа у числового и у строкового ключа — соседние ключи
+  читаются, сам ключ получает default, каждый такой ключ даёт запись в
+  `Config.Warnings`, а файл целиком не отказывается; неположительное число
+  (`0`/`-1`) тоже откатывается к default с предупреждением, дробная форма
+  (`2.5`) отвергается декодом в `int` (§11.4); пробельные строковые значения
+  (`"strategy": "   "`, `"logs_dir": " "`) считаются пустыми и получают
+  default/консольный режим (паритет с C# `IsNullOrWhiteSpace`, §11.4);
+  исправно читаемый файл
+  (с неизвестным ключом) не даёт предупреждений вовсе; битый JSON и документ
+  не-объект по-прежнему ошибка; таблица ключей поключевого разбора совпадает с
+  JSON-тегами структуры.
 - `internal/strategy/simple_test.go` — стратегия `SimpleStrategy`
   (приоритеты attack/expand/fortify/pass, выбор первой найденной цели атаки
   — паритет с серверным `simpleBot` и Python/C# (§18.3),
@@ -1011,7 +1180,7 @@ cd twclients/csharp && dotnet run -- --config config.json
   остановка по бюджету реконнектов во время ожидания; game over, обнаруженный
   HTTP-проверкой внутри `connectOrReconnect` (отказ WS-handshake после
   естественного конца матча), — то же состояние ожидания, а не ошибка
-  реконнекта: бюджет не тратится, `join` не вызывается (§13.2/§13.4,
+  реконнекта: бюджет не тратится, `join` не вызывается (§13.2/§13.4).
 
 ```bash
 cd twclients/golang && go test ./...
@@ -1076,36 +1245,45 @@ join-ответа (api-spec §3), а не из захардкоженного `/
 выводом, устаревший или отсутствующий образ не запускается ни при каких
 условиях.
 
-**Правило :** Лаунчеры — дев-удобство, а не
+**Правило:** Лаунчеры — дев-удобство, а не
 эксплуатационный путь. Эксплуатационный запуск сервера и клиентов —
 прямые команды сборки/запуска из README. Лаунчеры не получают новых
 игровых механизмов; между `run.sh` и `run.cmd` поддерживается паритет
 команд, флагов и поведения запуска.
 
-**Правило :** Набор флагов лаунчера объявляется в его Usage-шапке
+**Правило:** Набор флагов лаунчера объявляется в его Usage-шапке
 и `run.sh`, и `run.cmd` объявляют и разбирают один и тот же набор; неизвестный
 флаг — ошибка с подсказкой Usage, а не тихий пропуск. Полный набор флагов
 самого клиента в лаунчер не добавляется: он описан в README и запускается
 напрямую.
 
-**Правило :** Паритет поведения запуска закреплён тестами
+**Правило:** Паритет поведения запуска закреплён тестами
 `launcher_flags_test.go` и `launcher_parity_test.go`: совпадают наборы флагов,
 бюджет ожидания готовности сервера, таймауты `curl` по каждому эндпоинту,
 pretty-print пунктов меню (`state`/`leaderboard`) и наличие проверки того, что
 сервер пережил запуск. В `run.cmd` такая проверка выполняется через
 `tasklist /FI "IMAGENAME eq twserver.exe"`: у cmd нет PID процесса, запущенного
-через `start`/`wt`.
+через `start`/`wt`. Пункты `start`/`stop`/`pause`/`resume` отчитываются OK/FAIL
+по коду HTTP-ответа (`%{http_code}`), а не по коду выхода curl — curl выходит 0
+и на 4xx/5xx, поэтому тело ошибки сервера печаталось рядом с «OK». Очистка `q`
+в `run.cmd` матчит командные строки, привязанные к каталогу скрипта
+(`[regex]::Escape('!SCRIPT_DIR!')`): без привязки один лаунчер глушит матч
+второго чекаута в другом окне; чтобы фильтр работал, wt-вкладки несут
+абсолютные пути `--config`.
 
 ### 17.2 Windows (run.cmd)
 
 Если установлен Windows Terminal (`wt`), `run.cmd` перезапускает себя в новом
 окне `wt` (`-w new`), а сервер и клиенты открываются в фоновых вкладках этого
-же окна (`wt -w 0 new-tab ...`). Без `wt` каждый процесс запускается через
-`start "Name" /I cmd.exe /c "cd /d dir && command"` в отдельном окне консоли.
+же окна (`wt -w 0 new-tab ...`). Без `wt` сервер запускается напрямую —
+`start "TW Server" /D "<каталог сервера>" bin\twserver.exe -config ...`
+(своего stdin он не теряет: окно сервера интерактивно), а каждый клиент —
+через `start "Name" /I cmd.exe /c "cd /d dir && command"` в отдельном окне
+консоли (`/I` нужен, чтобы `Ctrl+C` не уходил окну лаунчера).
 
 **Правило:** Все три клиента используют одинаковый паттерн запуска на Windows.
 
-**Правило :** В wt-режиме вкладка сервера создаётся сразу
+**Правило:** В wt-режиме вкладка сервера создаётся сразу
 после консольной вкладки (tab 0) и активируется `focus-tab -t 1` после
 старта: оператор видит консоль сервера (промпт game over, приглашение
 `> `) без переключения вкладок. Сервер работает в собственной вкладке с
@@ -1136,13 +1314,25 @@ Enter именно в ней (решение пользователя).
 с подсказкой Usage. Пин: `TestClientLaunchers_FlagsMatchUsage` проходит по
 всем трём каталогам клиентов.
 
+**Правило:** Родной флаг лаунчера — pass-through, а не источник значения:
+`LOGLEVEL`/`STRATEGY` в скриптах пусты по умолчанию, и флаг добавляется к
+командной строке клиента только когда оператор его передал
+(`ARGS+=` в `run.sh`, `EXTRA` в `run.cmd`). Засеянный дефолт (`--log-level INFO`,
+`--strategy simple`) был CLI-флагом, которого оператор не просил, а по §11.4
+CLI побеждает config.json — правка `log_level`/`Strategy` в файле через
+`./run.sh` не применялась, при этом корневой `run.sh` передаёт клиентам только
+`--name`/`--config`, и там файл работал. Пин:
+`TestClientLaunchers_NativeFlagIsPassThroughNotDefault` (bash-половина гоняет
+реальный `run.sh` с echo-стабом клиента, cmd-половина статическая).
+
 **Принятые ограничения запуска (решения пользователя):**
 
-- `run.sh` стартует сервер через `nohup` без перенаправления stdin:
-  консольный цикл сервера делит терминал с меню-циклом скрипта, вывод
-  сервера при этом не виден (`>/dev/null`), Enter может уйти сканеру
-  сервера вместо команды меню (оставлено осознанно
-  в run.cmd серверу соответствует отдельная вкладка).
+- `run.sh` стартует сервер через `nohup` с выводом в `>/dev/null`: вывод
+  сервера в меню не виден, и интерактивной консоли у запускаемого скриптом
+  сервера нет — nohup при терминальном stdin забирает его из нечитаемого
+  файла, сервер замечает EOF и работает headless (на game over матч
+  останавливается сам, twserver/AGENTS §15.5). Оставлено осознанно:
+  в run.cmd серверу соответствует отдельная вкладка с консолью.
 - Меню лаунчеров и `--force-start` обращаются к захардкоженному
   `localhost:8080`, не читая `port` из config.json:
   при другом порте меню и автостарт не работают, сам запуск — да.
@@ -1196,9 +1386,10 @@ HTTP-polling клиентов не обнаруживалось вовсе. По
 
 **Правило:** Все три клиента и серверный `simpleBot` реализуют обе ветки
 одинаково («comparable scores»). Цель атаки — **первая найденная** сканом
-смежных клеток (серверный `simpleBot` берёт `AttackTargets[0]` — «always
-picks the first available target», Python и C# возвращают первого найденного
-соседа-врага); выбор «сабогого» врага — расхождение стратегии. Fortify в обычной ветке укрепляет слабейшую клетку без
+смежных клеток во всех реализациях (серверный `simpleBot` берёт
+`AttackTargets[0]` — «always picks the first available target», Go-клиент —
+`attackTargets[0]`, Python и C# возвращают первого найденного соседа-врага;
+пин `TestDecide_AttacksFirstAdjacentEnemy`, §14.3). Fortify в обычной ветке укрепляет слабейшую клетку без
 дополнительного порога по здоровью. Клиент не должен отправлять действие,
 стоимость которого превышает текущую энергию, — сервер отклонит такое
 действие (ERROR), и ход будет потерян.

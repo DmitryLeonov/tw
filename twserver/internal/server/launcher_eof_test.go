@@ -74,3 +74,40 @@ func firstLines(s string, n int) string {
 	}
 	return strings.Join(parts, "\n")
 }
+
+// TestRunCmd_ConsoleLoopGuardsEOF is the Windows twin of the test above.
+// cmd.exe cannot be executed here, so the guard is pinned statically: after the
+// prompt, a failed read must leave the loop instead of falling through to the
+// "Unknown command" reprint, and the label it jumps to must exist and must not
+// stop anything. Without the guard, set /p leaves CMD_OPT empty at EOF
+// (redirected stdin, CI, pipe) and :console_loop reprints the menu at full CPU
+// forever.
+func TestRunCmd_ConsoleLoopGuardsEOF(t *testing.T) {
+	text := readLauncher(t, "run.cmd")
+
+	prompt := strings.Index(text, "set /p CMD_OPT=")
+	if prompt < 0 {
+		t.Fatal(`run.cmd has no "set /p CMD_OPT=" prompt — test lost its subject`)
+	}
+	window := text[prompt:min(prompt+900, len(text))]
+	if !strings.Contains(window, "if errorlevel 1") {
+		t.Error("run.cmd: the console prompt has no EOF guard after set /p")
+	}
+	if !strings.Contains(window, "goto :console_exit") {
+		t.Error("run.cmd: the console EOF guard does not leave the loop")
+	}
+	label := strings.Index(text, "\n:console_exit")
+	if label < 0 {
+		t.Fatal("run.cmd: no :console_exit label for the EOF path")
+	}
+	block := text[label+1:]
+	if next := strings.Index(block[1:], "\n:"); next >= 0 {
+		block = block[:next+1]
+	}
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "curl ") || strings.HasPrefix(line, "powershell ") {
+			t.Errorf("run.cmd: the EOF path stops processes (%q); run.sh leaves them running", line)
+		}
+	}
+}

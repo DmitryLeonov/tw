@@ -173,6 +173,6 @@ func TestTurnSignal_PairIsAtomic(t *testing.T) {
 		t.Fatal("observers made no progress")
 	}
 	if skews != 0 {
-		t.Errorf("TurnSignal returned an inconsistent (turn, signal) pair in %d of %d observations (audit #40)", skews, checks)
+		t.Errorf("TurnSignal returned an inconsistent (turn, signal) pair in %d of %d observations", skews, checks)
 	}
 }

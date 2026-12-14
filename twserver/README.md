@@ -106,7 +106,8 @@ Supported actions:
 
 The control endpoints (`start`/`stop`/`pause`/`resume`/`remove`) are restricted
 to localhost: requests from any other host get `403 forbidden — console
-commands allowed from localhost only`.
+commands allowed from localhost only` (details — api-spec §1, 403 responses
+in §7–§10 and §17).
 
 ## Viewer
 
@@ -133,7 +134,7 @@ They send `POST` requests to the existing console endpoints `/api/v1/start`,
 `/api/v1/pause`, `/api/v1/resume` and `/api/v1/stop`, which accept requests
 from localhost only; the server's refusal is printed next to the buttons. In
 the saved match record (`results.YYMMDD.HHMMSS.html`) the buttons are hidden.
-While the match waits to start, each connected human client in the player
+While the match waits to start, each registered human client in the player
 legend also gets a `✕` button — `POST /api/v1/remove` for that client: the
 server closes its connection and undoes the registration (the same policy as
 a disconnect before the start). After the match has started the server

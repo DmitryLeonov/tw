@@ -381,6 +381,11 @@ func (v *Viewer) ServeState(w http.ResponseWriter, r *http.Request) {
 }
 
 // ServeEvents serves Server-Sent Events for real-time updates.
+
+// viewerWriteWait bounds a single SSE write (the initial payloads and every
+// event). Package variable so tests can shorten the window.
+var viewerWriteWait = 30 * time.Second
+
 func (v *Viewer) ServeEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -392,19 +397,31 @@ func (v *Viewer) ServeEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	rc := http.NewResponseController(w)
 
-	// Net/http arms the write deadline once per request and
-	// does NOT re-arm it on every flush, so the server-wide WriteTimeout
-	// (>= 60 s, main.go) cut every SSE stream on a schedule — the page
+	// net/http arms the write deadline once per request and does NOT
+	// re-arm it on every flush. The server-wide WriteTimeout (>= 60 s,
+	// main.go) used to cut every SSE stream on a schedule — the page
 	// showed "Disconnected" for the EventSource retry window once a
-	// minute, in any phase. The stream is long-lived by design: clear the
-	// deadline for this response only. The other timeouts keep guarding
-	// every ordinary request, and client death is still detected — the
-	// browser closes the stream itself and r.Context() cancels.
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
-		// A wrapper without deadline support keeps the ordinary timeout:
-		// degraded (periodic reconnect), not broken.
-		log.Printf("viewer SSE: write deadline could not be cleared: %v", err)
+	// minute — and clearing the deadline outright fixed that but let a
+	// peer that stops reading (full receive window, no FIN) block a write
+	// forever: the handler goroutine, the socket and the v.clients entry
+	// leaked, on an endpoint without authentication. Re-arm a bounded
+	// deadline before every write instead: the stream lives as long as
+	// each individual write completes (monitoring ticks guarantee writes
+	// every viewer_update_interval), and a stalled write ends the stream
+	// through the same cleanup path as a disconnect (twserver AGENTS §8).
+	deadlineSupported := true
+	armWriteDeadline := func() {
+		if !deadlineSupported {
+			return
+		}
+		if err := rc.SetWriteDeadline(time.Now().Add(viewerWriteWait)); err != nil {
+			// A wrapper without deadline support keeps the ordinary
+			// timeout: degraded (periodic reconnect), not broken.
+			deadlineSupported = false
+			log.Printf("viewer SSE: write deadline could not be set: %v", err)
+		}
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -421,17 +438,41 @@ func (v *Viewer) ServeEvents(w http.ResponseWriter, r *http.Request) {
 	v.clients[client] = true
 	v.mu.Unlock()
 
+	// unregister is the single teardown path: a client disconnect, a
+	// write error and a stalled write all end the stream the same way.
+	unregister := func() {
+		v.mu.Lock()
+		delete(v.clients, client)
+		v.mu.Unlock()
+		close(client.done)
+	}
+
+	// writeEvent arms the per-write deadline, writes one SSE frame and
+	// flushes. A write error means the peer is gone or stalled.
+	writeEvent := func(format string, args ...any) bool {
+		armWriteDeadline()
+		if _, err := fmt.Fprintf(w, format, args...); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
 	// Send initial state.
 	state := v.viewerState()
 	data, _ := json.Marshal(state)
-	fmt.Fprintf(w, "event: state\ndata: %s\n\n", string(data))
-	flusher.Flush()
+	if !writeEvent("event: state\ndata: %s\n\n", string(data)) {
+		unregister()
+		return
+	}
 
 	// Send initial history.
 	entries := v.botManager.LogEntries()
 	hdata, _ := json.Marshal(entries)
-	fmt.Fprintf(w, "event: history\ndata: %s\n\n", string(hdata))
-	flusher.Flush()
+	if !writeEvent("event: history\ndata: %s\n\n", string(hdata)) {
+		unregister()
+		return
+	}
 
 	// Keep connection open.
 	done := r.Context().Done()
@@ -440,16 +481,18 @@ func (v *Viewer) ServeEvents(w http.ResponseWriter, r *http.Request) {
 		case ev := <-client.events:
 			switch ev.Type {
 			case "state":
-				fmt.Fprintf(w, "event: state\ndata: %s\n\n", ev.Payload)
+				if !writeEvent("event: state\ndata: %s\n\n", ev.Payload) {
+					unregister()
+					return
+				}
 			case "history":
-				fmt.Fprintf(w, "event: history\ndata: %s\n\n", ev.Payload)
+				if !writeEvent("event: history\ndata: %s\n\n", ev.Payload) {
+					unregister()
+					return
+				}
 			}
-			flusher.Flush()
 		case <-done:
-			v.mu.Lock()
-			delete(v.clients, client)
-			v.mu.Unlock()
-			close(client.done)
+			unregister()
 			return
 		}
 	}

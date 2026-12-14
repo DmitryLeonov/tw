@@ -100,7 +100,7 @@ Output: `bin/Release/net10.0/publish/TerritoryWars.Client.dll`
 dotnet run
 
 # Override server URL and player name
-dotnet run -- --server http://localhost:8080 --name MyBot
+dotnet run -- --server http://127.0.0.1:8080 --name MyBot
 
 # Use a specific config file
 dotnet run -- --config config.json
@@ -143,7 +143,7 @@ done
 ### Basic Usage
 
 ```bash
-dotnet run -- --server http://localhost:8080 --name TerritoryBot
+dotnet run -- --server http://127.0.0.1:8080 --name TerritoryBot
 ```
 
 ### With Configuration File
@@ -201,6 +201,15 @@ client keeps the defaults above and writes a `[CONFIG] Warning` line to the log.
 A file that is not valid JSON is a startup error: `[CONFIG] Error loading
 config: ...` goes to stderr and the client exits with code 1, as in the Go client.
 
+A key whose value cannot be used is not fatal: that key keeps its default, the
+other keys are still read, and the client writes a `[CONFIG] Warning` line
+naming the key. This covers non-positive (`0`, `-1`) and fractional (`2.5`,
+`10.0`) numbers, while empty or whitespace-only string values (`ServerUrl`,
+`PlayerName`, `Strategy`) fall back to their defaults. A number written as a
+string (`"HttpTimeoutSeconds": "10"`) is read fine by C# — unlike Go, where
+such a key keeps its default: the .NET configuration stack stores values as
+strings, so it cannot tell `10` from `"10"`.
+
 A relative `--config` path is resolved against the current directory — the same
 anchor the Go and Python clients use. The path is resolved once, so the settings
 and the warning about a missing file always describe the same file: previously
@@ -210,13 +219,13 @@ relative path was applied silently.
 
 ### Environment Variables
 
-Configuration values can also be overridden via environment variables. The
-`Microsoft.Extensions.Configuration` prefix is `TERRITORYWARS_` (one underscore):
-
-```bash
-export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"
-export TERRITORYWARS_PLAYERNAME="EnvBot"
-```
+The client reads no environment variables (AGENTS §11.4, user decision of
+14.12.2026). The env-override scenario (containers, systemd, PaaS `PORT`)
+applies to the server, not to student-run client processes, and the Go and
+Python clients never read env — `config.json` and the CLI flags above are
+the only configuration channels. (The server does read `PORT`, `MAX_PLAYERS`,
+`MAX_TURNS` and `TURN_DELAY_SECONDS`; see the root README and
+docs/architecture.md §6.)
 
 ## How to Write Custom Strategies
 
@@ -328,7 +337,7 @@ dotnet run -- --strategy my_strategy
 The client registers over HTTP before it opens the WebSocket, so a server that
 is not running fails at `join`.
 
-- Verify the server is running: `curl http://localhost:8080/health`
+- Verify the server is running: `curl http://127.0.0.1:8080/health`
 - Check the `ServerUrl` in your config matches the server address.
 - Ensure no firewall is blocking the port.
 
@@ -383,10 +392,11 @@ error NETSDK1004: File not found
 twclients/csharp/
 ├── TerritoryWars.Client.csproj
 ├── README.md
+├── README.rus.md
 ├── config.json
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file
-├── Config.cs                     # Settings resolution (CLI > config/env > defaults)
+├── Config.cs                     # Settings resolution (CLI > config.json > defaults)
 ├── Wire.cs                       # Two shared JsonSerializerOptions: send and receive
 ├── ShutdownSignals.cs            # SIGTERM routes to the same cancellation as Ctrl+C
 ├── Api/

@@ -16,7 +16,7 @@ REM a brand-new wt window ("wt -w new"): that console tab (with the menu) is
 REM created first (tab 0), the server and every client open in further tabs of
 REM the same window, and the SERVER tab (tab 1) is the active one after
 REM startup — the operator sees the game-over prompt there and can press Enter
-REM without switching tabs (decision; the Enter-wait behavior
+REM without switching tabs (deliberate; the Enter-wait behavior
 REM itself is intentional). Inside a terminal tab "wt -w 0" always
 REM addresses the window hosting that tab, which is more reliable than window
 REM names (microsoft/terminal#17799: name lookup can miss and open stray
@@ -38,8 +38,6 @@ if "!SCRIPT_DIR:~-1!"=="\" if not "!SCRIPT_DIR:~-2,1!"==":" set "SCRIPT_DIR=!SCR
 set "SERVER_DIR=%SCRIPT_DIR%\twserver"
 set "SERVER_BIN=%SERVER_DIR%\bin\twserver.exe"
 set "CLIENTS_DIR=%SCRIPT_DIR%\twclients"
-set "LOGS_DIR=%SCRIPT_DIR%\logs"
-if not exist "%LOGS_DIR%" mkdir "%LOGS_DIR%"
 
 set NUM_GO=5
 set NUM_PYTHON=5
@@ -250,24 +248,27 @@ goto :clients_done
 
 :start_clients_wt
 set "WT_TABS="
+REM The --config paths are absolute on purpose: the :cmd_quit cleanup matches
+REM command lines anchored on SCRIPT_DIR (see there), and a tab command line
+REM carrying only "config.json" would be invisible to that filter.
 if "%RUN_GO%"=="true" (
     echo === Starting %NUM_GO% Go clients ===
     for /l %%i in (1,1,%NUM_GO%) do (
-        set "WT_TABS=!WT_TABS! new-tab --title GoClient%%i -d "%CLIENTS_DIR%\golang" cmd /c bin\twclient.exe --name GoClient%%i --config config.json ;"
+        set "WT_TABS=!WT_TABS! new-tab --title GoClient%%i -d "%CLIENTS_DIR%\golang" cmd /c bin\twclient.exe --name GoClient%%i --config "!CLIENTS_DIR!\golang\config.json" ;"
     )
     echo   %NUM_GO% Go client tabs queued
 )
 if "%RUN_PYTHON%"=="true" (
     echo === Starting %NUM_PYTHON% Python clients ===
     for /l %%i in (1,1,%NUM_PYTHON%) do (
-        set "WT_TABS=!WT_TABS! new-tab --title PythonClient%%i -d "%CLIENTS_DIR%\python" cmd /c uv run python main.py --name PythonClient%%i --config config.json ;"
+        set "WT_TABS=!WT_TABS! new-tab --title PythonClient%%i -d "%CLIENTS_DIR%\python" cmd /c uv run python main.py --name PythonClient%%i --config "!CLIENTS_DIR!\python\config.json" ;"
     )
     echo   %NUM_PYTHON% Python client tabs queued
 )
 if "%RUN_CSHARP%"=="true" (
     echo === Starting %NUM_CSHARP% C# clients ===
     for /l %%i in (1,1,%NUM_CSHARP%) do (
-        set "WT_TABS=!WT_TABS! new-tab --title CSharpClient%%i -d "%CLIENTS_DIR%\csharp" cmd /c dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name CSharpClient%%i --config config.json --strategy simple ;"
+        set "WT_TABS=!WT_TABS! new-tab --title CSharpClient%%i -d "%CLIENTS_DIR%\csharp" cmd /c dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name CSharpClient%%i --config "!CLIENTS_DIR!\csharp\config.json" --strategy simple ;"
     )
     echo   %NUM_CSHARP% C# client tabs queued
 )
@@ -322,7 +323,25 @@ echo   6^) leaderboard - show leaderboard
 echo   q^) quit   - stop all processes
 echo.
 set "CMD_OPT="
+REM Reset errorlevel before the prompt: set /p sets 1 only at EOF and does
+REM not clear a leftover value on success. Without this reset, a previous
+REM iteration that failed (state/leaderboard against a dead server) left 1
+REM behind, and a plain Enter then tripped the EOF guard below — the console
+REM announced "stdin closed" and exited exactly when the server was down.
+REM ver >nul is the idiomatic reset; the guard itself stays as is.
+ver >nul
 set /p CMD_OPT=Command [1-6/q]: 
+REM EOF guard (parity with run.sh): with stdin closed (redirected input, CI,
+REM pipe) set /p reads nothing, leaves CMD_OPT empty and reports an error, so
+REM the unknown-command branch below would reprint the menu at full CPU
+REM forever. Empty input plus a failed read means EOF; a plain Enter leaves
+REM errorlevel alone and stays "Unknown command".
+if errorlevel 1 if "!CMD_OPT!"=="" (
+    echo.
+    echo stdin closed - console exiting; server and clients keep running.
+    echo Use 'q' interactively, or POST /api/v1/stop, to stop them.
+    goto :console_exit
+)
 if "!CMD_OPT!"=="1" goto :cmd_start
 if "!CMD_OPT!"=="2" goto :cmd_stop
 if "!CMD_OPT!"=="3" goto :cmd_pause
@@ -336,22 +355,22 @@ goto :console_loop
 
 :cmd_start
 echo Starting game...
-curl -s -m 10 -X POST !SERVER_URL!/api/v1/start || echo  FAIL
+call :api_post !SERVER_URL!/api/v1/start
 goto :console_loop
 
 :cmd_stop
 echo Stopping game...
-curl -s -m 10 -X POST !SERVER_URL!/api/v1/stop || echo  FAIL
+call :api_post !SERVER_URL!/api/v1/stop
 goto :console_loop
 
 :cmd_pause
 echo Pausing game...
-curl -s -m 10 -X POST !SERVER_URL!/api/v1/pause || echo  FAIL
+call :api_post !SERVER_URL!/api/v1/pause
 goto :console_loop
 
 :cmd_resume
 echo Resuming game...
-curl -s -m 10 -X POST !SERVER_URL!/api/v1/resume || echo  FAIL
+call :api_post !SERVER_URL!/api/v1/resume
 goto :console_loop
 
 :cmd_state
@@ -366,15 +385,45 @@ goto :console_loop
 curl -s -m 10 !SERVER_URL!/api/v1/leaderboard | py -3 -m json.tool 2>nul || curl -s -m 10 !SERVER_URL!/api/v1/leaderboard
 goto :console_loop
 
+REM Menu POST helper: report by HTTP status, not by curl's exit code — curl
+REM exits 0 on 4xx/5xx as well, so the old "curl ... || echo FAIL" printed
+REM the error body and stayed silent on success: a 409 "game already
+REM started" looked like OK (run.sh parity: same OK/FAIL by status). The
+REM body stays visible, it carries the server's reason.
+:api_post
+set "HTTP_CODE="
+del "%TEMP%\tw_api_body.tmp" 2>nul
+for /f "usebackq delims=" %%c in (`curl -s -m 10 -X POST -w "%%{http_code}" -o "%TEMP%\tw_api_body.tmp" %1`) do set "HTTP_CODE=%%c"
+type "%TEMP%\tw_api_body.tmp" 2>nul
+if defined HTTP_CODE if "%HTTP_CODE:~0,1%"=="2" (echo  OK& goto :eof)
+if defined HTTP_CODE (echo  FAIL - HTTP %HTTP_CODE%) else (echo  FAIL - server did not answer)
+goto :eof
+
 :cmd_quit
 echo Stopping all processes...
 curl -s -m 5 -X POST http://localhost:8080/api/v1/stop >nul 2>&1
 REM Kill the server and all clients we launched. Windows has no graceful
 REM signal for the server (its console window is interactive) and in wt mode
-REM we do not own their PIDs, so match command lines.
-REM Patterns contain regex escapes so this PowerShell line cannot match itself.
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'bin\\twserver\.exe|twclient\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+REM we do not own their PIDs, so match command lines — but anchored on this
+REM script's directory: an unanchored pattern also killed a second checkout
+REM running its own match in another window. Every launched command line
+REM carries an absolute path under SCRIPT_DIR (server config, client binary
+REM or --config), which is what the anchor matches. Patterns contain regex
+REM escapes so this PowerShell line cannot match itself. The Go alternative
+REM allows up to three characters between twclient.exe and --name: in the
+REM separate-windows mode the process command line carries the quoted
+REM program path ("...\twclient.exe" --name GoClient1), so a strict single
+REM space never matched and 'q' left every Go client connected to the dead
+REM server; in wt mode the path is unquoted and one space is enough.
+powershell -NoProfile -Command "$root=[regex]::Escape('!SCRIPT_DIR!'); Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $root -and $_.CommandLine -match 'twserver\.exe|twclient\.exe.{0,3}--name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 echo All processes stopped.
 REM In wt mode close this console tab too (plain 'exit', not 'exit /b'), so
 REM the whole window goes away; its other tabs already died with processes.
 if defined RUN_IN_WT (exit) else (exit /b 0)
+
+:console_exit
+REM Reached only on EOF: leave the console exactly like run.sh does — the
+REM server and the clients keep running, stopping them stays a deliberate
+REM 'q' or POST /api/v1/stop. In wt mode the console tab was started with
+REM "cmd /k", so the tab remains at its prompt instead of closing.
+exit /b 0

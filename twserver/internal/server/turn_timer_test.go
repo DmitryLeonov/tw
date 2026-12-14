@@ -158,7 +158,7 @@ func TestPause_StopsTurnTimerImmediately(t *testing.T) {
 		t.Fatalf("expected 1 recorded timer stop after Pause, got %d: %v", len(stops), stops)
 	}
 	if !stops[0] {
-		t.Fatal("Pause did not Stop the armed turn timer (audit #39)")
+		t.Fatal("Pause did not Stop the armed turn timer")
 	}
 
 	rm.Resume()

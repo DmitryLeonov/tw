@@ -11,6 +11,61 @@ from .models import Action, Cell, Observation, Point
 logger = logging.getLogger(__name__)
 
 
+# ----------------------------------------------------------------------
+# Shared scanning helpers
+#
+# SimpleStrategy and AggressiveStrategy scan the board the same way; the
+# scans live here once so a fix to one cannot silently leave the other
+# stale (root AGENTS §2 п.3 — не дублируй бизнес-логику). The class
+# helpers below are thin delegations kept as the per-strategy extension
+# points a student can override.
+# ----------------------------------------------------------------------
+
+
+def _neighbors(cell: Cell, width: int = 40, height: int = 40) -> List[Point]:
+    """Return the four cardinal neighbors of a cell (with toroidal wrap-around)."""
+    return [
+        Point((cell.x - 1 + width) % width, cell.y),
+        Point((cell.x + 1 + width) % width, cell.y),
+        Point(cell.x, (cell.y - 1 + height) % height),
+        Point(cell.x, (cell.y + 1 + height) % height),
+    ]
+
+
+def _find_expand_target(
+    observation: Observation, owned: List[Cell]
+) -> Optional[Point]:
+    """Find an adjacent neutral cell to expand into."""
+    cell_set = {(c.x, c.y) for c in owned}
+    for cell in owned:
+        for neighbor in _neighbors(cell, observation.width, observation.height):
+            if (neighbor.x, neighbor.y) in cell_set:
+                continue
+            # Check if neutral (no owner)
+            cell_data = next(
+                (c for c in observation.cells if c.x == neighbor.x and c.y == neighbor.y),
+                None,
+            )
+            if cell_data and cell_data.owner == "":
+                return neighbor
+    return None
+
+
+def _find_attack_target(
+    observation: Observation, owned: List[Cell]
+) -> Optional[Point]:
+    """Find an adjacent enemy cell to attack."""
+    for cell in owned:
+        for neighbor in _neighbors(cell, observation.width, observation.height):
+            cell_data = next(
+                (c for c in observation.cells if c.x == neighbor.x and c.y == neighbor.y),
+                None,
+            )
+            if cell_data and cell_data.owner != "" and cell_data.owner != observation.player_id:
+                return neighbor
+    return None
+
+
 class IGameStrategy(ABC):
     """Abstract base class for game strategies.
 
@@ -100,33 +155,13 @@ class SimpleStrategy(IGameStrategy):
         self, observation: Observation, owned: List[Cell]
     ) -> Optional[Point]:
         """Find an adjacent neutral cell to expand into."""
-        cell_set = {(c.x, c.y) for c in owned}
-        for cell in owned:
-            for neighbor in self._neighbors(cell, observation.width, observation.height):
-                if (neighbor.x, neighbor.y) in cell_set:
-                    continue
-                # Check if neutral (no owner)
-                cell_data = next(
-                    (c for c in observation.cells if c.x == neighbor.x and c.y == neighbor.y),
-                    None,
-                )
-                if cell_data and cell_data.owner == "":
-                    return neighbor
-        return None
+        return _find_expand_target(observation, owned)
 
     def _find_attack_target(
         self, observation: Observation, owned: List[Cell]
     ) -> Optional[Point]:
         """Find an adjacent enemy cell to attack."""
-        for cell in owned:
-            for neighbor in self._neighbors(cell, observation.width, observation.height):
-                cell_data = next(
-                    (c for c in observation.cells if c.x == neighbor.x and c.y == neighbor.y),
-                    None,
-                )
-                if cell_data and cell_data.owner != "" and cell_data.owner != observation.player_id:
-                    return neighbor
-        return None
+        return _find_attack_target(observation, owned)
 
     def _find_fortify_target(
         self, observation: Observation, owned: List[Cell]
@@ -146,12 +181,7 @@ class SimpleStrategy(IGameStrategy):
     @staticmethod
     def _neighbors(cell: Cell, width: int = 40, height: int = 40) -> List[Point]:
         """Return the four cardinal neighbors of a cell (with toroidal wrap-around)."""
-        return [
-            Point((cell.x - 1 + width) % width, cell.y),
-            Point((cell.x + 1 + width) % width, cell.y),
-            Point(cell.x, (cell.y - 1 + height) % height),
-            Point(cell.x, (cell.y + 1 + height) % height),
-        ]
+        return _neighbors(cell, width, height)
 
 
 class AggressiveStrategy(IGameStrategy):
@@ -185,31 +215,12 @@ class AggressiveStrategy(IGameStrategy):
     def _find_attack_target(
         self, observation: Observation, owned: List[Cell]
     ) -> Optional[Point]:
-        for cell in owned:
-            for neighbor in SimpleStrategy._neighbors(cell, observation.width, observation.height):
-                cell_data = next(
-                    (c for c in observation.cells if c.x == neighbor.x and c.y == neighbor.y),
-                    None,
-                )
-                if cell_data and cell_data.owner != "" and cell_data.owner != observation.player_id:
-                    return neighbor
-        return None
+        return _find_attack_target(observation, owned)
 
     def _find_expand_target(
         self, observation: Observation, owned: List[Cell]
     ) -> Optional[Point]:
-        cell_set = {(c.x, c.y) for c in owned}
-        for cell in owned:
-            for neighbor in SimpleStrategy._neighbors(cell, observation.width, observation.height):
-                if (neighbor.x, neighbor.y) in cell_set:
-                    continue
-                cell_data = next(
-                    (c for c in observation.cells if c.x == neighbor.x and c.y == neighbor.y),
-                    None,
-                )
-                if cell_data and cell_data.owner == "":
-                    return neighbor
-        return None
+        return _find_expand_target(observation, owned)
 
     def _find_fortify_target(
         self, observation: Observation, owned: List[Cell]

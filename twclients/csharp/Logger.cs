@@ -57,16 +57,6 @@ public static class Logger
         }
     }
 
-    public static void WriteLine(string format, params object?[] args)
-    {
-        var line = string.Format(format, args);
-        lock (_lock)
-        {
-            Console.WriteLine(line);
-            TryWriteToFile(line);
-        }
-    }
-
     /// <summary>
     /// Extends Init's fallback to failures that appear after startup: a log
     /// write that throws (disk full, file removed, handle invalidated) must
@@ -109,7 +99,22 @@ public static class Logger
     {
         lock (_lock)
         {
-            _fileWriter?.Dispose();
+            if (_fileWriter == null)
+                return;
+            // The guard lives here, not at the call site: StreamWriter.Dispose
+            // flushes, so a handle broken after the last write (disk full,
+            // file removed) throws from Dispose itself. An unhandled throw at
+            // the end of Main would turn a clean exit into a crash and hide
+            // the exit code — the writer is AutoFlush, every line already
+            // reached the file, so this is a warning, not a failure.
+            try
+            {
+                _fileWriter.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Warning: closing the log file failed: {ex.Message}");
+            }
             _fileWriter = null;
         }
     }

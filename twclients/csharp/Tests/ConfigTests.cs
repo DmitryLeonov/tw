@@ -104,6 +104,51 @@ public class ConfigTests
         Assert.Equal("Aggressive", cfg.Strategy);
     }
 
+    // Parity with Go (config.Load "applies defaults for empty fields") and
+    // Python (empty strings from the file fall back to the defaults): a bare
+    // "" in config.json or an empty CLI value must not reach the client.
+    // An empty Strategy used to exit 1 ("Unknown strategy"), an empty
+    // ServerUrl broke the Uri in GameApiClient and an empty PlayerName
+    // registered a 409.
+    [Fact]
+    public void Load_EmptyStringsFallBackToDefaults()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ServerUrl"] = "",
+                ["PlayerName"] = "",
+                ["Strategy"] = "   ",
+            })
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration);
+
+        Assert.Equal("http://127.0.0.1:8080", cfg.ServerUrl);
+        Assert.Equal("StudentBot", cfg.PlayerName);
+        Assert.Equal("Simple", cfg.Strategy);
+    }
+
+    [Fact]
+    public void Load_EmptyCliArgsFallBackToFileThenDefaults()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ServerUrl"] = "http://from-file:8080",
+            })
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration,
+            cliServerUrl: "",
+            cliPlayerName: "   ",
+            cliStrategy: "");
+
+        Assert.Equal("http://from-file:8080", cfg.ServerUrl);
+        Assert.Equal("StudentBot", cfg.PlayerName);
+        Assert.Equal("Simple", cfg.Strategy);
+    }
+
     [Fact]
     public void Load_InvalidOrNonPositiveNumbersFallBackToDefaults()
     {
@@ -119,35 +164,89 @@ public class ConfigTests
 
         Assert.Equal(10, cfg.HttpTimeoutSeconds);
         Assert.Equal(10, cfg.MaxRetries);
+        // The substitution must not be silent (parity with Go's
+        // Config.Warnings and Python's warning in _positive_number).
+        Assert.Equal(2, cfg.Warnings.Count);
+        Assert.Contains(cfg.Warnings, w => w.Contains("HttpTimeoutSeconds"));
+        Assert.Contains(cfg.Warnings, w => w.Contains("MaxRetries"));
     }
 
     [Fact]
-    public void Load_ReadsTerritoryWarsEnvVarPrefix()
+    public void Load_UsableFileReportsNoWarnings()
     {
-        // The env provider strips the prefix and matches the remaining key
-        // case-insensitively, so the variable must be TERRITORYWARS_PlayerName
-        // (TERRITORYWARS_PLAYER_NAME would become the key PLAYER_NAME and not match).
-        const string key = "TERRITORYWARS_PlayerName";
-        Environment.SetEnvironmentVariable(key, "EnvBot");
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["HttpTimeoutSeconds"] = "5",
+                ["MaxRetries"] = "3",
+            })
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration);
+
+        // A file that is read completely must not produce warnings — the
+        // missing-key case is not a substitution either.
+        Assert.Empty(cfg.Warnings);
+    }
+
+    [Fact]
+    public void Load_FractionalNumbersFallBackToDefaults()
+    {
+        // The numeric keys are integers in every binding: Go decodes them
+        // into int (encoding/json rejects 2.5 and 10.0 alike), Python
+        // refuses every float form, so the string-typed JSON stack must
+        // refuse them here too — int.TryParse does.
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["HttpTimeoutSeconds"] = "2.5",
+                ["MaxRetries"] = "10.0",
+            })
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration);
+
+        Assert.Equal(10, cfg.HttpTimeoutSeconds);
+        Assert.Equal(10, cfg.MaxRetries);
+    }
+
+    // AGENTS §11.4 (user decision, 14.12.2026): clients read no environment
+    // variables at all — Go and Python never did, and the env-override
+    // scenario (containerization, systemd) applies to the server, not to the
+    // student-run clients. The production stack from LoadSources must ignore
+    // TERRITORYWARS_*: config.json wins, and keys the file omits keep their
+    // code defaults.
+    [Fact]
+    public void Load_IgnoresTerritoryWarsEnvVars()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "twclient-env-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "config.json");
+        File.WriteAllText(file, "{\"PlayerName\": \"FileBot\", \"MaxRetries\": 7}");
+        const string nameKey = "TERRITORYWARS_PlayerName";
+        const string retriesKey = "TERRITORYWARS_MaxRetries";
+        const string serverKey = "TERRITORYWARS_ServerUrl";
+        Environment.SetEnvironmentVariable(nameKey, "EnvBot");
+        Environment.SetEnvironmentVariable(retriesKey, "3");
+        Environment.SetEnvironmentVariable(serverKey, "http://env.invalid");
         try
         {
-            var configuration = new ConfigurationBuilder()
-                .AddInMemoryCollection(new Dictionary<string, string?>
-                {
-                    ["PlayerName"] = "FileBot",
-                })
-                .AddEnvironmentVariables(prefix: "TERRITORYWARS_")
-                .Build();
+            var sources = ConfigLoader.LoadSources(file);
+            var cfg = ConfigLoader.Load(sources.Configuration);
 
-            var cfg = ConfigLoader.Load(configuration);
-
-            // Env provider is added after the JSON provider, so it wins
-            // over config.json — matching the documented precedence stack.
-            Assert.Equal("EnvBot", cfg.PlayerName);
+            Assert.True(sources.ConfigFileFound);
+            Assert.Equal("FileBot", cfg.PlayerName);
+            Assert.Equal(7, cfg.MaxRetries);
+            // ServerUrl is absent from the file: with an env provider in the
+            // stack this would be the env value, so it pins the absence.
+            Assert.Equal("http://127.0.0.1:8080", cfg.ServerUrl);
         }
         finally
         {
-            Environment.SetEnvironmentVariable(key, null);
+            Environment.SetEnvironmentVariable(nameKey, null);
+            Environment.SetEnvironmentVariable(retriesKey, null);
+            Environment.SetEnvironmentVariable(serverKey, null);
+            Directory.Delete(dir, recursive: true);
         }
     }
 
@@ -345,5 +444,24 @@ public class ConfigTests
     {
         try { Directory.Delete(dir, true); }
         catch (IOException) { /* leftovers in temp are harmless */ }
+    }
+
+    // §11.4: a missing config file is defaults + warning, never a startup
+    // error. An explicit `--config ""` used to die inside AddJsonFile("")
+    // with "File path must be a non-empty string" (exit 1) while
+    // `--config "   "` warned and started on the defaults — one blank path
+    // form crashing, the other warning. LoadSources must treat a blank
+    // path as "no JSON source" so the existing missing-file notice fires.
+    [Fact]
+    public void LoadSources_EmptyConfigPathIsTreatedAsMissing()
+    {
+        var sources = ConfigLoader.LoadSources("");
+        Assert.False(sources.ConfigFileFound);
+        Assert.Null(sources.Configuration["ServerUrl"]);
+
+        // The whitespace form already resolved to a nonexistent path and
+        // warned; pin both blank forms as one behavior.
+        var blank = ConfigLoader.LoadSources("   ");
+        Assert.False(blank.ConfigFileFound);
     }
 }

@@ -125,7 +125,7 @@ def test_reconnect_retries_on_unexpected_join_error():
 
 @pytest.mark.parametrize("marker", _FATAL_JOIN_MARKERS)
 def test_operator_removal_verdict_is_fatal(marker):
-    """AGENTS §13.2,: the server reserves the name of a client
+    """AGENTS §13.2: the server reserves the name of a client
     the operator removed (twserver POST /api/v1/remove) until the match is
     restarted, so its re-join verdict — matched by every marker below —
     ends the client as FatalRejoinError (exit 1), not as a retryable loss."""
@@ -603,7 +603,7 @@ def test_flapping_connection_stops_at_max_reconnects(monkeypatch):
 
 
 def test_flapping_reconnect_pays_the_backoff(monkeypatch):
-    """ (§13.1.5): the pause was charged only after a DISCONNECTED
+    """AGENTS §13.1.5: the pause was charged only after a DISCONNECTED
     result, so a connection that reconnects cleanly but never lets a turn
     resolve burned the whole budget in milliseconds — the client died at once
     instead of ~20 s after the server went bad, and could re-register into the
@@ -675,7 +675,7 @@ class ScriptedFlapApi:
 
 
 def test_turn_progress_refills_reconnect_budget(monkeypatch):
-    """, the other half: only a reconnect WITHOUT turn progress
+    """The other half of §13.1.5: only a reconnect WITHOUT turn progress
     counts. A client that loses the socket several times during a match
     that keeps advancing must survive — the budget refills on progress,
     exactly as in the Go and C# clients."""
@@ -944,7 +944,7 @@ def test_run_recovers_from_a_failed_initial_connect_and_closes(monkeypatch):
 
 
 def test_unknown_strategy_does_not_register(monkeypatch):
-    """#324: run_game validates the strategy name BEFORE registering.
+    """run_game validates the strategy name BEFORE registering.
     The old order (join → strategy) leaked the API client and, worse,
     burned the player name: registration is not rolled back, so every
     later run hit a fatal 409 "already registered" until the match was
@@ -977,7 +977,7 @@ def test_unknown_strategy_does_not_register(monkeypatch):
 def test_reconnect_raises_when_join_reports_game_already_started():
     """The server rejects joins after the match started
     (server.go Join); no client matched this fatal string — the client
-    kept re-joining until max_reconnects instead of exiting.:
+    kept re-joining until max_reconnects instead of exiting:
     the verdict leaves run() as an error so the process exits 1."""
     api = FakeApi(state_raises=True, join_error=(
         'join failed with status 409: {"error":"game already started — '
@@ -1172,7 +1172,7 @@ class FlakyStrategy:
 
 
 def test_strategy_exception_goes_through_recovery(monkeypatch, caplog):
-    """#322: an exception from strategy.decide used to escape run() as a
+    """an exception from strategy.decide used to escape run() as a
     traceback and exit 1 while the server kept the registration — a restart
     with the same name is a fatal 409 until the match is restarted. C#
     routes a throwing strategy through connection recovery (ThrowingStrategy
@@ -1198,7 +1198,7 @@ def test_strategy_exception_goes_through_recovery(monkeypatch, caplog):
 
 
 def test_observation_event_without_payload_warns(caplog):
-    """#330: the Go binding warns when an OBSERVATION frame carries no
+    """the Go binding warns when an OBSERVATION frame carries no
     payload; Python silently dropped it, leaving no trace of a server
     anomaly. The frame must be skipped (the wait continues) with a warning."""
     api = CanonicalApi([
@@ -1225,7 +1225,7 @@ def test_legacy_registration_closed_marker_is_not_fatal_in_python():
 
 
 def test_print_leaderboard_without_list_warns(caplog):
-    """#326 parity with Go TestPrintFinalStateLeaderboardWithoutList and C#
+    """Parity with Go TestPrintFinalStateLeaderboardWithoutList and C#
     PrintFinalLeaderboard_ResponseWithoutList_WarnsAndKeepsWaiting: a
     leaderboard response without a list (null or missing key) is a data
     problem and must be reported as one — the old code printed an empty

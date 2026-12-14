@@ -190,7 +190,7 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 				// client ends ~20 s after the server disappears), so it is
 				// a clean exit — Python returns from run() and C# breaks
 				// the loop, both with code 0. Returning an error here made
-				// main() exit 1 for the same scenario (AGENTS §13.1.7,
+				// main() exit 1 for the same scenario (AGENTS §13.1.7).
 				return obs, false, nil
 			}
 			if !sleepBackoff(ctx, reconnectDelay) {
@@ -362,7 +362,9 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 		l.logger.Info("token still valid, reconnecting with the existing token")
 		conn, err = l.api.ConnectWebSocket(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("WebSocket dial failed: %w", err)
+			// ConnectWebSocket already says "WebSocket dial failed" —
+			// repeating the prefix here doubled it in the log.
+			return nil, err
 		}
 		l.logger.Info("WebSocket connected")
 		return conn, nil
@@ -374,8 +376,8 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 	// and adopts the new token/wsURL on success (a failed join leaves
 	// them untouched), so no throwaway http.Client is needed. The old
 	// code built a fresh api.Client (and http.Client) for every attempt —
-	// a new client for every reconnect (AGENTS §9, §10.3
-	// the Python client re-joins through its shared client too).
+	// a new client for every reconnect (AGENTS §9, §10.3; the Python
+	// client re-joins through its shared client too).
 	l.logger.Info("state check failed, re-joining game with fresh token", "error", checkErr)
 	joinResp, joinErr := l.api.Join(ctx, l.api.PlayerName())
 	if joinErr != nil {
@@ -386,7 +388,7 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 			l.logger.Info("join rejected — game cannot continue, exiting")
 			return nil, fmt.Errorf("%w: %w", errFatalJoin, joinErr)
 		}
-		return nil, fmt.Errorf("WebSocket dial failed: %w (re-join also failed: %v)", err, joinErr)
+		return nil, fmt.Errorf("%w (re-join also failed: %v)", err, joinErr)
 	}
 	// Join already stored the new token and WebSocket endpoint on this
 	// client (client.go Join), no UpdateToken/UpdateWSURL round-trip.
@@ -394,7 +396,7 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 
 	conn, err = l.api.ConnectWebSocket(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("WebSocket dial failed after re-join: %w", err)
+		return nil, fmt.Errorf("%w (after re-join)", err)
 	}
 	l.logger.Info("WebSocket connected")
 	return conn, nil
@@ -506,7 +508,7 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *api.WSConnection, obs 
 		}
 		if next == nil {
 			// Nothing new arrived while the connection stayed alive: the
-			// match is paused or waiting to start.: this is not an
+			// match is paused or waiting to start: this is not an
 			// error and must not drop a healthy WebSocket — keep waiting on
 			// the same connection.
 			continue

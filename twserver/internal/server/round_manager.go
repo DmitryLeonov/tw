@@ -25,10 +25,6 @@ type clientState struct {
 	// bot marks players that have no WebSocket connection (built-in bots).
 	// Events are not enqueued for them because nobody would drain the queue.
 	bot bool
-	// pending counts this player's actions sitting in the inbound queue but
-	// not yet processed by run(). Bounded per player so one flooding client
-	// cannot occupy the shared queue and delay everyone else's turns.
-	pending int
 	// overflowLogged suppresses a log flood from a persistently flooding
 	// client: the first rejection per connection generation is logged.
 	overflowLogged bool
@@ -41,13 +37,15 @@ type clientState struct {
 // Architecture:
 //   - One run() goroutine serialises all action processing and round resolution.
 //   - The WS handler writes actions into one bounded inbound queue (actionCh,
-//     cap 256) instead of calling the engine directly. Every queued action is
+//     sized by actionQueueCapacity: max(256, per-player cap × max_players))
+//     instead of calling the engine directly. Every queued action is
 //     stamped with the player's connection generation; run() drops actions whose
 //     generation was superseded by a reconnect or whose connection was closed.
-//   - The run() goroutine reads actions, calls engine.Submit(), queues
-//     ACTION_ACCEPTED, then monitors the engine's turnChanged channel.
-//   - When a turn resolves (all submitted or timeout), the run() goroutine
-//     broadcasts TURN_RESOLVED followed by OBSERVATION to every connected client.
+//   - The run() goroutine reads actions, calls engine.Submit() and queues
+//     ACTION_ACCEPTED for the accepted ones. A turn resolves when its
+//     turn_delay deadline fires — submissions never accelerate it — and
+//     run() then broadcasts TURN_RESOLVED followed by OBSERVATION to every
+//     connected client.
 //
 // Event ordering guarantee (per client):
 //
@@ -122,6 +120,17 @@ type RoundManager struct {
 
 	maxPending int // per-player inbound action cap (0 -> defaultMaxPendingActions)
 
+	// pendingActions counts, per participant, the actions sitting in the
+	// inbound queue but not yet taken by run(). The cap is a property of the
+	// participant, not of one connection: a reconnect creates a fresh
+	// clientState, but the old connection's actions still occupy actionCh,
+	// so counting per connection let repeated reconnects (a paused match
+	// does not drain the queue at all) multiply one player's share past the
+	// queue's reservation and park a sender in the blocking send. Every
+	// popped action decrements — including ones dropped by the generation
+	// gate — and the map is rebuilt when the match is torn down.
+	pendingActions map[string]int
+
 	// turnTimer is the current turn deadline timer. Only the run()
 	// goroutine arms/stops it (armTurnTimer/stopTurnTimer); every re-arm
 	// and the loop exit Stop() the previous timer — an unstopped timer
@@ -134,11 +143,28 @@ type RoundManager struct {
 	recordTurnTimer bool
 	turnTimerStops  []bool
 
+	// Test instrumentation: when recordExitDefers is set (before the loop
+	// is started), the loop-exit defers append their names to exitDefers
+	// under rm.mu in execution order: "flag" for the loopRunning clear,
+	// "done" for wg.Done. Tests pin the order — see
+	// TestRun_ClearsLivenessFlagBeforeSignallingExit.
+	recordExitDefers bool
+	exitDefers       []string
+
 	// Test instrumentation: faultBeforeTextWrite, when set before a save,
 	// receives the freshly claimed text file right before its content is
 	// written. Tests use it to force a post-claim write failure (closing
 	// the file yields "file already closed") and observe the pair rollback.
 	faultBeforeTextWrite func(textFile *os.File)
+
+	// Test instrumentation: loopExitHook and resultsWriteHook, when set, run
+	// at the two points their names describe (exitLoop between the
+	// registration fence and the teardown; PrintResults right before the
+	// first filesystem call of a results save). Both are read under rm.mu and
+	// called without the lock, so a test may install or clear them while the
+	// loop is live.
+	loopExitHook     func()
+	resultsWriteHook func()
 }
 
 type playerAction struct {
@@ -160,6 +186,8 @@ const defaultMaxPendingActions = 8
 // actionQueueCapacity sizes the shared inbound queue so the per-player
 // fairness cap can never park a sender: every participant must be able to
 // hold its full cap (maxPending per player) without the queue filling up.
+// The per-player cap is accounted per participant across connection
+// generations (pendingActions), so the reservation holds through reconnects.
 // The old hardcoded 256 was unrelated to both constants — with
 // max_players ≥ 33 the sum of the caps exceeded the queue, and one burst
 // (or any action submitted while the match is paused: the event loop does
@@ -176,16 +204,17 @@ func actionQueueCapacity(maxPending, maxPlayers int) int {
 func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManager {
 	ctx, cancel := context.WithCancel(context.Background())
 	rm := &RoundManager{
-		engine:      engine,
-		clients:     make(map[string]*clientState),
-		actionCh:    make(chan playerAction, actionQueueCapacity(defaultMaxPendingActions, engine.Config().MaxPlayers)),
-		ctx:         ctx,
-		cancel:      cancel,
-		gameStarted: gameStarted,
-		ready:       make(chan struct{}),
-		ctlCh:       make(chan struct{}, 1),
-		resultsDir:  DefaultResultsDir,
-		maxPending:  defaultMaxPendingActions,
+		engine:         engine,
+		clients:        make(map[string]*clientState),
+		actionCh:       make(chan playerAction, actionQueueCapacity(defaultMaxPendingActions, engine.Config().MaxPlayers)),
+		ctx:            ctx,
+		cancel:         cancel,
+		gameStarted:    gameStarted,
+		ready:          make(chan struct{}),
+		ctlCh:          make(chan struct{}, 1),
+		resultsDir:     DefaultResultsDir,
+		maxPending:     defaultMaxPendingActions,
+		pendingActions: make(map[string]int),
 	}
 	// The loop is about to start: register must accept registrations from
 	// the first moment the manager exists (set before launching the
@@ -513,20 +542,36 @@ func (rm *RoundManager) run() {
 	// The loop is the only consumer of actionCh: clear the liveness flag
 	// on every exit path, whatever caused the exit (register refuses
 	// late WS handshakes once it is false; NewRoundManager/Restart set
-	// it before launching this goroutine).
+	// it before launching this goroutine). The clear is redundant on
+	// normal exits (exitLoop already cleared it) and covers a panicking
+	// exit, but it runs unconditionally — so its position below matters.
+	//
+	// Defer order matters (LIFO): BOTH the turn-timer stop and the
+	// loopRunning clear must run BEFORE wg.Done releases wg.Wait.
+	// turnTimer is owned by exactly one run() at a time, and Restart
+	// re-opens registration (loopRunning = true) for the next match right
+	// after that wait: a flag clear landing after wg.Done could close
+	// registration for the whole next match (see
+	// TestRun_ClearsLivenessFlagBeforeSignallingExit). Whatever exit path
+	// the loop takes, the last armed turn timer must be stopped — until
+	// Go 1.23 an unstopped timer stays in the runtime timer heap until it
+	// fires.
+	defer func() {
+		if rm.recordExitDefers {
+			rm.mu.Lock()
+			rm.exitDefers = append(rm.exitDefers, "done")
+			rm.mu.Unlock()
+		}
+		rm.wg.Done()
+	}()
 	defer func() {
 		rm.mu.Lock()
 		rm.loopRunning = false
+		if rm.recordExitDefers {
+			rm.exitDefers = append(rm.exitDefers, "flag")
+		}
 		rm.mu.Unlock()
 	}()
-
-	// Defer order matters (LIFO): the turn timer must be stopped BEFORE
-	// wg.Done releases wg.Wait — Restart/Reset start the next run() right
-	// after that wait, and turnTimer is owned by exactly one run() at a
-	// time. Whatever exit path the loop takes, the last armed turn timer
-	// must be stopped — until Go 1.23 an unstopped timer stays in the
-	// runtime timer heap until it fires.
-	defer rm.wg.Done()
 	defer rm.stopTurnTimer()
 
 	// Track the last resolved turn to avoid re-broadcasting.
@@ -568,7 +613,7 @@ func (rm *RoundManager) run() {
 			// without cleanupAll left connections hanging until the pong
 			// deadline (wsPongWait) — a console quit in this window only
 			// looked clean because os.Exit killed the process.
-			rm.cleanupAll()
+			rm.exitLoop()
 			return
 		case <-heartbeat.C:
 			// Broadcast STILL_ALIVE to all connected clients (waiting for game start).
@@ -617,7 +662,7 @@ mainLoop:
 				case <-ctx.Done():
 					// Forced stop (StopGame/Shutdown): tokens are already invalid and
 					// connections are closed by the caller — no game-over broadcast.
-					rm.cleanupAll()
+					rm.exitLoop()
 					return
 				case <-rm.ctlCh:
 					rm.mu.Lock()
@@ -649,7 +694,7 @@ mainLoop:
 		case <-ctx.Done():
 			// Forced stop (StopGame/Shutdown): tokens are already invalid and
 			// connections are closed by the caller — no game-over broadcast.
-			rm.cleanupAll()
+			rm.exitLoop()
 			return
 
 		case <-rm.ctlCh:
@@ -668,15 +713,17 @@ mainLoop:
 			// Check if this player's connection is still valid: the action is
 			// dropped when the connection was closed or when a reconnect
 			// superseded its generation (stale connection protection,
-			// twserver/AGENTS §4.3).
+			// twserver/AGENTS §4.3). The pending count is per participant,
+			// so it decrements for every popped action — including the ones
+			// the generation gate drops.
 			rm.mu.Lock()
+			if rm.pendingActions[pa.playerID] > 0 {
+				rm.pendingActions[pa.playerID]-- // action leaves the inbound queue
+			}
 			cs := rm.clients[pa.playerID]
 			if cs == nil || cs.closed || cs.generation != pa.gen {
 				rm.mu.Unlock()
 				continue
-			}
-			if cs.pending > 0 {
-				cs.pending-- // action leaves the inbound queue
 			}
 			rm.mu.Unlock()
 
@@ -742,7 +789,7 @@ mainLoop:
 
 				if rm.engine.IsGameOver() {
 					rm.broadcastGameOver()
-					rm.cleanupAll()
+					rm.exitLoop()
 					return
 				}
 
@@ -805,13 +852,14 @@ func (rm *RoundManager) broadcastResolvedTurn(resolvedTurn int) {
 }
 
 func (rm *RoundManager) broadcastGameOver() {
-	// Print results to stdout and record that this match is saved, so a
-	// later StopGame does not write the same match twice. The
-	// save goes through recordResults so it is serialized with the StopGame
-	// and Shutdown paths — a game over racing with a stop used to record the
-	// match twice.
-	rm.recordResults()
-
+	// Enqueue GAME_OVER before touching the filesystem. The event loop is
+	// the only sender and StopGame waits for it under s.mu, so a slow or
+	// hung results directory would otherwise delay the end-of-match event
+	// for every client and freeze everything that needs s.mu behind
+	// StopGame (twserver AGENTS §5: long operations must not block the
+	// game loop). The one-record-per-match claim is taken under saveMu in
+	// recordResults, so a game over racing with a stop still cannot record
+	// the match twice — only the order of the two steps changed.
 	players := rm.engine.Leaderboard()
 	for _, player := range players {
 		rm.enqueue(player.ID, game.Event{
@@ -819,6 +867,10 @@ func (rm *RoundManager) broadcastGameOver() {
 			Message: "game has ended",
 		})
 	}
+
+	// Print results to stdout and record that this match is saved, so a
+	// later StopGame does not write the same match twice.
+	rm.recordResults()
 
 	// Call the game over handler (e.g., prompt for Enter to stop).
 	// The handler may block on console input or call back into Stop()/StopGame,
@@ -905,6 +957,7 @@ func (rm *RoundManager) PrintResults() error {
 	rm.mu.Lock()
 	resultsDir := rm.resultsDir
 	bots := rm.bots
+	writeHook := rm.resultsWriteHook
 	rm.mu.Unlock()
 
 	// One timestamp for the whole record: the text table and the HTML
@@ -912,6 +965,9 @@ func (rm *RoundManager) PrintResults() error {
 	// Seconds matter — with the old minute granularity two matches ending
 	// in the same minute overwrote each other's record.
 	stamp := resultsTimestamp()
+	if writeHook != nil {
+		writeHook()
+	}
 	if err := os.MkdirAll(resultsDir, 0755); err != nil {
 		log.Printf("Warning: failed to create results dir %s: %v", resultsDir, err)
 		return fmt.Errorf("create results dir: %w", err)
@@ -1004,8 +1060,8 @@ func (rm *RoundManager) ShowResults() {
 	}
 }
 
-// recordResults writes the results record of the current match at most once
-// SaveMu makes the flag check, the file write and the flag
+// recordResults writes the results record of the current match at most once.
+// saveMu makes the flag check, the file write and the flag
 // update one critical section: StopGame, Shutdown and the natural game-over
 // path can otherwise all observe "not saved yet" while the first of them is
 // still doing the IO, and one match ends up with two or three records.
@@ -1043,6 +1099,24 @@ func (rm *RoundManager) recordResults() (recorded, printed bool) {
 	return true, true
 }
 
+// exitLoop ends the event loop in the only safe order: fence registrations
+// first (loopRunning=false makes register refuse), then tear the
+// connections down. The reverse order — cleanupAll while the flag is still
+// true, the deferred clear afterwards — left a window on natural game over:
+// a WS handshake that had passed the engine's game-over gate could still
+// register into the map the loop had just wiped, producing an orphan whose
+// queues nobody reads until its pong deadline (120 s).
+func (rm *RoundManager) exitLoop() {
+	rm.mu.Lock()
+	rm.loopRunning = false
+	hook := rm.loopExitHook
+	rm.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	rm.cleanupAll()
+}
+
 func (rm *RoundManager) cleanupAll() {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
@@ -1062,6 +1136,22 @@ func (rm *RoundManager) cleanupAll() {
 		}
 	}
 	rm.clients = make(map[string]*clientState)
+	// Match-scoped too: actions left in actionCh when the loop exits are
+	// never popped. Their per-participant counts must not leak into the
+	// next match and eat its fairness cap, and the entries themselves must
+	// not leak either: the queue is bounded and sized for exactly one
+	// match's counted sends (actionQueueCapacity = cap × max_players), so
+	// stale entries would park the next match's senders inside
+	// SubmitAction's send until the new loop drains them.
+drainActionQueue:
+	for {
+		select {
+		case <-rm.actionCh:
+		default:
+			break drainActionQueue
+		}
+	}
+	rm.pendingActions = make(map[string]int)
 	// Fence the generation so actions queued by the old connections can
 	// never match the generation of clients registered after the wipe
 	rm.gen++
@@ -1118,7 +1208,10 @@ func (rm *RoundManager) DropConnection(playerID string) bool {
 // SubmitAction sends an action to the event loop for processing.
 // The WS handler calls this instead of engine.Submit() directly. The action
 // is stamped with the player's current connection generation; run() drops it
-// if a reconnect or disconnect supersedes that generation.
+// if a reconnect or disconnect supersedes that generation. The fairness cap
+// is counted per participant across generations (pendingActions), so a
+// reconnect cannot refresh the cap while the old connection's actions still
+// sit in the queue.
 func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage) {
 	rm.mu.Lock()
 	cs := rm.clients[playerID]
@@ -1132,7 +1225,7 @@ func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage) {
 	if maxPending <= 0 {
 		maxPending = defaultMaxPendingActions
 	}
-	if cs.pending >= maxPending {
+	if rm.pendingActions[playerID] >= maxPending {
 		// Per-player fairness cap: the shared inbound queue must not be
 		// occupied by one flooding client. Reject with ERROR (every action
 		// gets a response) and log only the first rejection per connection.
@@ -1154,7 +1247,7 @@ func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage) {
 		rm.reportOutcome(playerID, msg.Turn, actionType, false, "too many pending actions")
 		return
 	}
-	cs.pending++
+	rm.pendingActions[playerID]++
 	rm.mu.Unlock()
 
 	select {
@@ -1328,14 +1421,4 @@ func (rm *RoundManager) MatchPaused() bool {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	return rm.paused
-}
-
-// Reset stops the event loop and restarts it with a fresh context.
-// Used by the "stop" command to fully halt turn processing.
-func (rm *RoundManager) Reset() {
-	// Same semantics as Stop+Restart (and reuses them, so the match-scoped
-	// state Restart clears — paused, ready — cannot drift between the two
-	// restart paths).
-	rm.Stop()
-	rm.Restart()
 }

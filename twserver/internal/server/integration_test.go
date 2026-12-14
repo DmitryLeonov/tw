@@ -969,8 +969,8 @@ func TestIntegration_HumanTookBotNameStartsRestOfRoster(t *testing.T) {
 
 // TestIntegration_StopStartCycle: StopGame invalidates tokens and resets
 // the match; the same player name can rejoin with a fresh token and the
-// next StartGame runs a working round loop from turn 0 (
-// guards the lifecycle fixes).
+// next StartGame runs a working round loop from turn 0. The
+// lifecycle fixes are guarded here too.
 func TestIntegration_StopStartCycle(t *testing.T) {
 	srv, ts, cleanup := newTestServer(t)
 	defer cleanup()

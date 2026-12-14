@@ -353,7 +353,7 @@ public class GameLoopTests
             await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(45)));
 
             Assert.True(run.IsCompleted,
-                "game loop never terminated on repeated HTTP 401 errors (audit #48)");
+                "game loop never terminated on repeated HTTP 401 errors");
             Assert.False(run.IsFaulted); // graceful stop, no escaped exception
         }
         finally
@@ -404,9 +404,9 @@ public class GameLoopTests
             Assert.True(run.IsCompleted, "game loop never terminated on the dead mock");
             Assert.False(run.IsFaulted);
             Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(3),
-                "reconnect retries ran without the backoff delay (audit #102)");
+                "reconnect retries ran without the backoff delay");
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8),
-                $"reconnect backoff took {sw.Elapsed.TotalSeconds:F1}s — longer than the 2s parity value (audit #102)");
+                $"reconnect backoff took {sw.Elapsed.TotalSeconds:F1}s — longer than the 2s parity value");
         }
         finally
         {
@@ -442,7 +442,7 @@ public class GameLoopTests
             sw.Stop();
 
             Assert.True(run.IsCompleted,
-                "game loop never terminated on the always-failing loop body (audit #140)");
+                "game loop never terminated on the always-failing loop body");
             Assert.False(run.IsFaulted); // graceful stop via max reconnects
 
             // The recovery branch really ran repeatedly: every failed attempt
@@ -453,7 +453,7 @@ public class GameLoopTests
             // maxRetries=3 → two backoff sleeps ≈ 4 s. The old code paid no
             // delay on this path and stopped within milliseconds.
             Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(3),
-                $"recovery attempts ran without the backoff delay: {sw.Elapsed.TotalSeconds:F1}s (audit #140)");
+                $"recovery attempts ran without the backoff delay: {sw.Elapsed.TotalSeconds:F1}s");
         }
         finally
         {
@@ -628,7 +628,7 @@ public class GameLoopTests
 
             Assert.True(mock.WsHandshakes >= 2,
                 $"WebSocket connections = {mock.WsHandshakes}, want ≥2: a silent stream plus a "
-                + "failing slice must be treated as a lost connection (audit #198)");
+                + "failing slice must be treated as a lost connection");
         }
         finally
         {
@@ -766,7 +766,7 @@ public class GameLoopTests
                 await Task.Delay(50);
 
             Assert.True(mock.LeaderboardHits >= 1,
-                "the final report never ran after the GAME_OVER event (audit #91/#92)");
+                "the final report never ran after the GAME_OVER event");
 
             // The final snapshot is the HTTP read that precedes the report.
             var order = mock.HttpOrder;
@@ -789,6 +789,89 @@ public class GameLoopTests
         finally
         {
             mock.Stop();
+        }
+    }
+
+    /// <summary>
+    /// GAME_OVER arrives before any observation did and the final HTTP
+    /// snapshot cannot be read — the (null, true) pair from the GAME_OVER
+    /// branch. The match still ended: Go synthesizes
+    /// models.Observation{GameOver: true} and Python Observation.final_snapshot()
+    /// to print the final report; skipping the report here let the client
+    /// slip into the wait-for-next-game state without ever announcing the
+    /// end of the match or the leaderboard (§6.1 p.7).
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_GameOverWithoutAnySnapshot_StillReportsGameOver()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tw-gameover-nosnapshot", Guid.NewGuid().ToString("N"));
+        var logFile = Path.Combine(dir, "loop.log");
+        TerritoryWars.Logger.Init(logFile);
+        MockServer mock = null!;
+        mock = StartMockServer(
+            async (ws, _) =>
+            {
+                await SendEventAsync(ws, """{"type":"GAME_OVER","message":"game has ended"}""");
+                while (await ReceiveFrameAsync(ws) != null) { }
+            },
+            stateCall => stateCall == 1
+                ? (500, """{"error":"state unavailable"}""")
+                : (200, StateJson(12, gameOver: true, score: 77)));
+        try
+        {
+            using var api = new GameApiClient(mock.BaseUrl, "tok", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3,
+                reconnectDelay: TimeSpan.FromMilliseconds(200),
+                eventTimeout: TimeSpan.FromMilliseconds(150));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+
+            var run = loop.RunAsync(cts.Token);
+
+            // The final report runs even without a snapshot — the leaderboard
+            // fetch is part of it, and on the old code it never happened.
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            while (mock.LeaderboardHits == 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+            Assert.True(mock.LeaderboardHits >= 1,
+                "the final report was skipped when GAME_OVER arrived without any snapshot");
+
+            // The failed snapshot read is itself reported, and the end of the
+            // match is announced from the synthesized observation.
+            string logged = string.Empty;
+            deadline = DateTime.UtcNow.AddSeconds(2);
+            while ((!logged.Contains("Final state unavailable") || !logged.Contains("Game over!"))
+                   && DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    if (File.Exists(logFile))
+                        logged = File.ReadAllText(logFile);
+                }
+                catch (IOException)
+                {
+                    // The writer holds the file for this instant; retry.
+                }
+                await Task.Delay(50);
+            }
+            Assert.Contains("Final state unavailable", logged);
+            Assert.Contains("Game over!", logged);
+
+            // §13.4: the report is not a stop — the loop keeps polling for the reset.
+            Assert.False(run.IsCompleted);
+            deadline = DateTime.UtcNow.AddSeconds(2);
+            while (mock.StateCalls < 3 && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+            Assert.True(mock.StateCalls >= 3,
+                $"only {mock.StateCalls} state reads — the wait-for-next-game phase never ran (§13.4)");
+
+            cts.Cancel();
+            await run;
+        }
+        finally
+        {
+            mock.Stop();
+            TerritoryWars.Logger.Dispose();
+            try { Directory.Delete(dir, true); } catch (IOException) { }
         }
     }
 
@@ -852,6 +935,68 @@ public class GameLoopTests
                 await Task.Delay(50);
             Assert.True(mock.StateCalls >= 3,
                 $"only {mock.StateCalls} state reads — the wait-for-next-game phase never ran (§13.4)");
+
+            cts.Cancel();
+            await run;
+        }
+        finally
+        {
+            mock.Stop();
+            TerritoryWars.Logger.Dispose();
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    // Mirror of the Go/Python malformed-entry pins: the fetch succeeds but a
+    // list entry is not an object, player_id is not a string, or score is not
+    // a number. TryGetProperty throws on a non-object entry and GetString on
+    // a non-string id, and the outer catch turned that DATA problem into a
+    // truncated table plus a false "Could not fetch leaderboard". The reader
+    // must skip what it cannot use and keep numbering like Go's i+1 and
+    // Python's enumerate (skipped entries included).
+    [Theory]
+    [InlineData("""{"leaderboard":["oops",{"player_id":"p01","score":42}]}""",
+        "2. p01: score=42")]
+    [InlineData("""{"leaderboard":[{"player_id":7,"score":"x"}]}""",
+        "1. 7: score=0")]
+    public async Task PrintFinalLeaderboard_MalformedEntries_TableContinues(string leaderboard, string expectedLine)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tw-leaderboard-malformed", Guid.NewGuid().ToString("N"));
+        var logFile = Path.Combine(dir, "loop.log");
+        TerritoryWars.Logger.Init(logFile);
+        MockServer mock = null!;
+        mock = StartMockServer(async (ws, _) =>
+        {
+            await SendEventAsync(ws, ObservationEvent(11, score: 70));
+            await SendEventAsync(ws, """{"type":"GAME_OVER","message":"game has ended"}""");
+            while (await ReceiveFrameAsync(ws) != null) { }
+        }, _ => (200, StateJson(12, gameOver: true, score: 77)), leaderboard: leaderboard);
+        try
+        {
+            using var api = new GameApiClient(mock.BaseUrl, "tok", 5, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3,
+                reconnectDelay: TimeSpan.FromMilliseconds(200),
+                eventTimeout: TimeSpan.FromMilliseconds(150));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+
+            var run = loop.RunAsync(cts.Token);
+            string logged = string.Empty;
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!logged.Contains(expectedLine) && DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    if (File.Exists(logFile))
+                        logged = File.ReadAllText(logFile);
+                }
+                catch (IOException)
+                {
+                    // The writer holds the file for this instant; retry.
+                }
+                await Task.Delay(50);
+            }
+            Assert.Contains(expectedLine, logged);
+            Assert.DoesNotContain("Could not fetch leaderboard", logged);
 
             cts.Cancel();
             await run;
@@ -1035,7 +1180,7 @@ public class GameLoopTests
             Assert.True(mock.StateCalls >= 3,
                 $"only {mock.StateCalls} state reads — the wait-for-next-game phase never ran");
             Assert.True(mock.LeaderboardHits >= 1,
-                "the final leaderboard was not printed on this game-over path (audit #91 parity)");
+                "the final leaderboard was not printed on this game-over path (parity with Go and Python)");
 
             cts.Cancel();
             await run;
@@ -1047,7 +1192,7 @@ public class GameLoopTests
     }
 
     /// <summary>
-    /// §13.2 +: a fatal join verdict inside the match (the state
+    /// §13.2: a fatal join verdict inside the match (the state
     /// check says the token is gone, the re-join is refused with the server's
     /// "already registered" verdict) ends the loop with the Fatal outcome,
     /// which Program.cs turns into exit code 1 — the same verdict the Go and

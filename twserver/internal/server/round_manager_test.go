@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -179,7 +180,7 @@ func TestDisconnect_ReturnsWhetherGenerationWasCurrent(t *testing.T) {
 		t.Fatal("Disconnect must return true for the current generation")
 	}
 	if !rm.Disconnect("p01", gen1) {
-		t.Error("Disconnect must stay true while the generation is current, even once closed (audit #165)")
+		t.Error("Disconnect must stay true while the generation is current, even once closed")
 	}
 
 	_, gen2 := rm.Connect("p01")
@@ -206,7 +207,7 @@ func TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent(t *testing.T) {
 	_, gen1 := rm.Connect("p01")
 	rm.cleanupAll()
 	if !rm.Disconnect("p01", gen1) {
-		t.Error("Disconnect after cleanupAll must return true — the handler owns the connected flag (audit #165)")
+		t.Error("Disconnect after cleanupAll must return true — the handler owns the connected flag")
 	}
 
 	// Path 2: enqueue overflow closes the entry but keeps it in the map.
@@ -215,13 +216,13 @@ func TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent(t *testing.T) {
 		rm.enqueue("p02", game.Event{Type: "OBSERVATION"})
 	}
 	if !rm.Disconnect("p02", gen2) {
-		t.Error("Disconnect after an overflow disconnect must return true (audit #165)")
+		t.Error("Disconnect after an overflow disconnect must return true")
 	}
 
 	// The fence must survive both: a reconnect supersedes the handler.
 	_, gen3 := rm.Connect("p03")
 	if rm.Disconnect("p03", gen3-1) {
-		t.Error("Disconnect for a superseded generation must stay false after a teardown (audit #150)")
+		t.Error("Disconnect for a superseded generation must stay false after a teardown")
 	}
 }
 
@@ -306,7 +307,7 @@ func TestDropConnection_FencesHandlerCleanup(t *testing.T) {
 	// still owned by its generation (the handler may clear the engine
 	// connected flag), only a superseded handler gets false.
 	if !rm.Disconnect("p01", gen) {
-		t.Error("Disconnect after a server-side drop stays true (audit #165)")
+		t.Error("Disconnect after a server-side drop stays true")
 	}
 	if rm.DropConnection("p01") {
 		t.Error("second DropConnection must report false")
@@ -863,7 +864,8 @@ func TestRoundManager_ConcurrentControlRace(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	rm.Restart()
 	time.Sleep(100 * time.Millisecond)
-	rm.Reset()
+	rm.Stop()
+	rm.Restart()
 	time.Sleep(50 * time.Millisecond)
 
 	close(stop)
@@ -907,6 +909,114 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 	}
 	if errs != overflow {
 		t.Errorf("expected %d ERROR responses, got %d", overflow, errs)
+	}
+}
+
+// TestSubmitAction_PerPlayerCapSpansReconnects: the fairness cap belongs to
+// the participant, not to one connection. A reconnect builds a fresh
+// clientState, but the old connection's actions still sit in the queue (the
+// pre-start loop never drains it — the same consumer-less state a pause
+// produces). With per-connection counting every reconnect granted a fresh
+// cap: repeated reconnects multiplied one player's share of the shared
+// queue past its reservation and parked the sender in the blocking send.
+func TestSubmitAction_PerPlayerCapSpansReconnects(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	// gameStarted is NOT closed: run() stays in the waiting phase and does
+	// not drain actionCh, so queue occupancy is deterministic.
+	rm := NewRoundManager(engine, make(chan struct{}))
+	rm.SetResultsDir(t.TempDir())
+	defer rm.Shutdown()
+
+	p, err := engine.Join("Reconnector")
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	rm.Connect(p.ID)
+
+	for i := 0; i < defaultMaxPendingActions; i++ {
+		rm.SubmitAction(p.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
+	}
+	if n := len(rm.actionCh); n != defaultMaxPendingActions {
+		t.Fatalf("expected %d queued actions, got %d", defaultMaxPendingActions, n)
+	}
+
+	// Reconnect: the old generation's actions stay queued, so the cap must
+	// still be exhausted for the new connection.
+	outbound2, _ := rm.Connect(p.ID)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rm.SubmitAction(p.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SubmitAction blocked after a reconnect: the reconnect granted a fresh cap and the queue passed the fairness reservation")
+	}
+
+	if n := len(rm.actionCh); n != defaultMaxPendingActions {
+		t.Errorf("reconnected submission must be rejected, not queued: queued=%d", n)
+	}
+	var sawOverflow bool
+	for len(outbound2) > 0 {
+		if ev := <-outbound2; ev.Type == "ERROR" && strings.Contains(ev.Message, "too many pending actions") {
+			sawOverflow = true
+		}
+	}
+	if !sawOverflow {
+		t.Error("the rejected submission must get an ERROR response on the new connection")
+	}
+}
+
+// TestSubmitAction_PendingCountDrainsAcrossGenerations: actions dropped by
+// the generation gate must still release the participant's pending slot —
+// otherwise the queue drains but the cap stays exhausted and the reconnected
+// player is rejected for a game that is simply processing its backlog.
+func TestSubmitAction_PendingCountDrainsAcrossGenerations(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   10,
+		TurnDelay:  500 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	gameStarted := make(chan struct{})
+	rm := NewRoundManager(engine, gameStarted)
+	rm.SetResultsDir(t.TempDir())
+	defer rm.Shutdown()
+
+	p, err := engine.Join("Flapper")
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	rm.Connect(p.ID)
+	for i := 0; i < defaultMaxPendingActions; i++ {
+		rm.SubmitAction(p.ID, game.ActionMessage{Type: "ACTION", Turn: 0, Actions: []game.Action{{Type: "pass"}}})
+	}
+	// Reconnect so every queued action is stale when the loop starts.
+	rm.Connect(p.ID)
+
+	close(gameStarted)
+	<-rm.Ready()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rm.mu.Lock()
+		n := rm.pendingActions[p.ID]
+		rm.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pending count stuck at %d after reconnect: stale-generation drops must decrement it", n)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

@@ -3,8 +3,10 @@ using Microsoft.Extensions.Configuration;
 namespace TerritoryWars;
 
 /// <summary>
-/// Resolved client settings. Priority: CLI args > config.json / env vars >
-/// defaults (AGENTS §11.4).
+/// Resolved client settings. Priority: CLI args > config.json > defaults
+/// (AGENTS §11.4). The client reads no environment variables — the same
+/// rule the Go and Python clients follow (user decision, 14.12.2026;
+/// env overrides exist only in the server, docs/architecture.md §5).
 /// </summary>
 public sealed class ClientConfig
 {
@@ -18,11 +20,19 @@ public sealed class ClientConfig
     /// <summary>Log file path (logs_dir/player_name.log) or null when disabled.</summary>
     public string? LogFilePath =>
         string.IsNullOrWhiteSpace(LogsDir) ? null : Path.Combine(LogsDir, $"{PlayerName}.log");
+
+    /// <summary>
+    /// Keys the config file carried but the loader could not use — each one
+    /// kept its default and reports itself here, the same contract as the Go
+    /// client's Config.Warnings. Program.cs writes them to the log after the
+    /// dual writer opens.
+    /// </summary>
+    public IReadOnlyList<string> Warnings { get; init; } = System.Array.Empty<string>();
 }
 
 /// <summary>
 /// Builds a <see cref="ClientConfig"/> from an IConfiguration source stack
-/// (config.json + TERRITORYWARS_* env vars) plus optional CLI overrides.
+/// (config.json only — no env provider) plus optional CLI overrides.
 /// Invalid or non-numeric numeric settings fall back to defaults instead of
 /// crashing the client (same policy as the Go client's config loader).
 /// </summary>
@@ -35,10 +45,10 @@ public static class ConfigLoader
     public const int DefaultMaxRetries = 10;
 
     /// <summary>
-    /// Source stack for one run: the config file plus TERRITORYWARS_* env
-    /// vars, and whether the config file itself was found — Program.cs turns
-    /// a missing file into a warning (§11.4), so the loader and the warning
-    /// must look at the same file.
+    /// Source stack for one run: the config file, and whether the config
+    /// file itself was found — Program.cs turns a missing file into a
+    /// warning (§11.4), so the loader and the warning must look at the same
+    /// file.
     /// </summary>
     public sealed record ConfigSources(IConfiguration Configuration, bool ConfigFileFound);
 
@@ -51,10 +61,20 @@ public static class ConfigLoader
     /// </summary>
     public static ConfigSources LoadSources(string configPath)
     {
+        // A blank --config value is not a path: AddJsonFile("") throws
+        // "File path must be a non-empty string", so `--config ""` died
+        // with exit 1 while `--config "   "` warned and started on the
+        // defaults. §11.4 makes a missing config file defaults + warning,
+        // so a blank path gets the same treatment as a mistyped one:
+        // no JSON source, ConfigFileFound=false, and Program.cs prints
+        // the existing "config file ... not found" notice.
+        if (string.IsNullOrWhiteSpace(configPath))
+        {
+            return new ConfigSources(new ConfigurationBuilder().Build(), false);
+        }
         var resolved = ResolveConfigPath(configPath);
         var configuration = new ConfigurationBuilder()
             .AddJsonFile(resolved, optional: true, reloadOnChange: true)
-            .AddEnvironmentVariables(prefix: "TERRITORYWARS_")
             .Build();
         return new ConfigSources(configuration, File.Exists(resolved));
     }
@@ -89,17 +109,40 @@ public static class ConfigLoader
         string? cliPlayerName = null,
         string? cliStrategy = null)
     {
+        // A numeric key that decodes to a bad value keeps its default — but
+        // the substitution must not be silent: Go reports every replaced key
+        // through Config.Warnings and Python warns in _positive_number, while
+        // here a typo like "MaxRetries": 0 used to change the client's
+        // behaviour with no trace at all.
+        var warnings = new List<string>();
         return new ClientConfig
         {
-            ServerUrl = cliServerUrl ?? configuration["ServerUrl"] ?? DefaultServerUrl,
-            PlayerName = cliPlayerName ?? configuration["PlayerName"] ?? DefaultPlayerName,
-            Strategy = cliStrategy ?? configuration["Strategy"] ?? DefaultStrategy,
-            HttpTimeoutSeconds = ParsePositiveInt(configuration["HttpTimeoutSeconds"], DefaultHttpTimeoutSeconds),
-            MaxRetries = ParsePositiveInt(configuration["MaxRetries"], DefaultMaxRetries),
+            ServerUrl = WithFallback(cliServerUrl, WithFallback(configuration["ServerUrl"], DefaultServerUrl)),
+            PlayerName = WithFallback(cliPlayerName, WithFallback(configuration["PlayerName"], DefaultPlayerName)),
+            Strategy = WithFallback(cliStrategy, WithFallback(configuration["Strategy"], DefaultStrategy)),
+            HttpTimeoutSeconds = ParsePositiveInt(configuration["HttpTimeoutSeconds"], DefaultHttpTimeoutSeconds, "HttpTimeoutSeconds", warnings),
+            MaxRetries = ParsePositiveInt(configuration["MaxRetries"], DefaultMaxRetries, "MaxRetries", warnings),
             LogsDir = configuration["LogsDir"],
+            Warnings = warnings,
         };
     }
 
-    private static int ParsePositiveInt(string? value, int fallback) =>
-        int.TryParse(value, out var parsed) && parsed > 0 ? parsed : fallback;
+    // Empty or whitespace-only values fall back like null ones: Go's
+    // config.Load "applies defaults for empty fields" and Python matches it.
+    // A bare ?? let "ServerUrl": "" through — an empty strategy then exits 1
+    // ("Unknown strategy"), an empty server breaks the Uri, an empty player
+    // name registers a 409.
+    private static string WithFallback(string? value, string fallback) =>
+        string.IsNullOrWhiteSpace(value) ? fallback : value;
+
+    private static int ParsePositiveInt(string? value, int fallback, string key, List<string> warnings)
+    {
+        if (int.TryParse(value, out var parsed) && parsed > 0)
+            return parsed;
+        // A key the file never carried is not a substitution worth
+        // reporting; a key whose value could not be used is.
+        if (!string.IsNullOrWhiteSpace(value))
+            warnings.Add($"config key {key} = \"{value}\" is not a positive integer — using the default {fallback}");
+        return fallback;
+    }
 }

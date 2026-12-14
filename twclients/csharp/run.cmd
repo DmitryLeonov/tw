@@ -7,7 +7,7 @@ cd /d "%~dp0"
 echo === Starting Territory Wars C# client ===
 set NAME=CSharpClient
 set CONFIG=config.json
-set STRATEGY=simple
+set "STRATEGY="
 
 :loop
 if "%~1"=="" goto endloop
@@ -16,10 +16,10 @@ REM The old unconditional double shift swallowed an unknown token AND the
 REM argument after it, so "run.cmd foo --name X" silently started with the
 REM config name — while both READMEs promise a refusal.
 REM An option without a value must be refused too: %~2 of a missing argument
-REM is empty, and the old code started the client with an empty name (audit
-REM #308). Values are quoted with ~ so a trailing space cannot ride along.
+REM is empty, and the old code started the client with an empty name. Values
+REM are quoted with ~ so a trailing space cannot ride along.
 REM The requires-a-value path is a separate label: it must not print a false
-REM "Unknown option" and must answer on stderr like run.sh does (#343).
+REM "Unknown option" and must answer on stderr like run.sh does.
 if "%~1"=="--name"     (if "%~2"=="" (echo Option --name requires a value 1>&2& goto needvalue) else (set "NAME=%~2"&     shift& shift& goto loop))
 if "%~1"=="--config"   (if "%~2"=="" (echo Option --config requires a value 1>&2& goto needvalue) else (set "CONFIG=%~2"&   shift& shift& goto loop))
 if "%~1"=="--strategy" (if "%~2"=="" (echo Option --strategy requires a value 1>&2& goto needvalue) else (set "STRATEGY=%~2"& shift& shift& goto loop))
@@ -34,4 +34,8 @@ echo Usage: run.cmd [--name NAME] [--config PATH] [--strategy STRATEGY] 1>&2
 exit /b 1
 
 :endloop
-dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name "%NAME%" --config "%CONFIG%" --strategy "%STRATEGY%"
+rem The native flag reaches the client only when the operator passed it: a
+rem seeded default would be a CLI flag overriding config.json (§11.4).
+set "EXTRA="
+if not "%STRATEGY%"=="" set EXTRA=--strategy %STRATEGY%
+dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name "%NAME%" --config "%CONFIG%" %EXTRA%

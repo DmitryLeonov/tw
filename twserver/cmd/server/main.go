@@ -22,10 +22,10 @@ func main() {
 
 	// The listen port is resolved from the config value plus PORT once, the
 	// same way for both startup paths: see resolvePort.
-	// The player-cap default comes from the server package constant so the
-	// env-only and config-file paths cannot diverge.
+	// The player-cap and match-length defaults come from named constants so
+	// the env-only and config-file paths cannot diverge.
 	players := intEnv("MAX_PLAYERS", server.DefaultMaxPlayers)
-	maxTurns := intEnv("MAX_TURNS", 200)
+	maxTurns := intEnv("MAX_TURNS", game.DefaultMaxTurns)
 	// SSE broadcast gap; widened from the config below so the HTTP write
 	// timeout can stay above it (see newHTTPServer).
 	viewerInterval := 5 * time.Second
@@ -187,10 +187,12 @@ func main() {
 // deadline once when the request starts and does not re-arm it on every
 // flush. That used to cut the viewer SSE stream when the window expired
 // (60 s by default) — the page flashed "Disconnected" once a minute for the
-// EventSource retry window. ServeEvents now releases the deadline for its
-// own response (http.NewResponseController(w).SetWriteDeadline(time.Time{}),
-// so long-lived streams are not cut; the floor stays well above
-// the viewer_update_interval broadcast gap for every other response
+// EventSource retry window. ServeEvents keeps such streams alive by
+// re-arming a bounded per-write deadline through its own
+// http.NewResponseController (viewerWriteWait/armWriteDeadline in
+// viewer.go); releasing the deadline entirely — the first fix — parked the
+// handler forever on a peer that stopped reading. The floor here stays well
+// above the viewer_update_interval broadcast gap for every other response.
 var (
 	httpReadHeaderTimeout = 10 * time.Second
 	httpReadTimeout       = 30 * time.Second

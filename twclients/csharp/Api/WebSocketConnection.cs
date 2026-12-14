@@ -92,7 +92,7 @@ public sealed class WebSocketConnection : IDisposable
     /// waiting 30 s; production uses the parity constants above.
     /// pumpDrainTimeout is injectable for the same reason: a test can force
     /// the drain wait to expire while the pump is still running and prove
-    /// that teardown stays quiet even then (audit #307).
+    /// that teardown stays quiet even then.
     /// </summary>
     public WebSocketConnection(ClientWebSocket ws,
         TimeSpan? pingInterval = null, TimeSpan? pongTimeout = null,
@@ -176,8 +176,8 @@ public sealed class WebSocketConnection : IDisposable
     /// </summary>
     public async Task CloseAsync()
     {
-        // Непотребляющая проверка — освобождение выполняет
-        // Dispose(), у него собственный Interlocked-guard от гонок.
+        // Non-consuming check: the release itself is done by Dispose(),
+        // which has its own Interlocked guard against races.
         if (Volatile.Read(ref _disposed) == 1) return;
         try
         {
@@ -222,7 +222,7 @@ public sealed class WebSocketConnection : IDisposable
         // and the pump reported that as a lost connection: a normal stop or a
         // planned reconnect logged "[WS] Connection lost" and set Failure.
         // The socket is already aborted, so the pump ends by itself, and its
-        // cancellation check keeps that exit quiet (audit #307).
+        // cancellation check keeps that exit quiet.
         if (drained)
         {
             _pumpCts.Dispose();
@@ -308,7 +308,7 @@ public sealed class WebSocketConnection : IDisposable
             // loop can also lose the linked CTS). Either way the cancellation
             // verdict is ours, not the peer's: reporting it as "connection
             // lost" made a normal stop or a planned reconnect log a failure
-            // the operator then reads as a dropped match (audit #307).
+            // the operator then reads as a dropped match.
             if (ct.IsCancellationRequested) return;
             SetFailure(ex);
             Logger.WriteLine($"[WS] Connection lost: {ex.Message}");

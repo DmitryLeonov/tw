@@ -6,11 +6,14 @@ import (
 )
 
 // TestRemainingTurnWindow: the event loop asks the engine how much of the
-// current turn is left when its own deadline fires too early — the engine
-// round clock can start later than the loop timer (Engine.Join restarts it for
-// the first participant). Re-arming with a full TurnDelay in that case would
-// stretch the turn to up to two TurnDelays, so the answer must reflect the
-// elapsed window and never be negative.
+// current turn is left before re-arming its timer. In the current flow this
+// is a safety barrier, not a normal path: StartGame/BeginRound start the
+// clock before the loop arms the timer (Engine.Join restarts it only for the
+// very first participant, while the loop is not running yet), so a deadline
+// that fires early means the clocks drifted for some other reason. Re-arming
+// with a full TurnDelay in that case would stretch the turn to up to two
+// TurnDelays, so the answer must reflect the elapsed window and never be
+// negative.
 func TestRemainingTurnWindow(t *testing.T) {
 	const delay = 200 * time.Millisecond
 	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: delay, Width: 10, Height: 10})

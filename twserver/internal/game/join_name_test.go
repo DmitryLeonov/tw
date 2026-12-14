@@ -3,6 +3,7 @@ package game
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestJoin_EngineEnforcesNameLimit: api-spec §3 caps a player
@@ -11,7 +12,7 @@ import (
 // bot registration) are covered by the same check.
 func TestJoin_EngineEnforcesNameLimit(t *testing.T) {
 	engine := NewEngine(Config{
-		MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500, Width: 20, Height: 20,
+		MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20,
 	})
 	if _, err := engine.Join(strings.Repeat("y", MaxNameBytes)); err != nil {
 		t.Errorf("name at the limit rejected: %v", err)
@@ -32,7 +33,7 @@ func TestJoin_EngineEnforcesNameLimit(t *testing.T) {
 // built-in bots both go through Join — so the rule lives there.
 func TestJoin_RejectsControlCharacters(t *testing.T) {
 	engine := NewEngine(Config{
-		MaxPlayers: 8, MaxTurns: 10, TurnDelay: 500, Width: 20, Height: 20,
+		MaxPlayers: 8, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20,
 	})
 
 	for _, name := range []string{

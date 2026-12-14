@@ -26,8 +26,14 @@ func TestLoadConfig_DefaultValues(t *testing.T) {
 	if cfg.MaxPlayers != DefaultMaxPlayers {
 		t.Errorf("expected max_players %d, got %d", DefaultMaxPlayers, cfg.MaxPlayers)
 	}
-	if cfg.MaxTurns != 200 {
-		t.Errorf("expected max_turns 200, got %d", cfg.MaxTurns)
+	// max_turns defaults to the single game.DefaultMaxTurns constant — the
+	// engine clamp, both bot_config paths and the MAX_TURNS env default read
+	// the same value, so the test pins the constant, not a repeated literal.
+	if game.DefaultMaxTurns != 200 {
+		t.Errorf("game.DefaultMaxTurns is %d, expected 200", game.DefaultMaxTurns)
+	}
+	if cfg.MaxTurns != game.DefaultMaxTurns {
+		t.Errorf("expected max_turns %d, got %d", game.DefaultMaxTurns, cfg.MaxTurns)
 	}
 	// results_dir has no "off" switch: omitting it keeps the
 	// default, anchored to the config file's directory like any relative value.

@@ -67,6 +67,12 @@ const maxBoardDim = 100
 // MarkThreshold <= 0: the cap would be zero and no player could ever score.
 const DefaultMarkThreshold = 5
 
+// DefaultMaxTurns is the match length used by every configuration path when
+// max_turns is unset or non-positive: the env fallback in cmd/server, the
+// config loader defaults, the loader fallback and the engine clamp. One
+// constant so the paths cannot drift apart.
+const DefaultMaxTurns = 200
+
 func NewEngine(cfg Config) *Engine {
 	// Lower bound 1: an explicit max_players: 1 is a legitimate solo match
 	// (useful for tests/debugging) and must be honoured. Only invalid
@@ -76,7 +82,7 @@ func NewEngine(cfg Config) *Engine {
 		cfg.MaxPlayers = 1
 	}
 	if cfg.MaxTurns <= 0 {
-		cfg.MaxTurns = 200
+		cfg.MaxTurns = DefaultMaxTurns
 	}
 	if cfg.TurnDelay <= 0 {
 		cfg.TurnDelay = 15 * time.Second
@@ -344,7 +350,8 @@ func (e *Engine) Observation(playerID string) (*Observation, error) {
 
 // SubmitResult bundles the action submission result with the turn number so
 // the Round Manager can atomically queue ACTION_ACCEPTED alongside the
-// submission. Returns nil when the action is invalid (no ACCEPTED needed).
+// submission. Submit always returns a non-nil result: a rejection is carried
+// in RejectError (Accepted == false), so the consumer never nil-checks.
 type SubmitResult struct {
 	Turn        int
 	Action      Action
@@ -439,10 +446,11 @@ func (e *Engine) BeginRound() {
 // measured on the engine's round clock, and never a negative value. The event
 // loop asks it when its deadline fired early. In the current flow this is a
 // safety barrier rather than a normal path: StartGame starts the clock before
-// the manager arms the timer (Engine.Join no longer restarts it), so an early
-// fire means the two clocks drifted apart for some other reason — re-arming
-// with a full TurnDelay would silently stretch that turn to up to two
-// TurnDelays.
+// the manager arms the timer and BeginRound re-arms it when the loop enters —
+// Engine.Join restarts the clock only for the very first participant, before
+// the loop ever runs — so an early fire means the two clocks drifted apart
+// for some other reason; re-arming with a full TurnDelay would silently
+// stretch that turn to up to two TurnDelays.
 func (e *Engine) RemainingTurnWindow() time.Duration {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

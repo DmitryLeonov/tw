@@ -65,7 +65,7 @@ go build -o bin/twserver ./cmd/server/
 # Start clients in separate terminals
 cd ../twclients/golang && go build -o bin/twclient ./cmd/client/ && ./bin/twclient --name GoClient --config config.json
 cd ../twclients/python && uv run python main.py --name PythonClient --config config.json
-cd ../twclients/csharp && dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name CSharpClient --config config.json --strategy simple
+cd ../twclients/csharp && dotnet publish -c Release && dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name CSharpClient --config config.json --strategy simple
 ```
 
 ## Architecture
@@ -79,6 +79,8 @@ tw/
 ├── twserver/                 # Go game server
 │   ├── README.md
 │   ├── README.rus.md
+│   ├── build.sh / build.cmd      # Build scripts
+│   ├── run.sh / run.cmd          # Run the server standalone
 │   ├── config.json           # Server config (bots, limits, map size)
 │   ├── cmd/server/main.go    # Entry point
 │   ├── internal/
@@ -91,12 +93,15 @@ tw/
     ├── golang/               # Go client
     │   ├── README.md
     │   ├── README.rus.md
+    │   ├── build.sh / build.cmd  # Build scripts
+    │   ├── run.sh / run.cmd      # Client launcher scripts
     │   ├── cmd/client/main.go
     │   ├── internal/
     │   └── config.json
     ├── python/               # Python client
     │   ├── README.md
     │   ├── README.rus.md
+    │   ├── run.sh / run.cmd      # Client launcher scripts
     │   ├── main.py
     │   ├── client/
     │   │   ├── api.py
@@ -108,6 +113,8 @@ tw/
     └── csharp/               # C# client
         ├── README.md
         ├── README.rus.md
+        ├── build.sh / build.cmd  # Build scripts
+        ├── run.sh / run.cmd      # Client launcher scripts
         ├── Program.cs
         ├── TerritoryWars.Client.csproj
         ├── Api/
@@ -222,6 +229,7 @@ done
 
 # C#
 cd twclients/csharp
+dotnet publish -c Release
 for i in 1 2 3 4 5; do
   dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "CSharpClient$i" --strategy simple &
 done
@@ -238,7 +246,7 @@ interactive console after starting all processes:
   2) stop   — stop the game
   3) pause  — pause the game
   4) resume — resume the game
-  5) state  — show game state
+  5) state  — show game state (viewer snapshot)
   6) leaderboard — show leaderboard
   q) quit   — stop all processes
 ```
@@ -260,7 +268,7 @@ command follows the match phase) and a stop button (`⏹`, shown as `↻` once t
 match has finished but has not been closed yet — pressing it returns the server
 to the waiting state). They call the localhost-only console endpoints
 `/api/v1/start`, `/api/v1/pause`, `/api/v1/resume`, `/api/v1/stop`. In the
-waiting phase each connected human client in the player legend also gets a
+waiting phase each registered human client in the player legend also gets a
 `✕` button that sends `POST /api/v1/remove` for that client — it disconnects
 the client and undoes its registration; once the match has started the server
 refuses removal (`409`). The removal also reserves the client's name until the
@@ -340,14 +348,17 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 | Error | Fix |
 |-------|-----|
 | `Connection refused` | Server not running: `./bin/twserver -config config.json` |
-| `401 Unauthorized` | Token expired. Restart client. |
+| `401 Unauthorized` | Token expired — nothing to do: the client notices this itself, re-joins for a fresh token and reconnects the WebSocket (twclients/README.md). |
 | `Stale turn` | Client too slow. Normal under load. |
 | `Not enough energy` | Strategy tries action without energy. Use `pass`. |
 | `Target outside map` | Coordinates out of bounds. Use `% Width` / `% Height` for wrap-around. |
 
 ## Logs
 
-- Server: `logs/server.log` (controlled by `logs_dir` in `config.json`)
+- Server: `logs/server.log` (controlled by `logs_dir` in `config.json`;
+  a relative `logs_dir` resolves against the config file's directory —
+  api-spec §15 — so with the stock `twserver/config.json` the file is
+  `twserver/logs/server.log`)
 - Clients: stdout + log file (`logs_dir/player_name.log`)
 
 To change log directory, set `logs_dir` in `config.json`:

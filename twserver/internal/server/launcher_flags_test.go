@@ -77,7 +77,7 @@ func TestClientLaunchers_FlagsMatchUsage(t *testing.T) {
 
 // TestClientLaunchers_OptionWithoutValue_RefusedWithUsage: an option given
 // without its value must be refused with the advertised Usage on both
-// platforms (audit #308). run.sh assigned "$2" and did "shift 2" under
+// platforms. run.sh assigned "$2" and did "shift 2" under
 // set -e: with no value left, bash died with "shift count out of range" —
 // a raw shell error, no Usage, and the failure mode differed per script.
 // run.cmd read the empty %~2 and started the client with an empty name.
@@ -88,10 +88,10 @@ func TestClientLaunchers_FlagsMatchUsage(t *testing.T) {
 // old code exited silently with bash's shift error, so this pin fails there.
 // An empty value (--name with an empty string) must be refused alike —
 // run.cmd already was; run.sh accepted it and started with the default
-// name (audit #328).
+// name.
 // Extraction stops at the first "done" — the launch line after the loop
 // never runs, so no client process is started. The run.cmd half is static:
-// cmd.exe cannot run here. It also pins the #343 refusal shape: the
+// cmd.exe cannot run here. It also pins the refusal shape: the
 // requires-a-value path goes to its own :needvalue label (no false "Unknown
 // option" on that path) and every refusal line answers on stderr, like
 // run.sh does.
@@ -141,8 +141,9 @@ func TestClientLaunchers_OptionWithoutValue_RefusedWithUsage(t *testing.T) {
 				"(exit %v, output: %q)", dir, err, strings.TrimSpace(got))
 		}
 
-		// An empty value is refused too (#328): run.cmd has done it since
-		// #308, run.sh must answer alike — "./run.sh --name ''" must not
+		// An empty value is refused too: run.cmd has done it since the
+		// earlier option fix, and run.sh must answer alike — "./run.sh
+		// --name ''" must not start the client with the default name.
 		// start the client with the default name.
 		out, err = exec.Command("bash", script, "--name", "").CombinedOutput()
 		got = string(out)
@@ -174,7 +175,7 @@ func TestClientLaunchers_OptionWithoutValue_RefusedWithUsage(t *testing.T) {
 				t.Errorf(`%s/run.cmd: set %s=%%~2 is unquoted — trailing spaces ride into argv`, dir, name)
 			}
 		}
-		// #343: the requires-a-value path must not fall through the label
+		// the requires-a-value path must not fall through the label
 		// that prints "Unknown option" — it jumps to its own :needvalue.
 		if strings.Contains(cmdText, "goto usage") {
 			t.Errorf(`%s/run.cmd: a requires-a-value refusal still routes through the "Unknown option" label`, dir)
@@ -207,13 +208,18 @@ func contains(haystack []string, needle string) bool {
 // TestRootLauncher_UnknownFlagRefused: §17.1 requires both root
 // launchers to reject an unknown flag instead of silently running the full
 // configuration — a typo like "run.cmd --no-bot" must not start bots.
+// The refusal also has to print the flag list: an operator who mistyped one
+// flag needs the valid spellings, not only a rejection.
 func TestRootLauncher_UnknownFlagRefused(t *testing.T) {
 	sh := readLauncher(t, "run.sh")
 	cmd := readLauncher(t, "run.cmd")
 
-	if !strings.Contains(sh, `*)             echo "Unknown: $arg"; exit 1`) &&
-		!regexp.MustCompile(`\*\).*Unknown.*exit 1`).MatchString(sh) {
-		t.Error("run.sh: unknown flags are not refused with Usage/exit")
+	if !strings.Contains(sh, `echo "Unknown: $arg"`) &&
+		!regexp.MustCompile(`(?s)\*\).*?Unknown.*?exit 1`).MatchString(sh) {
+		t.Error("run.sh: unknown flags are not refused with an exit")
+	}
+	if !strings.Contains(sh, "Usage: ./run.sh [--no-go]") {
+		t.Error(`run.sh: the unknown-flag refusal prints no "Usage:" line`)
 	}
 	if !strings.Contains(cmd, "Unknown option: %%a") {
 		t.Error(`run.cmd: unknown flags are silently ignored (no "Unknown option" branch in the flag loop)`)
@@ -222,6 +228,9 @@ func TestRootLauncher_UnknownFlagRefused(t *testing.T) {
 	idx := strings.Index(cmd, "Unknown option: %%a")
 	if idx < 0 || !strings.Contains(cmd[idx:min(idx+400, len(cmd))], "exit /b 1") {
 		t.Error("run.cmd: the unknown-flag branch does not exit with a failure code")
+	}
+	if !strings.Contains(cmd, "Usage: run.cmd [--no-go") {
+		t.Error(`run.cmd: the unknown-flag refusal prints no "Usage:" line`)
 	}
 }
 
@@ -253,5 +262,103 @@ func TestClientLaunchers_CSharpRunCmd_UnknownOptionRefused(t *testing.T) {
 	}
 	if regexp.MustCompile(`(?m)^shift\r?\nshift\r?\n`).MatchString(text) {
 		t.Error("csharp/run.cmd: the unconditional double shift is back — it swallows unknown tokens")
+	}
+}
+
+// TestClientLaunchers_NativeFlagIsPassThroughNotDefault: each per-client
+// launcher seeded its native flag (log-level/strategy) with a non-empty
+// default and appended it to the client command line unconditionally.
+// §11.4 makes CLI flags beat config.json, so the launcher silently
+// overrode the student's log_level/Strategy in config.json — while the
+// root run.sh starts the same clients with only --name/--config and the
+// file applies. The launcher must pass the flag only when the operator
+// actually gave it.
+//
+// The bash half runs the real script with the client command replaced by a
+// PATH stub that prints its argv; the run.cmd half is static (cmd.exe
+// cannot run here): the default assignment must be empty and the launch
+// line must not carry the flag literal.
+func TestClientLaunchers_NativeFlagIsPassThroughNotDefault(t *testing.T) {
+	type launcher struct {
+		dir  string
+		flag string // the native pass-through flag
+		// the command the script launches, as the PATH stub will see it
+		stubName string
+		stubArgs []string
+		value    string // sample value to pass
+	}
+	launchers := []launcher{
+		{"twclients/golang", "--log-level", "twclient", nil, "DEBUG"},
+		{"twclients/python", "--log-level", "uv", []string{"run", "python", "main.py"}, "DEBUG"},
+		{"twclients/csharp", "--strategy", "dotnet", []string{"exec", "bin/Release/net10.0/publish/TerritoryWars.Client.dll"}, "Aggressive"},
+	}
+
+	for _, l := range launchers {
+		// Stub standing in for the client command. Go launches
+		// ./bin/twclient by relative path, so PATH cannot intercept it:
+		// the built binary is swapped for an echo stub for the duration
+		// of the test (bin/ is a build artifact, build.sh re-creates it).
+		// uv/dotnet are resolved through PATH.
+		binDir := t.TempDir()
+		stub := filepath.Join(binDir, l.stubName)
+		script := "#!/usr/bin/env bash\necho \"STUB: $0 $*\"\n"
+		if l.stubArgs != nil {
+			script = "#!/usr/bin/env bash\necho \"STUB: $0 " + strings.Join(l.stubArgs, " ") + " $*\"\n"
+		}
+		if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+			t.Fatalf("write stub: %v", err)
+		}
+		if l.stubName == "twclient" {
+			real := filepath.Join("..", "..", "..", l.dir, "bin", "twclient")
+			backup := real + ".test-orig"
+			if err := os.Rename(real, backup); err != nil {
+				t.Fatalf("%s: build the client first (build.sh): %v", l.dir, err)
+			}
+			t.Cleanup(func() { _ = os.Rename(backup, real) })
+			if err := os.WriteFile(real, []byte(script), 0o755); err != nil {
+				t.Fatalf("install stub: %v", err)
+			}
+		}
+
+		runSh := func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command("bash", filepath.Join("..", "..", "..", l.dir, "run.sh"))
+			cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Args = append(cmd.Args, args...)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s/run.sh %v: %v\n%s", l.dir, args, err, out)
+			}
+			return string(out)
+		}
+
+		if out := runSh(); strings.Contains(out, l.flag) {
+			t.Errorf("%s/run.sh: started the client with %s although the operator never passed it — the launcher overrides config.json (§11.4). Output:\n%s", l.dir, l.flag, out)
+		}
+		if out := runSh(l.flag, l.value); !strings.Contains(out, l.flag+" "+l.value) {
+			t.Errorf("%s/run.sh: %s %s did not reach the client. Output:\n%s", l.dir, l.flag, l.value, out)
+		}
+
+		// run.cmd: static half.
+		data, err := os.ReadFile(filepath.Join("..", "..", "..", l.dir, "run.cmd"))
+		if err != nil {
+			t.Fatalf("read %s/run.cmd: %v", l.dir, err)
+		}
+		text := string(data)
+		defaultVar := map[string]string{"--log-level": "LOGLEVEL", "--strategy": "STRATEGY"}[l.flag]
+		if regexp.MustCompile(`(?mi)^set\s+` + defaultVar + `=[^%\r\n ]`).MatchString(text) {
+			t.Errorf("%s/run.cmd: seeds %s with a non-empty default — the flag would always reach the client and override config.json", l.dir, defaultVar)
+		}
+		// A launch line carries the flag and %VAR% together; the parser
+		// line carries both too but in the requires-a-value comparison
+		// (==""). RE2 has no lookahead, so scan line by line.
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, l.flag) && strings.Contains(line, "%"+defaultVar+"%") && !strings.Contains(line, `==""`) {
+				t.Errorf("%s/run.cmd: appends %s unconditionally to the launch line: %s", l.dir, l.flag, strings.TrimSpace(line))
+			}
+		}
+		if !strings.Contains(text, "%"+defaultVar+"%") {
+			t.Errorf("%s/run.cmd: %s is never used — the pass-through flag no longer reaches the client", l.dir, defaultVar)
+		}
 	}
 }

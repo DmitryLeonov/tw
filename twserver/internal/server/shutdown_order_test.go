@@ -41,8 +41,8 @@ func (a *gatedAgent) Strategy() string { return "simple" }
 // botManager.Shutdown's wg.Wait would never return and the console `quit`
 // would hang holding s.mu.
 //
-// Since the audit the production queue capacity covers the per-player
-// fairness cap (actionQueueCapacity: maxPending × max_players), so a legal
+// The production queue capacity now covers the per-player fairness cap
+// (actionQueueCapacity: maxPending × max_players), so a legal
 // roster can no longer fill the queue and park senders. The parking state
 // is still worth pinning — it is what any future capacity regression or
 // raised maxPending would bring back — so the test shrinks the queue
@@ -129,6 +129,6 @@ func TestShutdown_ReleasesBotsParkedOnTheActionQueue(t *testing.T) {
 			t.Fatal("Server.Shutdown did not recover after stopping the event loop")
 		}
 		t.Fatal("Server.Shutdown deadlocked: botManager.Shutdown waited for bots " +
-			"parked in SubmitAction (audit #202 — the event loop must go down first)")
+			"parked in SubmitAction (the event loop must go down first)")
 	}
 }
