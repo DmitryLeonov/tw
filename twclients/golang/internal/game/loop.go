@@ -416,6 +416,23 @@ func isFatalJoinError(errStr string) bool {
 // runOnConnection plays on a single WebSocket connection.
 // Returns the latest observation and nil when the game ends, or the latest
 // observation and an error when the connection breaks.
+// decideSafely calls strategy.Decide under a recover guard. A panic in a
+// student-edited strategy must not kill the process: an exit code of 2 is
+// not part of the documented contract (§13.1.7), and dying mid-match leaves
+// the server holding the registration (twserver/AGENTS §15) so a restart
+// with the same name is a fatal 409 until the match is restarted. The panic
+// is reported and turned into an error the caller routes through the normal
+// recovery path — the same verdict a strategy exception produces in C#.
+func (l *Loop) decideSafely(obs *models.Observation) (action *models.Action, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			l.logger.Error("strategy panicked", "panic", r, "turn", obs.Turn)
+			action, err = nil, fmt.Errorf("strategy panicked: %v", r)
+		}
+	}()
+	return l.strategy.Decide(obs), nil
+}
+
 func (l *Loop) runOnConnection(ctx context.Context, conn *api.WSConnection, obs *models.Observation) (*models.Observation, error) {
 	defer conn.Close()
 
@@ -458,7 +475,14 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *api.WSConnection, obs 
 		// start). Do NOT wait for turn > 0 — that would hand bots a free
 		// first turn (twclients/AGENTS §6).
 		if obs.Turn != submittedTurn {
-			action := l.strategy.Decide(obs)
+			action, err := l.decideSafely(obs)
+			if err != nil {
+				// A strategy failure leaves this turn unplayed; route it
+				// through the same dead-connection path as any other
+				// mid-turn failure so recovery and the reconnect budget
+				// apply instead of killing the process.
+				return obs, err
+			}
 			msg := api.BuildActionMessage(obs.Turn, action)
 
 			if err := conn.SubmitAction(msg); err != nil {

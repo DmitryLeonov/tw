@@ -113,6 +113,29 @@ def test_build_config_reads_existing_file(tmp_path):
     assert config["max_retries"] == 10
 
 
+def test_build_config_empty_string_falls_back_to_default(tmp_path):
+    """Go's config.Load applies defaults for empty string fields and C#
+    matches; an empty "strategy": "" used to exit 1 (build_strategy has no
+    such name) and an empty "player_name": "" registered an empty name
+    (409), while Go just played simple (#325)."""
+    path = tmp_path / "config.json"
+    path.write_text('{"player_name": "", "strategy": "", "server": ""}')
+    config = client_main.build_config(_args(config=str(path)))
+    assert config["player_name"] == "StudentBot"
+    assert config["strategy"] == "simple"
+    assert config["server"] == "http://127.0.0.1:8080"
+
+
+def test_build_config_empty_string_cli_override_still_wins(tmp_path):
+    """The empty-value fallback sits before the CLI merge (§11.4 order is
+    unchanged): an explicit flag is never replaced by the default."""
+    path = tmp_path / "config.json"
+    path.write_text('{"strategy": ""}')
+    config = client_main.build_config(_args(config=str(path), name="FlagBot"))
+    assert config["player_name"] == "FlagBot"
+    assert config["strategy"] == "simple"
+
+
 # ---: набор log_level разбирает setup_logging, не argparse ---
 
 def _setup_logging_at_root(level: str) -> int:

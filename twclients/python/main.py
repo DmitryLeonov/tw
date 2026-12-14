@@ -156,6 +156,15 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
         file_config = load_config(args.config)
         config.update(file_config)
 
+    # Empty strings from the file fall back to the defaults: Go's
+    # config.Load "applies defaults for empty fields" and C# matches since
+    # the same fix — a bare "strategy": "" used to exit 1 and a bare
+    # "player_name": "" registered an empty name (409), while Go just
+    # played simple (#325).
+    for key, default_value in defaults.items():
+        if isinstance(default_value, str) and config.get(key) == "":
+            config[key] = default_value
+
     if args.server:
         config["server"] = args.server
     if args.name:
@@ -246,6 +255,17 @@ def setup_logging(level: str, log_file: str = "") -> None:
 
 async def run_game(server_url: str, player_name: str, http_timeout: float, strategy_name: str, max_retries: int = 10) -> int:
     """Register and run the async game loop."""
+    # Build strategy BEFORE registering. An unknown name is a configuration
+    # error — exit 1 — and it must be caught before the join: registration
+    # cannot be rolled back, so joining first would burn the player name
+    # and every later run would hit a fatal 409 "already registered" until
+    # the match is restarted (C# validates first too, #324).
+    try:
+        strategy = build_strategy(strategy_name)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return 1
+
     # Register
     try:
         join: JoinResponse = GameApiClient.register(
@@ -266,15 +286,6 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
         player_name=player_name,
         websocket_url=join.websocket_url,
     )
-
-    # Build strategy — the API client exists already, so it must be
-    # closed on this error path too.
-    try:
-        strategy = build_strategy(strategy_name)
-    except ValueError as exc:
-        logger.error("%s", exc)
-        await api_client.close()
-        return 1
 
     # Run game loop. The KeyboardInterrupt branch only fires when the
     # signal lands while a synchronous call is running (the HTTP client is

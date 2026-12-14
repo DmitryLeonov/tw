@@ -53,7 +53,7 @@ public static class Logger
         lock (_lock)
         {
             Console.WriteLine(value);
-            _fileWriter?.WriteLine(value);
+            TryWriteToFile(value);
         }
     }
 
@@ -63,7 +63,45 @@ public static class Logger
         lock (_lock)
         {
             Console.WriteLine(line);
-            _fileWriter?.WriteLine(line);
+            TryWriteToFile(line);
+        }
+    }
+
+    /// <summary>
+    /// Extends Init's fallback to failures that appear after startup: a log
+    /// write that throws (disk full, file removed, handle invalidated) must
+    /// not travel out of the caller — from GameLoop it becomes [FATAL] exit
+    /// 1, from the WS read-pump it is reported as a lost connection, and in
+    /// both cases a logging problem is paid for as a game problem. Warn on
+    /// stderr and degrade to console-only, the same shape as the
+    /// unreachable-logs_dir fallback (AGENTS §12.3; Go and Python never
+    /// surface writer errors either). Caller must hold _lock.
+    /// </summary>
+    private static void TryWriteToFile(string? line)
+    {
+        if (_fileWriter == null)
+            return;
+        try
+        {
+            _fileWriter.WriteLine(line);
+        }
+        catch (Exception ex)
+        {
+            // The handle is broken beyond this line: drop the writer so the
+            // warning is printed once, not on every log call. Dispose is
+            // best effort — it usually throws for the same reason.
+            try
+            {
+                _fileWriter.Dispose();
+            }
+            catch
+            {
+                // Already degraded to console-only.
+            }
+
+            _fileWriter = null;
+            Console.Error.WriteLine(
+                $"Warning: log write failed, continuing console-only: {ex.Message}");
         }
     }
 

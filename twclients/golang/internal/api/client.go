@@ -33,11 +33,17 @@ type Client struct {
 
 // New creates a Client ready to interact with the server.
 // baseURL is the full server URL (e.g. "http://localhost:8080").
+// Trailing slashes are trimmed here — the single normalization point:
+// endpoint URLs are built by plain concatenation below, and "http://host/"
+// would produce "//api/v1/join", which ServeMux answers with a 301 that
+// turns the POST into a bodyless GET (405). Python rstrips "/" and C#
+// TrimEnds('/') in their constructors; the WS path already trims slashes
+// on its own.
 // token is the authentication token obtained from Join.
 func New(baseURL, token string) *Client {
 	const defaultTimeout = 10 * time.Second
 	return &Client{
-		baseURL: baseURL,
+		baseURL: strings.TrimRight(baseURL, "/"),
 		httpClient: &http.Client{
 			Timeout: defaultTimeout,
 		},

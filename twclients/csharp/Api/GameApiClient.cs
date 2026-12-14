@@ -38,8 +38,10 @@ public class GameApiClient : IDisposable
         // Real player name is required: GameLoop uses it for re-joining
         // with a fresh token after the server invalidated the old one.
         _playerName = playerName;
-        // Endpoint from the join response that created this client — the
-        // initial join happens in Program.cs, before the client exists
+        // Endpoint from the join response that created this client. Program.cs
+        // joins through JoinAsync on this same client, so the parameter is
+        // only a fallback for callers that already hold a join response
+        // (empty value falls back to "/ws" at dial time).
         _wsPath = string.IsNullOrWhiteSpace(websocketUrl) ? "/ws" : websocketUrl!;
 
         _httpTimeout = TimeSpan.FromSeconds(timeoutSeconds);
@@ -94,10 +96,19 @@ public class GameApiClient : IDisposable
             Logger.WriteLine($"[ERROR] HTTP request failed: {ex.Message}");
             throw;
         }
-        catch (TaskCanceledException)
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
+            // HttpClient reports its Timeout as TaskCanceledException, which
+            // derives from OperationCanceledException — and GameLoop reads
+            // OCE as «stop the client» (exit 0). A slow server is a
+            // connection failure, not a shutdown (AGENTS §13.1.8 formulates
+            // the same rule for the WS handshake): report it as
+            // TimeoutException so the existing recovery branches
+            // (catch Exception) retry through the reconnect budget. A real
+            // cancellation still propagates as OCE.
             Logger.WriteLine("[ERROR] Request timed out.");
-            throw;
+            throw new TimeoutException(
+                $"HTTP request timed out after {_httpTimeout.TotalSeconds:F0}s");
         }
     }
 
@@ -126,10 +137,15 @@ public class GameApiClient : IDisposable
             Logger.WriteLine($"[ERROR] Leaderboard request failed: {ex.Message}");
             throw;
         }
-        catch (TaskCanceledException)
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
+            // Same conversion as GetObservationAsync: an HttpClient timeout
+            // is a connection failure (TimeoutException), not a shutdown
+            // (OCE), so the wait-for-next-game loop keeps waiting instead of
+            // ending the client (AGENTS §13.1.8).
             Logger.WriteLine("[ERROR] Leaderboard request timed out.");
-            throw;
+            throw new TimeoutException(
+                $"Leaderboard request timed out after {_httpTimeout.TotalSeconds:F0}s");
         }
     }
 
@@ -152,10 +168,25 @@ public class GameApiClient : IDisposable
         {
             Content = content
         };
-        var response = await _httpClient.SendAsync(request, ct);
-
-        var responseJson = await response.Content.ReadAsStringAsync(ct);
-        var join = ParseJoinResponse((int)response.StatusCode, responseJson);
+        JoinResponse join;
+        try
+        {
+            var response = await _httpClient.SendAsync(request, ct);
+            var responseJson = await response.Content.ReadAsStringAsync(ct);
+            join = ParseJoinResponse((int)response.StatusCode, responseJson);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Same conversion as the other endpoints: an HttpClient timeout
+            // is a TimeoutException (retryable connection failure), not an
+            // OperationCanceledException — GameLoop reads OCE as «stop the
+            // client», so a slow server during a re-join would end the
+            // client instead of burning one reconnect-budget attempt
+            // (AGENTS §13.2: timeouts are not fatal, re-join repeats).
+            Logger.WriteLine("[ERROR] Join request timed out.");
+            throw new TimeoutException(
+                $"Join request timed out after {_httpTimeout.TotalSeconds:F0}s");
+        }
 
         // The server names the WebSocket endpoint it serves (api-spec §3) —
         // remember it for ConnectWebSocketAsync instead of assuming "/ws"

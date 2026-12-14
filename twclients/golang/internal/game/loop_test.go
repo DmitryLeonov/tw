@@ -679,6 +679,66 @@ func TestRunStopsAtMaxReconnectsWhenSocketKeepsDropping(t *testing.T) {
 	}
 }
 
+// panickingStrategy simulates a bug in a student-edited strategy: Decide
+// panics instead of returning.
+type panickingStrategy struct{}
+
+func (panickingStrategy) Decide(obs *models.Observation) *models.Action {
+	panic("strategy bug: slice index out of range")
+}
+
+// TestRunSurvivesStrategyPanic (#322): a panic inside Strategy.Decide must
+// not take the process down — exit 2 is not part of the documented
+// contract (§13.1.7), and dying mid-match leaves the server holding the
+// registration, so a restart with the same name is a fatal 409 until the
+// match is restarted. The panic must route through the dead-connection
+// path: the reconnect budget is consumed and Run returns the designed
+// clean stop — the same verdict C#'s ThrowingStrategy pins.
+func TestRunSurvivesStrategyPanic(t *testing.T) {
+	var upgrades int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":1,"game_over":false,"player_id":"p1"}`)
+		case "/ws":
+			atomic.AddInt32(&upgrades, 1)
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"CONNECTED","message":"connected"}`))
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(observationEvent(0, false, 5)))
+			// The socket stays healthy: the loop must fail on the strategy,
+			// not on the transport.
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	l := NewWithLogger(api.New(srv.URL, "tok"), panickingStrategy{}, discardLog(), 3)
+	l.eventTimeout = 100 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	// Before the fix this line took the whole test process down.
+	err := l.Run(ctx)
+	if err != nil {
+		t.Fatalf("expected clean stop after the reconnect budget, got %v", err)
+	}
+	if n := atomic.LoadInt32(&upgrades); n < 3 {
+		t.Errorf("WS handshakes = %d, want ≥3: the strategy panic must go through the reconnect path (initial + reconnects before the budget stops)", n)
+	}
+}
+
 // TestBackoffIsInterruptible (AGENTS §13.1.5/§13.1.7): Ctrl+C is
 // the documented stop path, but the reconnect loop slept through it with
 // time.Sleep, so a stop pressed during the backoff looked like a hang for up

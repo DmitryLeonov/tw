@@ -175,12 +175,32 @@ func TestRunExitsOneOnFatalRejoin(t *testing.T) {
 
 // TestRunExitsOneOnUnknownStrategy (parity): a configuration
 // error exits 1 even though the join succeeded.
+// TestRunExitsOneOnUnknownStrategy (#324): an unknown strategy name is a
+// configuration error — exit 1 — and it must be caught before the join:
+// registration cannot be rolled back, so joining first would burn the
+// player name and every later run would hit a fatal 409 "already
+// registered" until the match is restarted (C# validates first too). The
+// mock counts join calls; none may happen.
 func TestRunExitsOneOnUnknownStrategy(t *testing.T) {
-	srv := mockGameServer(t, http.StatusCreated)
+	var joins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/join":
+			joins.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"player_id":"p1","token":"t1","websocket_url":"/ws"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
 
 	code := run(context.Background(), []string{"--config", writeConfig(t, "bogus"), "--server", srv.URL})
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1 for an unknown strategy", code)
+	}
+	if got := joins.Load(); got != 0 {
+		t.Errorf("join calls = %d, want 0: strategy validation must precede registration (#324)", got)
 	}
 }
 

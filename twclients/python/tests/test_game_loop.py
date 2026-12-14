@@ -943,31 +943,35 @@ def test_run_recovers_from_a_failed_initial_connect_and_closes(monkeypatch):
     assert api.closed
 
 
-def test_run_game_closes_client_on_unknown_strategy(monkeypatch):
-    """Main.run_game created the API client before building
-    the strategy and leaked it when the strategy name was invalid."""
+def test_unknown_strategy_does_not_register(monkeypatch):
+    """#324: run_game validates the strategy name BEFORE registering.
+    The old order (join → strategy) leaked the API client and, worse,
+    burned the player name: registration is not rolled back, so every
+    later run hit a fatal 409 "already registered" until the match was
+    restarted. C# validates first too — now all three do."""
     import main as main_mod
 
-    created = {}
+    attempts = {"register": 0, "client": 0}
 
     class FakeClient:
         def __init__(self, **kwargs):
-            self.closed = False
-            created["client"] = self
+            attempts["client"] += 1
 
         @staticmethod
         def register(base_url, name, timeout):
+            attempts["register"] += 1
             return JoinResponse(player_id="p1", token="t", websocket_url="/ws")
 
         async def close(self):
-            self.closed = True
+            pass
 
     monkeypatch.setattr(main_mod, "GameApiClient", FakeClient)
 
     code = asyncio.run(main_mod.run_game("http://x", "Bot", 5, "no-such-strategy"))
 
     assert code == 1
-    assert created["client"].closed
+    assert attempts["register"] == 0, "an unknown strategy must not reach registration"
+    assert attempts["client"] == 0
 
 
 def test_reconnect_raises_when_join_reports_game_already_started():
@@ -1151,6 +1155,107 @@ def test_final_report_goes_through_the_logger(caplog, capsys):
     out = capsys.readouterr().out
     assert "GAME OVER" not in out
     assert "Leaderboard" not in out
+
+
+class FlakyStrategy:
+    """Stub strategy whose decide raises on the first call and passes
+    afterwards — the shape of a bug in student-edited code."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def decide(self, observation):
+        self.calls += 1
+        if self.calls == 1:
+            raise IndexError("strategy bug: index out of range")
+        return Action(type="pass")
+
+
+def test_strategy_exception_goes_through_recovery(monkeypatch, caplog):
+    """#322: an exception from strategy.decide used to escape run() as a
+    traceback and exit 1 while the server kept the registration — a restart
+    with the same name is a fatal 409 until the match is restarted. C#
+    routes a throwing strategy through connection recovery (ThrowingStrategy
+    pins); Python must answer alike: the attempt goes through _recover, the
+    budget applies, the match continues on the next observation, and the
+    client closes cleanly."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
+    api = CanonicalApi([
+        Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+        Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2)),
+        Event(type="OBSERVATION", turn=3, observation=make_observation(turn=3, game_over=True)),
+    ], slices=[make_observation(turn=1)])
+    strategy = FlakyStrategy()
+
+    with caplog.at_level(logging.INFO, logger="client.game_loop"):
+        asyncio.run(SingleGameLoop(api_client=api, strategy=strategy, max_retries=2).run())
+
+    assert strategy.calls == 2, "the loop must decide again after recovery"
+    assert api.connects == 2, "the strategy failure must go through the reconnect path"
+    assert api.submitted_turns == [2], "the failed turn stays unplayed, the next one is played"
+    assert api.closed, "run() must still close the API client"
+    assert "Strategy failed" in caplog.text
+
+
+def test_observation_event_without_payload_warns(caplog):
+    """#330: the Go binding warns when an OBSERVATION frame carries no
+    payload; Python silently dropped it, leaving no trace of a server
+    anomaly. The frame must be skipped (the wait continues) with a warning."""
+    api = CanonicalApi([
+        Event(type="OBSERVATION", turn=1, observation=None),
+        Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+        Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2, game_over=True)),
+    ])
+
+    with caplog.at_level(logging.WARNING, logger="client.game_loop"):
+        asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy()).run())
+
+    assert "OBSERVATION event without a payload" in caplog.text
+    assert api.submitted_turns == [1], "the wait must continue to the real observation"
+
+
+def test_legacy_registration_closed_marker_is_not_fatal_in_python():
+    """§13.2 fixes the asymmetry as accepted policy: Go and C# match both
+    legacy strings, Python only "game stopped" — "registration is closed"
+    must stay OUT of the Python fatal set (the code was right, the comment
+    claimed otherwise; this pin keeps the comment from being "fixed" the
+    wrong way back)."""
+    assert "registration is closed" not in _FATAL_JOIN_MARKERS
+    assert "game stopped" in _FATAL_JOIN_MARKERS
+
+
+def test_print_leaderboard_without_list_warns(caplog):
+    """#326 parity with Go TestPrintFinalStateLeaderboardWithoutList and C#
+    PrintFinalLeaderboard_ResponseWithoutList_WarnsAndKeepsWaiting: a
+    leaderboard response without a list (null or missing key) is a data
+    problem and must be reported as one — the old code printed an empty
+    table silently, and a null reaching the loop turned into the network
+    error message from the except."""
+
+    class NoListApi:
+        @staticmethod
+        def get_leaderboard():
+            return {"status": {"turn": 3}, "leaderboard": None}
+
+    loop = GameLoop(api_client=NoListApi(), strategy=PassStrategy())
+    with caplog.at_level(logging.WARNING, logger="client.game_loop"):
+        loop._print_leaderboard()
+
+    assert "Leaderboard response has no list" in caplog.text
+    assert "Could not fetch leaderboard" not in caplog.text
+
+    class MissingKeyApi:
+        @staticmethod
+        def get_leaderboard():
+            return {"status": {"turn": 3}}
+
+    loop = GameLoop(api_client=MissingKeyApi(), strategy=PassStrategy())
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="client.game_loop"):
+        loop._print_leaderboard()
+
+    assert "Leaderboard response has no list" in caplog.text
+    assert "Could not fetch leaderboard" not in caplog.text
 
 
 def test_print_leaderboard_malformed_entries_do_not_break_the_report(caplog):

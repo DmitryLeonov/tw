@@ -88,7 +88,8 @@ public class GameLoopTests
              "leaderboard":[{"player_id":"p01","score":42},{"player_id":"p02","score":30}],
              "results":[]}
             """,
-        int? wsRejectStatus = null)
+        int? wsRejectStatus = null,
+        TimeSpan? stateSlowFirst = null)
     {
         int port;
         var probe = new TcpListener(IPAddress.Loopback, 0);
@@ -162,35 +163,58 @@ public class GameLoopTests
                     continue; // upgraded: no plain HTTP response
                 }
 
-                string path = ctx.Request.Url!.AbsolutePath;
-                (int status, string body) response;
-                switch (path)
+                // Plain HTTP is served on its own task: a handler that
+                // stalls (stateSlowFirst below) must not block the listener
+                // for the other endpoints — the client keeps reaching
+                // join/leaderboard while the slow call is still in flight,
+                // like against a real server.
+                _ = Task.Run(async () =>
                 {
-                    case "/api/v1/state":
-                        mock.RecordHttp("state");
-                        response = state(Interlocked.Increment(ref mock._stateCalls));
-                        break;
-                    case "/api/v1/join":
-                        mock.RecordHttp("join");
-                        response = (join ??
-                            (_ => (201, """{"player_id":"p01","token":"fresh-token","websocket_url":"/ws"}""")))
-                            (Interlocked.Increment(ref mock._joinCalls));
-                        break;
-                    case "/api/v1/leaderboard":
-                        mock.RecordHttp("leaderboard");
-                        Interlocked.Increment(ref mock._leaderboardHits);
-                        response = (200, leaderboard);
-                        break;
-                    default:
-                        response = (404, """{"error":"not found"}""");
-                        break;
-                }
+                    string path = ctx.Request.Url!.AbsolutePath;
+                    (int status, string body) response;
+                    switch (path)
+                    {
+                        case "/api/v1/state":
+                            mock.RecordHttp("state");
+                            int stateCall = Interlocked.Increment(ref mock._stateCalls);
+                            if (stateSlowFirst != null && stateCall == 1)
+                                await Task.Delay(stateSlowFirst.Value);
+                            response = state(stateCall);
+                            break;
+                        case "/api/v1/join":
+                            mock.RecordHttp("join");
+                            response = (join ??
+                                (_ => (201, """{"player_id":"p01","token":"fresh-token","websocket_url":"/ws"}""")))
+                                (Interlocked.Increment(ref mock._joinCalls));
+                            break;
+                        case "/api/v1/leaderboard":
+                            mock.RecordHttp("leaderboard");
+                            Interlocked.Increment(ref mock._leaderboardHits);
+                            response = (200, leaderboard);
+                            break;
+                        default:
+                            response = (404, """{"error":"not found"}""");
+                            break;
+                    }
 
-                ctx.Response.StatusCode = response.status;
-                ctx.Response.ContentType = "application/json";
-                var bytes = Encoding.UTF8.GetBytes(response.body);
-                await ctx.Response.OutputStream.WriteAsync(bytes);
-                ctx.Response.Close();
+                    try
+                    {
+                        ctx.Response.StatusCode = response.status;
+                        ctx.Response.ContentType = "application/json";
+                        var bytes = Encoding.UTF8.GetBytes(response.body);
+                        await ctx.Response.OutputStream.WriteAsync(bytes);
+                    }
+                    catch
+                    {
+                        // The client gave up on a slow answer (the timeout
+                        // pins) — the refusal it observed is the assertion,
+                        // the mock must stay alive for the next request.
+                    }
+                    finally
+                    {
+                        try { ctx.Response.Close(); } catch { }
+                    }
+                });
             }
         });
 
@@ -1170,6 +1194,105 @@ public class GameLoopTests
             Assert.False(run.IsFaulted);
             Assert.Equal(GameLoop.GameOutcome.Stop, await run); // clean stop, exit 0
             Assert.Equal(3, mock.JoinCalls);
+        }
+        finally
+        {
+            mock.Stop();
+        }
+    }
+
+    /// <summary>
+    /// An HttpClient timeout surfaces as TaskCanceledException, which derives
+    /// from OperationCanceledException — and every wait site in GameLoop
+    /// reads OCE as «the user stopped the client». So a /api/v1/state that
+    /// answered slower than http_timeout ended the whole client with a clean
+    /// Stop (exit 0) in the middle of a match: no reconnect budget, no
+    /// re-join, no second chance, while Go and Python keep playing in the
+    /// same scenario. The API layer now converts the timeout to
+    /// TimeoutException (the form the WS-handshake deadline already used,
+    /// AGENTS §13.1.8), so the failed slice goes through the §13.2 recovery.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_StateSliceTimeout_GoesThroughRecoveryNotStop()
+    {
+        MockServer mock = null!;
+        mock = StartMockServer(
+            (ws, index) => index == 1
+                // The state channel looks alive but delivers nothing — the
+                // half-open connection the HTTP slice fallback exists for.
+                ? Task.Delay(TimeSpan.FromSeconds(30))
+                // The recovered connection behaves: turn 2 is served and
+                // every action is resolved.
+                : ServeGameChannel(mock, ws, 2),
+            _ => (200, StateJson(2)),
+            stateSlowFirst: TimeSpan.FromSeconds(3));
+        try
+        {
+            // http_timeout = 1 s: the 3 s state answer is a timeout, not a
+            // shutdown. The event budget is small so the slice is taken soon.
+            using var api = new GameApiClient(mock.BaseUrl, "tok", 1, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 3,
+                eventTimeout: TimeSpan.FromMilliseconds(200));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+            var outcome = await loop.RunAsync(cts.Token); // ends via cancellation
+
+            Assert.Equal(GameLoop.GameOutcome.Stop, outcome); // the cancel, not the budget
+            // The timeout was a connection failure: the recovery re-dialled
+            // the state channel instead of ending the client.
+            Assert.True(mock.WsHandshakes >= 2,
+                $"only {mock.WsHandshakes} handshakes — the slice timeout stopped the client instead of recovering");
+            Assert.True(mock.Frames >= 1,
+                "no action was ever submitted — the client died on the first slow state answer");
+        }
+        finally
+        {
+            mock.Stop();
+        }
+    }
+
+    /// <summary>
+    /// The same timeout on the wait-for-next-game state poll (§13.4): before
+    /// the fix the OCE read as a clean shutdown and the client exited 0 while
+    /// the server was merely slow. After it the failure goes through the
+    /// §13.2 re-join branch and the client resumes playing the next game.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_StateTimeoutWhileWaitingForNextGame_KeepsTheClientAlive()
+    {
+        MockServer mock = null!;
+        mock = StartMockServer(
+            async (ws, index) =>
+            {
+                if (index == 1)
+                {
+                    // The match ends naturally on the first connection: the
+                    // final OBSERVATION carries game_over=true (§6.1 p.7).
+                    await SendEventAsync(ws, """{"type":"CONNECTED","message":"connected"}""");
+                    await SendEventAsync(ws, ObservationEvent(5, gameOver: true, score: 42));
+                    await Task.Delay(TimeSpan.FromSeconds(30));
+                    return;
+                }
+                await ServeGameChannel(mock, ws, 1);
+            },
+            _ => (200, StateJson(5, gameOver: true)),
+            stateSlowFirst: TimeSpan.FromSeconds(3));
+        try
+        {
+            using var api = new GameApiClient(mock.BaseUrl, "tok", 1, "TestBot");
+            var loop = new GameLoop(api, new PassStrategy(), maxRetries: 10,
+                reconnectDelay: TimeSpan.FromMilliseconds(200));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+            var outcome = await loop.RunAsync(cts.Token); // ends via cancellation
+
+            Assert.Equal(GameLoop.GameOutcome.Stop, outcome); // the cancel, not the budget
+            // The wait survived the slow state answer: the §13.2 re-join ran
+            // and the second game was dialled and played.
+            Assert.True(mock.JoinCalls >= 1,
+                "the state timeout ended the wait instead of re-joining for the next game");
+            Assert.True(mock.WsHandshakes >= 2, "the second game was never dialled");
+            Assert.True(mock.Frames >= 1, "the second game was never played");
         }
         finally
         {

@@ -473,7 +473,10 @@ func (rm *RoundManager) armTurnTimer(d time.Duration) <-chan time.Time {
 }
 
 // rearmTurnDelay picks the wait for a turn whose deadline fired without the
-// engine resolving it. Normally that is the remainder of the engine round
+// engine resolving it. With the current lifecycle that fire is unreachable
+// (the timer is armed on the refreshed round clock, so the window has always
+// elapsed) — this is a safety barrier for a future change to the round-clock
+// lifecycle, and its normal answer is the remainder of the engine round
 // clock. An empty roster is the degenerate case: ResolveExpiredTurn refuses
 // to resolve when there are no players and never sets game over, so the
 // remainder is always 0 and a zero-length timer fires again immediately —
@@ -750,11 +753,15 @@ mainLoop:
 				// Start timeout for the new turn.
 				timeoutCh = rm.armTurnTimer(rm.engine.Config().TurnDelay)
 			} else {
-				// The deadline fired before the turn had lived its window:
-				// the engine round clock can start later than this timer
-				// (Engine.Join restarts it for the first participant).
-				// Re-arm for the remainder — a full TurnDelay here would
-				// stretch the turn to up to two TurnDelays.
+				// Safety barrier, not a reachable path with the current
+				// lifecycle: the timer is only armed with a full TurnDelay
+				// after roundStarted was refreshed, or with the exact
+				// remainder after Resume, and a Go timer never fires before
+				// its deadline — so the window has always elapsed here and
+				// ResolveExpiredTurn returns true. Kept in case the round
+				// clock lifecycle ever changes: re-arming with a full
+				// TurnDelay on an early fire would stretch the turn to up
+				// to two TurnDelays.
 				timeoutCh = rm.armTurnTimer(rm.rearmTurnDelay())
 			}
 

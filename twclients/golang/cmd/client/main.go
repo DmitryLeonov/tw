@@ -87,6 +87,19 @@ func run(ctx context.Context, args []string) int {
 		"strategy", cfg.Strategy,
 	)
 
+	// Create strategy before joining. An unknown name is a configuration
+	// error — exit 1 like the Python/C# clients instead of silently
+	// downgrading to simple, which would run an algorithm the student did
+	// not write. Validating before the join matters: registration cannot
+	// be rolled back, so joining first would burn the player name and the
+	// next run would hit a fatal 409 "already registered" until the match
+	// is restarted (C# validates first too).
+	strat, err := createStrategy(cfg.Strategy, logger)
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
+		return 1
+	}
+
 	// Join the game. The returned client is used for the whole process:
 	// the game loop's re-join reads the player name from this very
 	// instance (l.api.PlayerName()), and Join() records the name on the
@@ -110,15 +123,6 @@ func run(ctx context.Context, args []string) int {
 	}
 	logger.Info("joined game", "player_id", joinResp.PlayerID, "websocket_url", joinResp.WebsocketURL)
 	defer client.Close()
-
-	// Create strategy. An unknown name is a configuration error — exit 1
-	// like the Python/C# clients instead of silently downgrading to
-	// simple, which would run an algorithm the student did not write
-	strat, err := createStrategy(cfg.Strategy, logger)
-	if err != nil {
-		logger.Error("invalid configuration", "error", err)
-		return 1
-	}
 
 	// Create and run game loop.
 	loop := game.NewWithLogger(client, strat, logger, cfg.MaxRetries)
@@ -149,6 +153,9 @@ func joinServer(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*
 	client.SetTimeout(time.Duration(cfg.HTTPTimeout) * time.Second)
 	joinResp, err := client.Join(ctx, cfg.PlayerName)
 	if err != nil {
+		// main's "defer client.Close()" is not installed yet — release the
+		// transport's idle connections here instead of leaving them to GC.
+		client.Close()
 		return nil, nil, err
 	}
 	return client, joinResp, nil

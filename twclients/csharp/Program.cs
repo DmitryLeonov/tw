@@ -1,5 +1,3 @@
-using System.Net.WebSockets;
-using System.Text;
 using TerritoryWars;
 using TerritoryWars.Api;
 using TerritoryWars.Game;
@@ -126,30 +124,28 @@ catch (ArgumentException ex)
 // Register player with the server. Any failure — 409 (game stopped,
 // match is full, duplicate name), connection refused, timeout — must
 // produce a logged graceful exit, never an unhandled exception.
+//
+// The join goes through GameApiClient.JoinAsync, not a second hand-rolled
+// HttpClient: the old block duplicated the request, the response parsing
+// and the timeout classification in a copy that drifted from the client's
+// own join — the same HTTP timeout exited 1 before the game and 0 inside
+// it, and the process carried two HttpClients (AGENTS §9: one client).
+// JoinAsync adopts the fresh token and websocket_url on the client itself,
+// so no second construction round-trip is needed below.
 Logger.WriteLine("[AUTH] Registering player...");
-using var httpClient = new HttpClient
-{
-    Timeout = TimeSpan.FromSeconds(timeoutSeconds)
-};
+using var apiClient = new GameApiClient(baseUrl, "", timeoutSeconds, name);
 
 JoinResponse joinResult;
 try
 {
-    var joinPayload = new { name = name };
-    var joinJson = System.Text.Json.JsonSerializer.Serialize(joinPayload, Wire.SendOptions);
-    var joinContent = new System.Net.Http.StringContent(joinJson, Encoding.UTF8);
-    joinContent.Headers.ContentType!.MediaType = "application/json";
-
-    var joinResponse = await httpClient.PostAsync(
-        $"{baseUrl}/api/v1/join", joinContent, cts.Token);
-    var joinBody = await joinResponse.Content.ReadAsStringAsync(cts.Token);
-    joinResult = GameApiClient.ParseJoinResponse(
-        (int)joinResponse.StatusCode, joinBody);
+    joinResult = await apiClient.JoinAsync(name, cts.Token);
 }
 catch (OperationCanceledException) when (!cts.IsCancellationRequested)
 {
-    // HttpClient timeout: TaskCanceledException derives from
-    // OperationCanceledException but is NOT a user interrupt.
+    // Defensive: JoinAsync reports an HttpClient timeout as
+    // TimeoutException (AGENTS §13.1.8), so it lands in the Exception
+    // branch below — still exit 1. OCE without a user cancel can only
+    // come from a deeper layer here.
     Logger.WriteLine($"[AUTH] Registration failed: no response within {timeoutSeconds}s");
     return 1;
 }
@@ -169,15 +165,6 @@ catch (Exception ex)
 }
 
 Logger.WriteLine($"[AUTH] Registered as {joinResult.PlayerId}");
-
-// Create API client with token
-var apiClient = new GameApiClient(
-    baseUrl,
-    joinResult.Token,
-    timeoutSeconds,
-    name,
-    // The endpoint the server reported at join (api-spec §3).
-    joinResult.WebsocketUrl);
 
 var exitCode = 0;
 try

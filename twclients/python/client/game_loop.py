@@ -52,10 +52,12 @@ RECONNECT_DELAY_SECONDS = 2.0
 
 # Join rejections the server will not lift for this match, so retrying is
 # pointless (AGENTS §13.2). "game stopped" is unreachable over HTTP today and
-# "registration is closed" is legacy, both matched for compatibility with
-# older servers (§13.2). "removed by the operator" is the reserved-name
-# verdict of a console removal — it stands until the match is restarted
-# (twserver/AGENTS §15.7).
+# matched for compatibility with older servers (§13.2). "registration is
+# closed" is the other legacy marker — deliberately NOT matched here: §13.2
+# fixes the asymmetry (Go and C# match both legacy strings, Python only
+# "game stopped"), so this tuple is the whole Python set. "removed by the
+# operator" is the reserved-name verdict of a console removal — it stands
+# until the match is restarted (twserver/AGENTS §15.7).
 _FATAL_JOIN_MARKERS = (
     "game stopped",
     "match is full",
@@ -226,8 +228,23 @@ class GameLoop:
             # the action queue until start). Do NOT wait for turn > 0 —
             # that would hand bots a free first turn (AGENTS §6).
             if observation.turn != submitted_turn:
-                # Decide action
-                action = self.strategy.decide(observation)
+                # Decide action. The strategy is student-edited code: an
+                # exception from it must not reach main (traceback, exit 1,
+                # and the server keeps the registration — a restart with the
+                # same name is a fatal 409 until the match is restarted).
+                # Route it through the same recovery path a connection
+                # failure takes, the verdict C# pins for a throwing
+                # strategy (#322).
+                try:
+                    action = self.strategy.decide(observation)
+                except Exception:
+                    logger.exception("Strategy failed — reconnecting")
+                    observation = await self._recover(max_reconnects)
+                    if observation is None:
+                        return None
+                    self._note_progress(observation)
+                    submitted_turn = -1
+                    continue
 
                 # Build and submit action message
                 msg = ActionMessage(type="ACTION", turn=observation.turn, actions=[action])
@@ -512,7 +529,13 @@ class GameLoop:
 
             logger.debug("Received event type=%s turn=%d", event.type, event.turn)
 
-            if event.type == "OBSERVATION" and event.observation is not None:
+            if event.type == "OBSERVATION":
+                if event.observation is None:
+                    # Parity with Go, which warns on this frame: an
+                    # OBSERVATION without a payload is a server anomaly,
+                    # and silently dropping it left no trace (#330).
+                    logger.warning("OBSERVATION event without a payload — ignored")
+                    continue
                 obs = event.observation
                 if obs.game_over or obs.turn > not_before:
                     return obs
@@ -591,7 +614,15 @@ class GameLoop:
         try:
             data = self.api_client.get_leaderboard()
             status = data.get("status", {})
-            leaderboard = data.get("leaderboard", [])
+            leaderboard = data.get("leaderboard")
+            if not isinstance(leaderboard, list):
+                # Parity with Go/C#: a response without a list (missing key
+                # or null) is a data problem and must be reported as one —
+                # an empty table printed silently blamed the scoreboard,
+                # and a null reaching the loop turned into a network error
+                # from the except below (#326).
+                logger.warning("Leaderboard response has no list")
+                leaderboard = []
             logger.info("Leaderboard:")
             for rank, player in enumerate(leaderboard, 1):
                 # Go skips non-object entries and defaults a missing score;

@@ -1285,6 +1285,44 @@ func TestClearPlayers_RestoresTerrainTypes(t *testing.T) {
 	}
 }
 
+// TestClearPlayers_TurnChannelLifecycle (#314): ClearPlayers closes the
+// entry turnChanged channel unconditionally and installs a fresh open one,
+// exactly like Reset — every engine close site swaps in a replacement under
+// the same lock, so the entry channel is always open here. A second call
+// must not panic.
+func TestClearPlayers_TurnChannelLifecycle(t *testing.T) {
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	e := NewEngine(cfg)
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	e.mu.Lock()
+	entry := e.turnChanged
+	e.mu.Unlock()
+
+	e.ClearPlayers()
+
+	e.mu.Lock()
+	fresh := e.turnChanged
+	e.mu.Unlock()
+	if fresh == entry {
+		t.Fatal("ClearPlayers must swap in a fresh turnChanged channel")
+	}
+	select {
+	case <-entry:
+	default:
+		t.Fatal("the entry turnChanged channel was left open — the unconditional close is gone")
+	}
+	select {
+	case <-fresh:
+		t.Fatal("the fresh turnChanged channel must start open")
+	default:
+	}
+
+	e.ClearPlayers() // must not panic on the second pass
+}
+
 // TestRemovePlayer_RestoresTerrainType: releasing a removed player's cells
 // must restore the original terrain, including the former base cell.
 func TestRemovePlayer_RestoresTerrainType(t *testing.T) {
@@ -1549,7 +1587,10 @@ func TestApplyActionLocked_RejectReasons(t *testing.T) {
 		{"fortify enemy cell", 5, Action{Type: "fortify", Target: pt(south)}, false, "you can only fortify your own cell"},
 		{"fortify no energy", 1, Action{Type: "fortify", Target: pt(Point{alice.X, alice.Y})}, false, "not enough energy"},
 		{"unknown action", 5, Action{Type: "teleport", Target: pt(Point{alice.X, alice.Y})}, false, "unknown action"},
-		{"unknown action without target", 5, Action{Type: "teleport"}, false, "target is required"},
+		// The type whitelist runs before every target check (#315): an
+		// unknown type answers "unknown action" whatever the target is.
+		{"unknown action without target", 5, Action{Type: "teleport"}, false, "unknown action"},
+		{"unknown action outside the map", 5, Action{Type: "nuke", Target: pt(Point{25, 25})}, false, "unknown action"},
 	}
 	for _, c := range cases {
 		p := e.players["p01"]

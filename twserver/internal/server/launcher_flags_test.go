@@ -86,9 +86,15 @@ func TestClientLaunchers_FlagsMatchUsage(t *testing.T) {
 // from run.sh, given default assignments and a success marker, and executed.
 // A bare option must exit non-zero before the marker with a Usage line; the
 // old code exited silently with bash's shift error, so this pin fails there.
+// An empty value (--name with an empty string) must be refused alike —
+// run.cmd already was; run.sh accepted it and started with the default
+// name (audit #328).
 // Extraction stops at the first "done" — the launch line after the loop
 // never runs, so no client process is started. The run.cmd half is static:
-// cmd.exe cannot run here.
+// cmd.exe cannot run here. It also pins the #343 refusal shape: the
+// requires-a-value path goes to its own :needvalue label (no false "Unknown
+// option" on that path) and every refusal line answers on stderr, like
+// run.sh does.
 func TestClientLaunchers_OptionWithoutValue_RefusedWithUsage(t *testing.T) {
 	for _, dir := range []string{"twclients/csharp", "twclients/golang", "twclients/python"} {
 		shPath := filepath.Join("..", "..", "..", dir, "run.sh")
@@ -135,6 +141,16 @@ func TestClientLaunchers_OptionWithoutValue_RefusedWithUsage(t *testing.T) {
 				"(exit %v, output: %q)", dir, err, strings.TrimSpace(got))
 		}
 
+		// An empty value is refused too (#328): run.cmd has done it since
+		// #308, run.sh must answer alike — "./run.sh --name ''" must not
+		// start the client with the default name.
+		out, err = exec.Command("bash", script, "--name", "").CombinedOutput()
+		got = string(out)
+		if err == nil || !strings.Contains(got, "Usage:") || strings.Contains(got, "PARSE-OK") {
+			t.Errorf("%s/run.sh: an option with an empty value is not refused with Usage "+
+				"(exit %v, output: %q)", dir, err, strings.TrimSpace(got))
+		}
+
 		// The same parser still accepts a normal flag/value pair.
 		out, err = exec.Command("bash", script, "--name", "Alice").CombinedOutput()
 		if err != nil || !strings.Contains(string(out), "PARSE-OK") {
@@ -156,6 +172,24 @@ func TestClientLaunchers_OptionWithoutValue_RefusedWithUsage(t *testing.T) {
 		for _, name := range []string{"NAME", "CONFIG"} {
 			if !strings.Contains(cmdText, `set "`+name+`=%~2"`) {
 				t.Errorf(`%s/run.cmd: set %s=%%~2 is unquoted — trailing spaces ride into argv`, dir, name)
+			}
+		}
+		// #343: the requires-a-value path must not fall through the label
+		// that prints "Unknown option" — it jumps to its own :needvalue.
+		if strings.Contains(cmdText, "goto usage") {
+			t.Errorf(`%s/run.cmd: a requires-a-value refusal still routes through the "Unknown option" label`, dir)
+		}
+		if !strings.Contains(cmdText, ":needvalue") || !strings.Contains(cmdText, "goto needvalue") {
+			t.Errorf(`%s/run.cmd: no :needvalue label for the requires-a-value path`, dir)
+		}
+		// run.sh writes both refusal lines to stderr; run.cmd must not answer
+		// on stdout.
+		for _, line := range strings.Split(cmdText, "\n") {
+			if (strings.Contains(line, "echo Option ") ||
+				strings.Contains(line, "echo Unknown option:") ||
+				strings.Contains(line, "echo Usage:")) &&
+				!strings.Contains(line, "1>&2") {
+				t.Errorf("%s/run.cmd: refusal line goes to stdout while run.sh uses stderr: %q", dir, strings.TrimSpace(line))
 			}
 		}
 	}

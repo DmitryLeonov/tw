@@ -437,10 +437,12 @@ func (e *Engine) BeginRound() {
 
 // RemainingTurnWindow returns the time left before the current turn expires,
 // measured on the engine's round clock, and never a negative value. The event
-// loop asks it when its deadline fired early: the engine clock can start later
-// than the timer (Engine.Join restarts it when the first participant appears),
-// so re-arming with a full TurnDelay would silently stretch that turn to up to
-// two TurnDelays.
+// loop asks it when its deadline fired early. In the current flow this is a
+// safety barrier rather than a normal path: StartGame starts the clock before
+// the manager arms the timer (Engine.Join no longer restarts it), so an early
+// fire means the two clocks drifted apart for some other reason — re-arming
+// with a full TurnDelay would silently stretch that turn to up to two
+// TurnDelays.
 func (e *Engine) RemainingTurnWindow() time.Duration {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -512,6 +514,12 @@ func (e *Engine) resolveTurnLocked() {
 	e.pending = make(map[string]Action)
 	e.roundStarted = time.Now()
 	if e.turn >= e.cfg.MaxTurns {
+		// Invariant: gameOver is never set without stopped — both flags
+		// flip here, at the same instant, under the same lock. Join and
+		// the registration checks rely on it: they test gameOver alone
+		// and still answer "game stopped" because a finished match is
+		// already closed to new participants. Do not set one flag
+		// without the other.
 		e.gameOver = true
 		// Registration closes when the match ends; StopGame/Reset reopen
 		// it (ResetStopped). Join answers "game stopped — restart to play
@@ -547,6 +555,16 @@ func (e *Engine) applyActionLocked(p *Player, a Action) Result {
 	r := Result{Turn: e.turn, PlayerID: p.ID, Action: a, Accepted: false}
 	if a.Type == "pass" {
 		r.Accepted = true
+		return r
+	}
+	// The action type is whitelisted before any target check: an unknown
+	// type is invalid regardless of where it was aimed (or whether it was
+	// aimed at all), so its reason must not depend on the target
+	// ({"type":"nuke"} with no target used to answer "target is required").
+	switch a.Type {
+	case "expand", "attack", "fortify":
+	default:
+		r.Reason = "unknown action"
 		return r
 	}
 	if a.Target == nil {
@@ -643,7 +661,7 @@ func (e *Engine) adjacentToOwnedLocked(playerID string, target Point) bool {
 }
 
 // expandTargets returns neutral cells adjacent to the player's territory.
-// They are published to the player through ObservationDTO.ExpandTargets; the
+// They are published to the player through Observation.ExpandTargets; the
 // engine itself never needs an exported form.
 func (e *Engine) expandTargets(playerID string) []Point {
 	var targets []Point
@@ -656,7 +674,7 @@ func (e *Engine) expandTargets(playerID string) []Point {
 }
 
 // attackTargets returns enemy cells adjacent to the player's territory
-// (published through ObservationDTO.AttackTargets).
+// (published through Observation.AttackTargets).
 func (e *Engine) attackTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -668,7 +686,7 @@ func (e *Engine) attackTargets(playerID string) []Point {
 }
 
 // fortifyTargets returns the player's own cells (published through
-// ObservationDTO.FortifyTargets).
+// Observation.FortifyTargets).
 func (e *Engine) fortifyTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -970,13 +988,15 @@ func (e *Engine) ClearPlayers() {
 	e.gameOver = false
 	e.roundStarted = time.Now()
 
-	// Recreate turnChanged channel under e.mu. The select
-	// guards against a double close if the channel was already closed.
-	select {
-	case <-e.turnChanged:
-	default:
-		close(e.turnChanged)
-	}
+	// Recreate the turnChanged channel under e.mu and close it
+	// unconditionally, exactly like Reset. Every close site in the engine
+	// swaps in a fresh channel under the same lock, so the channel is
+	// always open here; and this method is only reachable from paths that
+	// have already stopped the event loop (stop/reset), so no receiver
+	// can be waiting on it. A select guard here could only paper over a
+	// channel closed without replacement — that is a bug, not a state to
+	// survive.
+	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
 
 	for y := 0; y < e.cfg.Height; y++ {
