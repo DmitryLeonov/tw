@@ -48,4 +48,16 @@ public class ProjectHygieneTests
 
         Assert.DoesNotContain("Microsoft.Extensions.Configuration.Binder", csproj);
     }
+
+    [Fact]
+    public void ClientProject_HasNoUnusedEnvironmentVariablesPackage()
+    {
+        // The TERRITORYWARS_* env override was removed from the client by
+        // user decision (AGENTS §11.4, 14.12.2026), but its provider package
+        // survived the cleanup: a dead download in the publish output that
+        // also hints to students that env configuration is one call away.
+        var csproj = File.ReadAllText(FindClientProjectFile());
+
+        Assert.DoesNotContain("Microsoft.Extensions.Configuration.EnvironmentVariables", csproj);
+    }
 }

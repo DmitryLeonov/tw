@@ -350,7 +350,8 @@ func (e *Engine) Observation(playerID string) (*Observation, error) {
 
 // SubmitResult bundles the action submission result with the turn number so
 // the Round Manager can atomically queue ACTION_ACCEPTED alongside the
-// submission. Returns nil when the action is invalid (no ACCEPTED needed).
+// submission. Submit always returns a non-nil result: a rejection is carried
+// in RejectError (Accepted == false), so the consumer never nil-checks.
 type SubmitResult struct {
 	Turn        int
 	Action      Action
