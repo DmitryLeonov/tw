@@ -52,9 +52,6 @@ RUN_CSHARP=true
 RUN_FORCE_START=false
 RUN_BROWSER=true
 
-# Ensure logs directory exists
-mkdir -p "$SCRIPT_DIR/logs"
-
 # Arrays for PIDs
 declare -a SERVER_PIDS=()
 declare -a GO_PIDS=()
@@ -215,7 +212,7 @@ if [ "$RUN_PYTHON" = true ]; then
   cd "$CLIENTS_DIR/python"
   if [ -n "$UV_BIN" ]; then
     for i in $(seq 1 $NUM_PYTHON); do
-      PATH="$HOME/.local/bin:$PATH" nohup $UV_BIN run python main.py --name "PythonClient$i" --config config.json >/dev/null 2>&1 &
+      PATH="$HOME/.local/bin:$PATH" nohup "$UV_BIN" run python main.py --name "PythonClient$i" --config config.json >/dev/null 2>&1 &
       PYTHON_PIDS[$PYTHON_IDX]=$!
       disown $!
       echo "  PythonClient$i PID: ${PYTHON_PIDS[$PYTHON_IDX]}"
@@ -275,6 +272,25 @@ echo "Logs:   twserver/logs/server.log, twclients/{golang,python,csharp}/logs/<c
 # Mirrors the built-in console commands: start, stop, pause, resume.
 SERVER_URL="http://localhost:8080"
 
+# Menu POST helper: report by HTTP status, not by curl's exit code — curl
+# exits 0 on 4xx/5xx as well, so `curl ... && echo " OK"` printed "OK"
+# right after the error body: a 409 "game already started" looked like
+# success. The body stays visible, it carries the server's reason.
+api_post() {
+  local resp code body
+  resp=$(curl -s -m 10 -X POST -w $'\n%{http_code}' "$1" 2>/dev/null)
+  code=${resp##*$'\n'}
+  body=${resp%$'\n'*}
+  [ -n "$body" ] && printf '%s\n' "$body"
+  if [ -z "$code" ]; then
+    echo " FAIL - server did not answer"
+  elif [ "${code:0:1}" = "2" ]; then
+    echo " OK"
+  else
+    echo " FAIL - HTTP $code"
+  fi
+}
+
 while true; do
   echo ""
   echo "=== Server Console ==="
@@ -302,19 +318,19 @@ while true; do
   case "$cmd" in
     1)
       echo -n "Starting game... "
-      curl -s -m 10 -X POST "$SERVER_URL/api/v1/start" && echo " OK" || echo " FAIL"
+      api_post "$SERVER_URL/api/v1/start"
       ;;
     2)
       echo -n "Stopping game... "
-      curl -s -m 10 -X POST "$SERVER_URL/api/v1/stop" && echo " OK" || echo " FAIL"
+      api_post "$SERVER_URL/api/v1/stop"
       ;;
     3)
       echo -n "Pausing game... "
-      curl -s -m 10 -X POST "$SERVER_URL/api/v1/pause" && echo " OK" || echo " FAIL"
+      api_post "$SERVER_URL/api/v1/pause"
       ;;
     4)
       echo -n "Resuming game... "
-      curl -s -m 10 -X POST "$SERVER_URL/api/v1/resume" && echo " OK" || echo " FAIL"
+      api_post "$SERVER_URL/api/v1/resume"
       ;;
     5)
       # /api/v1/state needs a player Bearer token; the viewer snapshot is

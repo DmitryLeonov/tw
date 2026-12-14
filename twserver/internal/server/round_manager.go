@@ -25,10 +25,6 @@ type clientState struct {
 	// bot marks players that have no WebSocket connection (built-in bots).
 	// Events are not enqueued for them because nobody would drain the queue.
 	bot bool
-	// pending counts this player's actions sitting in the inbound queue but
-	// not yet processed by run(). Bounded per player so one flooding client
-	// cannot occupy the shared queue and delay everyone else's turns.
-	pending int
 	// overflowLogged suppresses a log flood from a persistently flooding
 	// client: the first rejection per connection generation is logged.
 	overflowLogged bool
@@ -123,6 +119,17 @@ type RoundManager struct {
 
 	maxPending int // per-player inbound action cap (0 -> defaultMaxPendingActions)
 
+	// pendingActions counts, per participant, the actions sitting in the
+	// inbound queue but not yet taken by run(). The cap is a property of the
+	// participant, not of one connection: a reconnect creates a fresh
+	// clientState, but the old connection's actions still occupy actionCh,
+	// so counting per connection let repeated reconnects (a paused match
+	// does not drain the queue at all) multiply one player's share past the
+	// queue's reservation and park a sender in the blocking send. Every
+	// popped action decrements — including ones dropped by the generation
+	// gate — and the map is rebuilt when the match is torn down.
+	pendingActions map[string]int
+
 	// turnTimer is the current turn deadline timer. Only the run()
 	// goroutine arms/stops it (armTurnTimer/stopTurnTimer); every re-arm
 	// and the loop exit Stop() the previous timer — an unstopped timer
@@ -170,6 +177,8 @@ const defaultMaxPendingActions = 8
 // actionQueueCapacity sizes the shared inbound queue so the per-player
 // fairness cap can never park a sender: every participant must be able to
 // hold its full cap (maxPending per player) without the queue filling up.
+// The per-player cap is accounted per participant across connection
+// generations (pendingActions), so the reservation holds through reconnects.
 // The old hardcoded 256 was unrelated to both constants — with
 // max_players ≥ 33 the sum of the caps exceeded the queue, and one burst
 // (or any action submitted while the match is paused: the event loop does
@@ -186,16 +195,17 @@ func actionQueueCapacity(maxPending, maxPlayers int) int {
 func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManager {
 	ctx, cancel := context.WithCancel(context.Background())
 	rm := &RoundManager{
-		engine:      engine,
-		clients:     make(map[string]*clientState),
-		actionCh:    make(chan playerAction, actionQueueCapacity(defaultMaxPendingActions, engine.Config().MaxPlayers)),
-		ctx:         ctx,
-		cancel:      cancel,
-		gameStarted: gameStarted,
-		ready:       make(chan struct{}),
-		ctlCh:       make(chan struct{}, 1),
-		resultsDir:  DefaultResultsDir,
-		maxPending:  defaultMaxPendingActions,
+		engine:         engine,
+		clients:        make(map[string]*clientState),
+		actionCh:       make(chan playerAction, actionQueueCapacity(defaultMaxPendingActions, engine.Config().MaxPlayers)),
+		ctx:            ctx,
+		cancel:         cancel,
+		gameStarted:    gameStarted,
+		ready:          make(chan struct{}),
+		ctlCh:          make(chan struct{}, 1),
+		resultsDir:     DefaultResultsDir,
+		maxPending:     defaultMaxPendingActions,
+		pendingActions: make(map[string]int),
 	}
 	// The loop is about to start: register must accept registrations from
 	// the first moment the manager exists (set before launching the
@@ -678,15 +688,17 @@ mainLoop:
 			// Check if this player's connection is still valid: the action is
 			// dropped when the connection was closed or when a reconnect
 			// superseded its generation (stale connection protection,
-			// twserver/AGENTS §4.3).
+			// twserver/AGENTS §4.3). The pending count is per participant,
+			// so it decrements for every popped action — including the ones
+			// the generation gate drops.
 			rm.mu.Lock()
+			if rm.pendingActions[pa.playerID] > 0 {
+				rm.pendingActions[pa.playerID]-- // action leaves the inbound queue
+			}
 			cs := rm.clients[pa.playerID]
 			if cs == nil || cs.closed || cs.generation != pa.gen {
 				rm.mu.Unlock()
 				continue
-			}
-			if cs.pending > 0 {
-				cs.pending-- // action leaves the inbound queue
 			}
 			rm.mu.Unlock()
 
@@ -1099,6 +1111,10 @@ func (rm *RoundManager) cleanupAll() {
 		}
 	}
 	rm.clients = make(map[string]*clientState)
+	// Match-scoped too: actions left in actionCh when the loop exits are
+	// never popped, so their per-participant counts must not leak into the
+	// next match and eat its fairness cap.
+	rm.pendingActions = make(map[string]int)
 	// Fence the generation so actions queued by the old connections can
 	// never match the generation of clients registered after the wipe
 	rm.gen++
@@ -1155,7 +1171,10 @@ func (rm *RoundManager) DropConnection(playerID string) bool {
 // SubmitAction sends an action to the event loop for processing.
 // The WS handler calls this instead of engine.Submit() directly. The action
 // is stamped with the player's current connection generation; run() drops it
-// if a reconnect or disconnect supersedes that generation.
+// if a reconnect or disconnect supersedes that generation. The fairness cap
+// is counted per participant across generations (pendingActions), so a
+// reconnect cannot refresh the cap while the old connection's actions still
+// sit in the queue.
 func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage) {
 	rm.mu.Lock()
 	cs := rm.clients[playerID]
@@ -1169,7 +1188,7 @@ func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage) {
 	if maxPending <= 0 {
 		maxPending = defaultMaxPendingActions
 	}
-	if cs.pending >= maxPending {
+	if rm.pendingActions[playerID] >= maxPending {
 		// Per-player fairness cap: the shared inbound queue must not be
 		// occupied by one flooding client. Reject with ERROR (every action
 		// gets a response) and log only the first rejection per connection.
@@ -1191,7 +1210,7 @@ func (rm *RoundManager) SubmitAction(playerID string, msg game.ActionMessage) {
 		rm.reportOutcome(playerID, msg.Turn, actionType, false, "too many pending actions")
 		return
 	}
-	cs.pending++
+	rm.pendingActions[playerID]++
 	rm.mu.Unlock()
 
 	select {

@@ -524,12 +524,17 @@ public class GameLoop
                         $"({evt.Results?.Count ?? 0} results)");
                     break;
 
+                case "STILL_ALIVE":
+                    // Server heartbeat — proves the connection is alive, which
+                    // is all the loop needs while the match is paused or not
+                    // started (the receive above already restarted the event
+                    // budget). Go and Python log it at debug level; the C#
+                    // Logger has no level filter (§11.2), so it is not echoed
+                    // at all — one line per 3 s per client would flood the
+                    // log file.
+                    break;
+
                 default:
-                    // STILL_ALIVE is the server heartbeat: it proves the
-                    // connection is alive, which is all the loop needs while
-                    // the match is paused or not started. The C# Logger has no
-                    // level filter (§11.2), so the heartbeat is not echoed —
-                    // it would add one line per 3 s per client to the log file.
                     Logger.WriteLine($"[GAME] Event {evt.Type} (turn {evt.Turn})");
                     break;
             }

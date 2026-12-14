@@ -586,10 +586,10 @@ func TestBotManager_StartBotsOnDemand_RollbackReleasesMutex(t *testing.T) {
 
 	// Let the bot produce its action: the send parks on the full queue.
 	close(gated.resume)
-	// Wait until the bot is really inside SubmitAction. pending is stamped
-	// there before the blocking send, the queue is at capacity, and the
-	// pre-start event loop never drains it — so a stamped pending means the
-	// send is parked.
+	// Wait until the bot is really inside SubmitAction. The per-participant
+	// pending count is stamped there before the blocking send, the queue is
+	// at capacity, and the pre-start event loop never drains it — so a
+	// stamped count means the send is parked.
 	botID := ""
 	for _, p := range engine.Leaderboard() {
 		if p.Name == "Bot-1" {
@@ -602,8 +602,7 @@ func TestBotManager_StartBotsOnDemand_RollbackReleasesMutex(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		rm.mu.Lock()
-		cs := rm.clients[botID]
-		parked := cs != nil && cs.pending > 0
+		parked := rm.pendingActions[botID] > 0
 		rm.mu.Unlock()
 		if parked && len(rm.actionCh) == cap(rm.actionCh) {
 			break

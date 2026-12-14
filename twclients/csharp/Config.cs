@@ -91,14 +91,22 @@ public static class ConfigLoader
     {
         return new ClientConfig
         {
-            ServerUrl = cliServerUrl ?? configuration["ServerUrl"] ?? DefaultServerUrl,
-            PlayerName = cliPlayerName ?? configuration["PlayerName"] ?? DefaultPlayerName,
-            Strategy = cliStrategy ?? configuration["Strategy"] ?? DefaultStrategy,
+            ServerUrl = WithFallback(cliServerUrl, WithFallback(configuration["ServerUrl"], DefaultServerUrl)),
+            PlayerName = WithFallback(cliPlayerName, WithFallback(configuration["PlayerName"], DefaultPlayerName)),
+            Strategy = WithFallback(cliStrategy, WithFallback(configuration["Strategy"], DefaultStrategy)),
             HttpTimeoutSeconds = ParsePositiveInt(configuration["HttpTimeoutSeconds"], DefaultHttpTimeoutSeconds),
             MaxRetries = ParsePositiveInt(configuration["MaxRetries"], DefaultMaxRetries),
             LogsDir = configuration["LogsDir"],
         };
     }
+
+    // Empty or whitespace-only values fall back like null ones: Go's
+    // config.Load "applies defaults for empty fields" and Python matches it.
+    // A bare ?? let "ServerUrl": "" through — an empty strategy then exits 1
+    // ("Unknown strategy"), an empty server breaks the Uri, an empty player
+    // name registers a 409.
+    private static string WithFallback(string? value, string fallback) =>
+        string.IsNullOrWhiteSpace(value) ? fallback : value;
 
     private static int ParsePositiveInt(string? value, int fallback) =>
         int.TryParse(value, out var parsed) && parsed > 0 ? parsed : fallback;

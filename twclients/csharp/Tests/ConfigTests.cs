@@ -104,6 +104,51 @@ public class ConfigTests
         Assert.Equal("Aggressive", cfg.Strategy);
     }
 
+    // Parity with Go (config.Load "applies defaults for empty fields") and
+    // Python (empty strings from the file fall back to the defaults): a bare
+    // "" in config.json or an empty CLI value must not reach the client.
+    // An empty Strategy used to exit 1 ("Unknown strategy"), an empty
+    // ServerUrl broke the Uri in GameApiClient and an empty PlayerName
+    // registered a 409.
+    [Fact]
+    public void Load_EmptyStringsFallBackToDefaults()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ServerUrl"] = "",
+                ["PlayerName"] = "",
+                ["Strategy"] = "   ",
+            })
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration);
+
+        Assert.Equal("http://127.0.0.1:8080", cfg.ServerUrl);
+        Assert.Equal("StudentBot", cfg.PlayerName);
+        Assert.Equal("Simple", cfg.Strategy);
+    }
+
+    [Fact]
+    public void Load_EmptyCliArgsFallBackToFileThenDefaults()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ServerUrl"] = "http://from-file:8080",
+            })
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration,
+            cliServerUrl: "",
+            cliPlayerName: "   ",
+            cliStrategy: "");
+
+        Assert.Equal("http://from-file:8080", cfg.ServerUrl);
+        Assert.Equal("StudentBot", cfg.PlayerName);
+        Assert.Equal("Simple", cfg.Strategy);
+    }
+
     [Fact]
     public void Load_InvalidOrNonPositiveNumbersFallBackToDefaults()
     {

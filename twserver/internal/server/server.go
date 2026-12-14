@@ -325,15 +325,15 @@ func (s *Server) ResumeHTTP(w http.ResponseWriter, r *http.Request) {
 // participant while the registration window is open: its connection is closed
 // and the registration itself is undone (slot, token and spawn cell released).
 // That is the same policy a WebSocket disconnect applies in that window
-// (twserver/AGENTS §15.7) triggered from the outside, so no second
+// (twserver/AGENTS §15.7) — triggered from the outside, so no second
 // removal mechanism appears: DropConnection and Engine.RemovePlayer are the
 // very calls the WS handler already makes.
 //
 // A match that has started is never touched: during a match a participant is
 // kept on purpose — territory, score and the chance to reconnect survive — so
-// removing one there would break the reconnect contract the clients rely on
+// removing one there would break the reconnect contract the clients rely on.
 //
-// The removal also reserves the participant's name for the rest of the match
+// The removal also reserves the participant's name for the rest of the match.
 // A dropped client that reconnects and re-joins under the same
 // name gets a fatal 409, so an accidentally launched copy cannot sneak back
 // in. The reservation is lifted by the full restart behind stop.

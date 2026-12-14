@@ -67,6 +67,12 @@ const maxBoardDim = 100
 // MarkThreshold <= 0: the cap would be zero and no player could ever score.
 const DefaultMarkThreshold = 5
 
+// DefaultMaxTurns is the match length used by every configuration path when
+// max_turns is unset or non-positive: the env fallback in cmd/server, the
+// config loader defaults, the loader fallback and the engine clamp. One
+// constant so the paths cannot drift apart.
+const DefaultMaxTurns = 200
+
 func NewEngine(cfg Config) *Engine {
 	// Lower bound 1: an explicit max_players: 1 is a legitimate solo match
 	// (useful for tests/debugging) and must be honoured. Only invalid
@@ -76,7 +82,7 @@ func NewEngine(cfg Config) *Engine {
 		cfg.MaxPlayers = 1
 	}
 	if cfg.MaxTurns <= 0 {
-		cfg.MaxTurns = 200
+		cfg.MaxTurns = DefaultMaxTurns
 	}
 	if cfg.TurnDelay <= 0 {
 		cfg.TurnDelay = 15 * time.Second

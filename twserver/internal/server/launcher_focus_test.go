@@ -90,12 +90,12 @@ func TestRunCmd_EveryLineIsCmdSyntax(t *testing.T) {
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 
 	allowed := map[string]bool{
-		"@echo": true, "call": true, "cd": true, "curl": true, "dotnet": true,
-		"echo": true, "echo.": true, "endlocal": true, "exit": true,
-		"for": true, "go": true, "goto": true, "if": true, "mkdir": true,
-		"pause": true, "powershell": true, "rem": true, "set": true,
-		"setlocal": true, "start": true, "tasklist": true, "taskkill": true,
-		"timeout": true, "where": true,
+		"@echo": true, "call": true, "cd": true, "curl": true, "del": true,
+		"dotnet": true, "echo": true, "echo.": true, "endlocal": true,
+		"exit": true, "for": true, "go": true, "goto": true, "if": true,
+		"mkdir": true, "pause": true, "powershell": true, "rem": true,
+		"set": true, "setlocal": true, "start": true, "tasklist": true,
+		"taskkill": true, "timeout": true, "type": true, "where": true,
 	}
 	var bad []string
 	for i, line := range lines {

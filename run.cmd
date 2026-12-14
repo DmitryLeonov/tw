@@ -38,8 +38,6 @@ if "!SCRIPT_DIR:~-1!"=="\" if not "!SCRIPT_DIR:~-2,1!"==":" set "SCRIPT_DIR=!SCR
 set "SERVER_DIR=%SCRIPT_DIR%\twserver"
 set "SERVER_BIN=%SERVER_DIR%\bin\twserver.exe"
 set "CLIENTS_DIR=%SCRIPT_DIR%\twclients"
-set "LOGS_DIR=%SCRIPT_DIR%\logs"
-if not exist "%LOGS_DIR%" mkdir "%LOGS_DIR%"
 
 set NUM_GO=5
 set NUM_PYTHON=5
@@ -250,24 +248,27 @@ goto :clients_done
 
 :start_clients_wt
 set "WT_TABS="
+REM The --config paths are absolute on purpose: the :cmd_quit cleanup matches
+REM command lines anchored on SCRIPT_DIR (see there), and a tab command line
+REM carrying only "config.json" would be invisible to that filter.
 if "%RUN_GO%"=="true" (
     echo === Starting %NUM_GO% Go clients ===
     for /l %%i in (1,1,%NUM_GO%) do (
-        set "WT_TABS=!WT_TABS! new-tab --title GoClient%%i -d "%CLIENTS_DIR%\golang" cmd /c bin\twclient.exe --name GoClient%%i --config config.json ;"
+        set "WT_TABS=!WT_TABS! new-tab --title GoClient%%i -d "%CLIENTS_DIR%\golang" cmd /c bin\twclient.exe --name GoClient%%i --config "!CLIENTS_DIR!\golang\config.json" ;"
     )
     echo   %NUM_GO% Go client tabs queued
 )
 if "%RUN_PYTHON%"=="true" (
     echo === Starting %NUM_PYTHON% Python clients ===
     for /l %%i in (1,1,%NUM_PYTHON%) do (
-        set "WT_TABS=!WT_TABS! new-tab --title PythonClient%%i -d "%CLIENTS_DIR%\python" cmd /c uv run python main.py --name PythonClient%%i --config config.json ;"
+        set "WT_TABS=!WT_TABS! new-tab --title PythonClient%%i -d "%CLIENTS_DIR%\python" cmd /c uv run python main.py --name PythonClient%%i --config "!CLIENTS_DIR!\python\config.json" ;"
     )
     echo   %NUM_PYTHON% Python client tabs queued
 )
 if "%RUN_CSHARP%"=="true" (
     echo === Starting %NUM_CSHARP% C# clients ===
     for /l %%i in (1,1,%NUM_CSHARP%) do (
-        set "WT_TABS=!WT_TABS! new-tab --title CSharpClient%%i -d "%CLIENTS_DIR%\csharp" cmd /c dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name CSharpClient%%i --config config.json --strategy simple ;"
+        set "WT_TABS=!WT_TABS! new-tab --title CSharpClient%%i -d "%CLIENTS_DIR%\csharp" cmd /c dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name CSharpClient%%i --config "!CLIENTS_DIR!\csharp\config.json" --strategy simple ;"
     )
     echo   %NUM_CSHARP% C# client tabs queued
 )
@@ -347,22 +348,22 @@ goto :console_loop
 
 :cmd_start
 echo Starting game...
-curl -s -m 10 -X POST !SERVER_URL!/api/v1/start || echo  FAIL
+call :api_post !SERVER_URL!/api/v1/start
 goto :console_loop
 
 :cmd_stop
 echo Stopping game...
-curl -s -m 10 -X POST !SERVER_URL!/api/v1/stop || echo  FAIL
+call :api_post !SERVER_URL!/api/v1/stop
 goto :console_loop
 
 :cmd_pause
 echo Pausing game...
-curl -s -m 10 -X POST !SERVER_URL!/api/v1/pause || echo  FAIL
+call :api_post !SERVER_URL!/api/v1/pause
 goto :console_loop
 
 :cmd_resume
 echo Resuming game...
-curl -s -m 10 -X POST !SERVER_URL!/api/v1/resume || echo  FAIL
+call :api_post !SERVER_URL!/api/v1/resume
 goto :console_loop
 
 :cmd_state
@@ -377,14 +378,32 @@ goto :console_loop
 curl -s -m 10 !SERVER_URL!/api/v1/leaderboard | py -3 -m json.tool 2>nul || curl -s -m 10 !SERVER_URL!/api/v1/leaderboard
 goto :console_loop
 
+REM Menu POST helper: report by HTTP status, not by curl's exit code — curl
+REM exits 0 on 4xx/5xx as well, so the old "curl ... || echo FAIL" printed
+REM the error body and stayed silent on success: a 409 "game already
+REM started" looked like OK (run.sh parity: same OK/FAIL by status). The
+REM body stays visible, it carries the server's reason.
+:api_post
+set "HTTP_CODE="
+del "%TEMP%\tw_api_body.tmp" 2>nul
+for /f "usebackq delims=" %%c in (`curl -s -m 10 -X POST -w "%%{http_code}" -o "%TEMP%\tw_api_body.tmp" %1`) do set "HTTP_CODE=%%c"
+type "%TEMP%\tw_api_body.tmp" 2>nul
+if defined HTTP_CODE if "%HTTP_CODE:~0,1%"=="2" (echo  OK& goto :eof)
+if defined HTTP_CODE (echo  FAIL - HTTP %HTTP_CODE%) else (echo  FAIL - server did not answer)
+goto :eof
+
 :cmd_quit
 echo Stopping all processes...
 curl -s -m 5 -X POST http://localhost:8080/api/v1/stop >nul 2>&1
 REM Kill the server and all clients we launched. Windows has no graceful
 REM signal for the server (its console window is interactive) and in wt mode
-REM we do not own their PIDs, so match command lines.
-REM Patterns contain regex escapes so this PowerShell line cannot match itself.
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'bin\\twserver\.exe|twclient\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+REM we do not own their PIDs, so match command lines — but anchored on this
+REM script's directory: an unanchored pattern also killed a second checkout
+REM running its own match in another window. Every launched command line
+REM carries an absolute path under SCRIPT_DIR (server config, client binary
+REM or --config), which is what the anchor matches. Patterns contain regex
+REM escapes so this PowerShell line cannot match itself.
+powershell -NoProfile -Command "$root=[regex]::Escape('!SCRIPT_DIR!'); Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $root -and $_.CommandLine -match 'twserver\.exe|twclient\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 echo All processes stopped.
 REM In wt mode close this console tab too (plain 'exit', not 'exit /b'), so
 REM the whole window goes away; its other tabs already died with processes.
