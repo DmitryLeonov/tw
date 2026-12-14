@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestLauncher_BinaryNames (audit #173): "server" and "client" are too
+// TestLauncher_BinaryNames: "server" and "client" are too
 // generic binary names — pgrep/taskkill patterns over them can hit
 // unrelated processes and console/log lines stay ambiguous. Every build
 // and launch path uses bin/twserver(.exe) and bin/twclient(.exe); no

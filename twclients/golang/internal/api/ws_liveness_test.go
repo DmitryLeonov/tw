@@ -66,8 +66,8 @@ func dialRaw(t *testing.T, server *httptest.Server) *websocket.Conn {
 	return raw
 }
 
-// TestReadDeadlineDetectsSilentPeer is the Go half of audit #198. Measured
-// against a real server in a network namespace with the server→client direction
+// TestReadDeadlineDetectsSilentPeer is the Go half of the keepalive parity
+// check. Measured against a real server in a network namespace with the server→client direction
 // DROPped: the old polling loop logged "failed to get observation during
 // polling" 17 times, never reconnected and stayed a zombie forever, because
 // gorilla's read blocked without a deadline and the server's own close frame
@@ -115,7 +115,7 @@ func TestReadDeadlineDetectsSilentPeer(t *testing.T) {
 	}
 }
 
-// TestOwnPingKeepsIdleConnectionAlive is the other half of audit #198: the
+// TestOwnPingKeepsIdleConnectionAlive is the other half of: the
 // read deadline alone would kill a healthy connection that simply has nothing
 // to send, so the client must run its own ping. The peer here sends no data
 // frames and no pings but does answer pings with pongs — exactly a server
@@ -163,7 +163,6 @@ func TestOwnPingKeepsIdleConnectionAlive(t *testing.T) {
 // The drop is the OLDEST event, not the incoming one (§6.2/§19.2, same policy
 // as the C# channel's DropOldest): the loop acts on the newest state, so
 // keeping the tail of the stream is what preserves the usable information
-// (audit #223).
 func TestEventBufferOverflowKeepsConnectionAlive(t *testing.T) {
 	const sent = wsEventBuffer + 50
 
@@ -243,5 +242,103 @@ func TestEventBufferOverflowKeepsConnectionAlive(t *testing.T) {
 			t.Fatalf("connection unusable after an overflow drop: %v", err)
 		}
 		return
+	}
+}
+
+// TestOverLimitFrameStopsReadPump: без SetReadLimit read-pump
+// принимал кадры любого размера, тогда как Python-привязка ограничена
+// дефолтным max_size=1 MiB у websockets. Сбойный или враждебный сервер
+// обязывает читателя остановиться на лимите: Events закрывается, а Err()
+// объясняет причину — websocket.ErrReadLimit (в gorilla это он, а не
+// ErrMessageTooLarge из других библиотек).
+func TestOverLimitFrameStopsReadPump(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Кадр за лимитом 4 MiB: gorilla проверяет длину из заголовка кадра
+		// и отказывает, не читая тело, поэтому размер здесь минимально
+		// превышающий.
+		_ = conn.WriteMessage(websocket.TextMessage, make([]byte, (4<<20)+1))
+		<-release
+	}))
+	defer server.Close()
+
+	// Секундный бюджет вместо миллисекундного: за него гарантированно
+	// приходит именно ошибка лимита, а не истечение дедлайна чтения.
+	conn := newWSConnection(dialRaw(t, server), discardLogger(), time.Second, time.Second)
+	defer conn.Close()
+
+	select {
+	case evt, ok := <-conn.Events():
+		if ok {
+			t.Fatalf("over-limit frame reached the loop: %+v", evt)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("over-limit frame did not stop the read pump — SetReadLimit is not enforced")
+	}
+
+	err := conn.Err()
+	if !errors.Is(err, websocket.ErrReadLimit) {
+		t.Errorf("Err() = %v, want websocket.ErrReadLimit", err)
+	}
+}
+
+// TestUndecodableFrameIsSkipped — паритет с python
+// TestUndecodableEventFrames: кадр, который не является JSON, логируется и
+// пропускается; сокет и следующий кадр остаются рабочими, и это не ошибка
+// соединения.
+func TestUndecodableFrameIsSkipped(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if err := conn.WriteMessage(websocket.TextMessage, []byte("not json")); err != nil {
+			return
+		}
+		if err := conn.WriteJSON(models.Event{Type: "OBSERVATION", Turn: 3}); err != nil {
+			return
+		}
+		<-release
+	}))
+	defer server.Close()
+
+	// Секундный бюджет: сервер после двух кадров молчит, и при
+	// миллисекундном дедлайне чтения тест мерил бы таймаут, а не пропуск
+	// неразбираемого кадра.
+	conn := newWSConnection(dialRaw(t, server), discardLogger(), time.Second, time.Second)
+	defer conn.Close()
+
+	select {
+	case evt, ok := <-conn.Events():
+		if !ok {
+			t.Fatalf("connection died on an undecodable frame: %v", conn.Err())
+		}
+		if evt.Type != "OBSERVATION" || evt.Turn != 3 {
+			t.Fatalf("got %+v, want the OBSERVATION that follows the garbage frame", evt)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the frame after the undecodable one never reached the loop")
+	}
+
+	// Err() осмысленна только после закрытия Events (см. её комментарий),
+	// поэтому «ошибки нет» проверяется напрямую: read-pump жив и readErr
+	// не записан. Сокет при этом остаётся пригоден для отправки действия.
+	if conn.readErr != nil {
+		t.Errorf("readErr = %v, want nil: skipping a frame is not a connection error", conn.readErr)
+	}
+	if err := conn.SubmitAction(models.ActionMessage{Type: "ACTION", Turn: 3,
+		Actions: []models.Action{{Type: "pass"}}}); err != nil {
+		t.Errorf("connection unusable after an undecodable frame: %v", err)
 	}
 }

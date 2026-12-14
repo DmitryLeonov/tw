@@ -16,7 +16,7 @@ import (
 // TestSaveResultsWritesTextAndSnapshot: every match save leaves a text table
 // and an HTML snapshot of the viewer page under the same basename. File names
 // carry seconds — minute granularity let two matches ending in the same
-// minute overwrite each other's record (audit #112).
+// minute overwrite each other's record.
 func TestSaveResultsWritesTextAndSnapshot(t *testing.T) {
 	e := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 1000, TurnDelay: 20 * time.Millisecond, Width: 10, Height: 10})
 	s := New(e)
@@ -129,7 +129,7 @@ func TestRenderSnapshotHTML(t *testing.T) {
 	}
 }
 
-// TestRenderSnapshotHTML_ScriptTokensCannotComeFromData (audit #178): the
+// TestRenderSnapshotHTML_ScriptTokensCannotComeFromData: the
 // "</" → "<\/" replacement covered the closing tag only. Inside a <script>
 // element the HTML tokenizer first walks the "script data escaped" states:
 // a "<!--" followed by "<script" switches it to the double-escaped state,
@@ -186,7 +186,7 @@ func TestRenderSnapshotHTML_ScriptTokensCannotComeFromData(t *testing.T) {
 // TestSnapshotRecordShowsStoppedPhase: the HTML record always describes a
 // match that has ended, so the frozen page must open in the "Stopped" status
 // — deriving the phase from the live coordinator instead would show whatever
-// the server happened to be doing when the file was written (audit #232).
+// the server happened to be doing when the file was written.
 func TestSnapshotRecordShowsStoppedPhase(t *testing.T) {
 	e := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 1000, TurnDelay: 20 * time.Millisecond, Width: 8, Height: 8})
 	s := New(e)
@@ -215,5 +215,33 @@ func TestSnapshotRecordShowsStoppedPhase(t *testing.T) {
 	}
 	if !bytes.Contains(data, []byte(`"phase":"stopped"`)) {
 		t.Error("snapshot payload does not carry the stopped phase")
+	}
+}
+
+// TestSnapshotRecordStatusIsAliveNotConnection pins the status column of the
+// HTML match record (user request 14.12.2026). At save time the server has
+// already closed the outbound queues after game over, so the connected flags
+// race the socket teardown — clients that unwind faster show 🔴 while slower
+// ones still show 🟢, and the frozen picture describes teardown order, not
+// the match. The record must therefore show the same fact as the Alive
+// column of the text record: 🟢 alive / ❌ eliminated. The live page keeps
+// the three-state glyph (🟢/🔴/❌) — connection state is meaningful there.
+func TestSnapshotRecordStatusIsAliveNotConnection(t *testing.T) {
+	page := viewerPage(t)
+
+	for _, want := range []string{
+		"const isSnapshot = !!window.SNAPSHOT;",
+		"p.eliminated ? '❌' : (isSnapshot || p.connected ? '🟢' : '🔴')",
+		`<th id="status-head" title="Status"></th>`,
+		"statusHeadEl.title = 'Alive';",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("viewer.html is missing the snapshot status rule %q", want)
+		}
+	}
+
+	// The ungated cell would read the live connection flag in the record.
+	if strings.Contains(page, "p.eliminated ? '❌' : (p.connected ? '🟢' : '🔴')") {
+		t.Error("viewer.html renders the status cell from the connection flag without the snapshot gate")
 	}
 }

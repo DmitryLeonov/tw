@@ -95,7 +95,7 @@ def test_reconnect_stops_when_game_over():
 
 
 def test_reconnect_raises_when_join_reports_game_stopped():
-    """AGENTS §13.2/§13.1.7 (audit #206): a verdict the server will not lift
+    """AGENTS §13.2/§13.1.7: a verdict the server will not lift
     ends the loop as an error, not as the clean stop of an exhausted budget —
     the Go client returns errFatalJoin and C# reports GameOutcome.Fatal, and
     both exit 1."""
@@ -112,7 +112,7 @@ def test_reconnect_raises_when_join_reports_game_stopped():
 def test_reconnect_retries_on_unexpected_join_error():
     """AGENTS §13.2: only the listed join rejections are fatal; anything
     else (5xx, network) is retryable. The old bare raise escaped run()
-    and bypassed max_reconnects (audit #88) — the previous version of
+    and bypassed max_reconnects — the previous version of
     this test pinned that wrong behaviour."""
     api = FakeApi(state_raises=True, join_error="join failed with status 500: boom")
     loop = DeadLoop(api_client=api, strategy=None)
@@ -125,7 +125,7 @@ def test_reconnect_retries_on_unexpected_join_error():
 
 @pytest.mark.parametrize("marker", _FATAL_JOIN_MARKERS)
 def test_operator_removal_verdict_is_fatal(marker):
-    """AGENTS §13.2, audit #238: the server reserves the name of a client
+    """AGENTS §13.2,: the server reserves the name of a client
     the operator removed (twserver POST /api/v1/remove) until the match is
     restarted, so its re-join verdict — matched by every marker below —
     ends the client as FatalRejoinError (exit 1), not as a retryable loss."""
@@ -143,7 +143,7 @@ def test_operator_removal_verdict_is_fatal(marker):
 def test_reconnect_returns_sentinel_on_connect_failure():
     """A failed WebSocket handshake during recovery is recoverable: it
     must become the DISCONNECTED sentinel (counted, retried), not an
-    exception out of run() (audit #88)."""
+    exception out of run()."""
     api = FakeApi(ws_error=OSError("connection refused"))
     loop = DeadLoop(api_client=api, strategy=None)
 
@@ -154,7 +154,7 @@ def test_reconnect_returns_sentinel_on_connect_failure():
 
 
 def test_recover_backoff_between_retries(monkeypatch):
-    """Audit #102: _recover retried back-to-back — with max_retries=10
+    """_recover retried back-to-back — with max_retries=10
     the Python client died ~1 s after the server disappeared while the
     C# client survived ~50 s (5 s delay) and could re-register into the
     NEXT server run. All three clients now share the same 2 s backoff."""
@@ -187,7 +187,7 @@ def test_game_over_event_returns_final_observation():
     this is the one state read the canonical scheme keeps at the end of a
     match. get_observation is synchronous — the old code awaited it, the
     TypeError was swallowed by except Exception and the final state was
-    lost (audit #53)."""
+    lost."""
     class GameOverApi:
         player_name = "StudentBot"
 
@@ -214,10 +214,69 @@ def test_game_over_event_returns_final_observation():
     assert api.state_calls == 1
 
 
+def test_game_over_event_with_unreadable_state_still_reports_a_finished_match():
+    """§13.4: a GAME_OVER whose final snapshot cannot be read is still a game
+    over. Returning None made _play_game report "reconnect budget exhausted"
+    and run() exited the process instead of waiting for the next match — the
+    Go client keeps a synthetic game_over snapshot in the same case."""
+    class UnreadableGameOverApi:
+        player_name = "StudentBot"
+
+        def __init__(self):
+            self._ws = object()  # connection still alive
+
+        async def receive_event(self, timeout=10.0):
+            return Event(type="GAME_OVER", turn=5, message="game over")
+
+        def get_observation(self):
+            raise RuntimeError("observation failed with status 500")
+
+    api = UnreadableGameOverApi()
+    loop = GameLoop(api_client=api, strategy=None)
+    loop._ws = object()
+
+    result = asyncio.run(loop._wait_for_observation())
+
+    assert result is not None, "the game-over branch reported a stop, not a match end"
+    assert result.game_over
+    assert result.cells == [] and result.players == []
+
+
+def test_unreadable_final_snapshot_waits_for_the_next_game(monkeypatch):
+    """Same case one level up: run() must reach the wait for the next match
+    (§13.4) instead of returning from the loop as if the budget were spent."""
+    events = [
+        Event(type="OBSERVATION", turn=1, observation=make_observation()),
+        Event(type="GAME_OVER", turn=1, message="game over"),
+    ]
+
+    class UnreadableScriptedApi(ScriptedApi):
+        def get_observation(self):
+            raise RuntimeError("observation failed with status 500")
+
+        def get_leaderboard(self):
+            return {"status": {"turn": 1}, "leaderboard": []}
+
+    api = UnreadableScriptedApi(events)
+
+    class NextGameLoop(SingleGameLoop):
+        waited = False
+
+        async def _wait_for_next_game(self, max_reconnects: int) -> bool:
+            self.waited = True
+            return False
+
+    loop = NextGameLoop(api_client=api, strategy=PassStrategy())
+    asyncio.run(loop.run())
+
+    assert loop.waited, "the client exited instead of waiting for the next match"
+    assert api.closed
+
+
 def test_reconnect_raises_when_join_reports_already_registered():
     """AGENTS §13.2: 'player name ... already registered' is fatal — the
-    client must stop, not crash (audit #49), and not report it as a clean
-    stop (audit #206)."""
+    client must stop, not crash, and not report it as a clean
+    stop."""
     api = FakeApi(state_raises=True, join_error=(
         'join failed with status 409: {"error":"player name \\"StudentBot\\" '
         'already registered as p1"}'
@@ -234,7 +293,7 @@ def test_reconnect_raises_when_join_reports_already_registered():
 def test_reconnect_keeps_live_token_without_rejoin():
     """Mid-match the server keeps a disconnected player registered with a
     live token (twserver/AGENTS §15): when the HTTP state check succeeds
-    the WS must reconnect with the SAME token — no re-join (audit #47)."""
+    the WS must reconnect with the SAME token — no re-join."""
     api = FakeApi()  # state check succeeds: token is still valid
     loop = DeadLoop(api_client=api, strategy=None)
 
@@ -249,7 +308,7 @@ def test_reconnect_survives_disconnect_with_live_token():
     """Live-server behaviour: re-joining while still registered answers
     409 "already registered". The old unconditional re-join raised out of
     _reconnect and exited the client with code 1 after one recoverable
-    disconnect (audit #47)."""
+    disconnect."""
     api = FakeApi(join_error=(
         'join failed with status 409: {"error":"player name \\"StudentBot\\" '
         'already registered as p1"}'
@@ -268,7 +327,7 @@ def test_wait_for_observation_reports_disconnected():
     result = asyncio.run(loop._wait_for_observation())
     assert result is DISCONNECTED
     # The sentinel must not be a bare string that could collide with
-    # payload data (audit #57).
+    # payload data.
     assert not isinstance(result, str)
 
 
@@ -317,7 +376,7 @@ def test_setup_logging_adds_stream_and_file_handler(tmp_path):
 
 def test_setup_logging_accepts_shared_level_values():
     """log_level accepts DEBUG, INFO, WARN, WARNING, ERROR — the same set as
-    the Go client (twclients/AGENTS §11, audit #147). The old getattr()
+    the Go client (twclients/AGENTS §11). The old getattr()
     lookup had no WARN, so the Go value silently degraded to INFO."""
     root = logging.getLogger()
     saved_handlers, saved_level = root.handlers[:], root.level
@@ -337,7 +396,7 @@ def test_setup_logging_unknown_level_warns_and_falls_back_to_info():
     """A log_level outside the shared set (DEBUG, INFO, WARN, WARNING, ERROR)
     must fall back to INFO and say so in the log, not fail silently. The old
     getattr() lookup also accepted CRITICAL/FATAL/NOTSET — values the Go
-    client does not have (audit #147)."""
+    client does not have."""
     root = logging.getLogger()
     main_logger = logging.getLogger("main")
     saved_handlers, saved_level = root.handlers[:], root.level
@@ -411,7 +470,7 @@ class ScriptedApi:
 
 
 def test_rejected_action_does_not_resubmit_turn():
-    """Audit #86: an ERROR event must not be conflated with an event
+    """An ERROR event must not be conflated with an event
     timeout. The old code returned None on ERROR, the main loop treated
     that as 'keep waiting', fell through to decide+submit again and spun
     a hot submit→ERROR loop on the same turn (4 submits for 3 ERRORs).
@@ -474,7 +533,7 @@ class FlakyApi:
 
 
 def test_recovery_survives_second_disconnect(monkeypatch):
-    """Audit #87: _reconnect can return the DISCONNECTED sentinel (the
+    """_reconnect can return the DISCONNECTED sentinel (the
     fresh WS died again while waiting for OBSERVATION). The call sites
     checked only for None, so the sentinel reached the loop condition and
     the client crashed with AttributeError instead of retrying."""
@@ -529,7 +588,7 @@ class FlappingApi:
 
 
 def test_flapping_connection_stops_at_max_reconnects(monkeypatch):
-    """Audit #128: the reconnect counter was reset after every successful
+    """The reconnect counter was reset after every successful
     _recover, so a connection that reconnects cleanly but never lets a turn
     resolve churned forever — max_reconnects was unreachable, unlike Go
     (resets on turn progress) and C# (resets when the turn resolves)."""
@@ -544,7 +603,7 @@ def test_flapping_connection_stops_at_max_reconnects(monkeypatch):
 
 
 def test_flapping_reconnect_pays_the_backoff(monkeypatch):
-    """Audit #203 (§13.1.5): the pause was charged only after a DISCONNECTED
+    """ (§13.1.5): the pause was charged only after a DISCONNECTED
     result, so a connection that reconnects cleanly but never lets a turn
     resolve burned the whole budget in milliseconds — the client died at once
     instead of ~20 s after the server went bad, and could re-register into the
@@ -616,7 +675,7 @@ class ScriptedFlapApi:
 
 
 def test_turn_progress_refills_reconnect_budget(monkeypatch):
-    """Audit #128, the other half: only a reconnect WITHOUT turn progress
+    """, the other half: only a reconnect WITHOUT turn progress
     counts. A client that loses the socket several times during a match
     that keeps advancing must survive — the budget refills on progress,
     exactly as in the Go and C# clients."""
@@ -742,7 +801,7 @@ def test_non_observation_events_do_not_advance_turn():
     """§6.1: STILL_ALIVE, ACTION_ACCEPTED, TURN_RESOLVED and ERROR are
     ordinary events, not turn signals, and an OBSERVATION of an already
     played turn is not a new state either. Only turn > the one already
-    played ends the wait (audit #86 keeps ERROR out of the resubmit path)."""
+    played ends the wait (keeps ERROR out of the resubmit path)."""
     api = CanonicalApi(
         [
             Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
@@ -789,7 +848,7 @@ def test_event_budget_is_per_silence_not_per_wait():
 def test_silent_event_stream_takes_exactly_one_http_slice():
     """§6.1 fallback: silence on a live socket means exactly one state
     slice, and the state it reports is the one played. Not a polling loop,
-    and not a disconnect — the socket is alive (audit #198 replaced the old
+    and not a disconnect — the socket is alive (replaced the old
     HTTP-polling clients' behaviour of polling every 500 ms)."""
     api = CanonicalApi(
         [
@@ -813,7 +872,7 @@ def test_silent_stream_with_unchanged_slice_never_resubmits():
     above all no second action for a turn that was already played — the
     engine rejects it with ERROR "action already submitted for this turn"
     (twserver/internal/game/engine.go). The old loop re-decided and
-    re-submitted on every timeout (audit #87)."""
+    re-submitted on every timeout."""
     api = CanonicalApi(
         [
             Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
@@ -831,7 +890,7 @@ def test_silent_stream_with_unchanged_slice_never_resubmits():
 
 
 def test_silent_stream_with_failing_slice_is_a_lost_connection():
-    """§6.1 + audit #198: the socket looks alive, but neither events nor the
+    """§6.1 +: the socket looks alive, but neither events nor the
     state slice arrive — a half-open connection. The wait must report
     DISCONNECTED and the caller must run the §13.2 recovery. The old
     HTTP-polling clients logged the failing read and kept polling, which
@@ -868,7 +927,7 @@ def test_silent_stream_with_failing_slice_returns_the_disconnected_sentinel():
 
 
 def test_run_recovers_from_a_failed_initial_connect_and_closes(monkeypatch):
-    """Audit #88 + audit #204: the initial connect() used to run before the
+    """The initial connect() used to run before the
     try/finally, so a failing handshake skipped api_client.close() (leaked HTTP
     client) and escaped run() as a fatal error. The WS handshake is an ordinary
     connection attempt (§13.1.8): it is retried through the shared budget like
@@ -884,37 +943,41 @@ def test_run_recovers_from_a_failed_initial_connect_and_closes(monkeypatch):
     assert api.closed
 
 
-def test_run_game_closes_client_on_unknown_strategy(monkeypatch):
-    """Audit #88: main.run_game created the API client before building
-    the strategy and leaked it when the strategy name was invalid."""
+def test_unknown_strategy_does_not_register(monkeypatch):
+    """#324: run_game validates the strategy name BEFORE registering.
+    The old order (join → strategy) leaked the API client and, worse,
+    burned the player name: registration is not rolled back, so every
+    later run hit a fatal 409 "already registered" until the match was
+    restarted. C# validates first too — now all three do."""
     import main as main_mod
 
-    created = {}
+    attempts = {"register": 0, "client": 0}
 
     class FakeClient:
         def __init__(self, **kwargs):
-            self.closed = False
-            created["client"] = self
+            attempts["client"] += 1
 
         @staticmethod
         def register(base_url, name, timeout):
+            attempts["register"] += 1
             return JoinResponse(player_id="p1", token="t", websocket_url="/ws")
 
         async def close(self):
-            self.closed = True
+            pass
 
     monkeypatch.setattr(main_mod, "GameApiClient", FakeClient)
 
     code = asyncio.run(main_mod.run_game("http://x", "Bot", 5, "no-such-strategy"))
 
     assert code == 1
-    assert created["client"].closed
+    assert attempts["register"] == 0, "an unknown strategy must not reach registration"
+    assert attempts["client"] == 0
 
 
 def test_reconnect_raises_when_join_reports_game_already_started():
-    """Audit #94: the server rejects joins after the match started
+    """The server rejects joins after the match started
     (server.go Join); no client matched this fatal string — the client
-    kept re-joining until max_reconnects instead of exiting. Audit #206:
+    kept re-joining until max_reconnects instead of exiting.:
     the verdict leaves run() as an error so the process exits 1."""
     api = FakeApi(state_raises=True, join_error=(
         'join failed with status 409: {"error":"game already started — '
@@ -1006,12 +1069,12 @@ class SurvivalApi:
 def test_run_survives_game_over_and_plays_next_game(monkeypatch):
     """AGENTS §13.4: a game over must NOT end the client. The old code
     exited after printing the final state (the behaviour pinned in §14
-    before the audit #166 contract change): the client survived only via
+    before the contract change): the client survived only via
     the §13.2 recovery path, and only when StopGame invalidated the token
     before the client saw game_over — Go/Python deterministically exited.
     Now the loop must re-join after the token invalidation and play the
     next match, and the fatal join that finally refuses it must leave run()
-    as an error — exit code 1 in all three clients (§13.1.7, audit #206).
+    as an error — exit code 1 in all three clients (§13.1.7).
     """
     monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
     api = SurvivalApi()
@@ -1064,7 +1127,7 @@ def test_final_report_goes_through_the_logger(caplog, capsys):
     """AGENTS §11: client output must reach the log file as well as the
     console. _print_final_state/_print_leaderboard used print(), which
     bypassed the dual writer — the final report of a match existed only in
-    the terminal while Go and C# logged the same block (audit #197)."""
+    the terminal while Go and C# logged the same block."""
 
     class ReportApi:
         player_name = "StudentBot"
@@ -1092,3 +1155,187 @@ def test_final_report_goes_through_the_logger(caplog, capsys):
     out = capsys.readouterr().out
     assert "GAME OVER" not in out
     assert "Leaderboard" not in out
+
+
+class FlakyStrategy:
+    """Stub strategy whose decide raises on the first call and passes
+    afterwards — the shape of a bug in student-edited code."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def decide(self, observation):
+        self.calls += 1
+        if self.calls == 1:
+            raise IndexError("strategy bug: index out of range")
+        return Action(type="pass")
+
+
+def test_strategy_exception_goes_through_recovery(monkeypatch, caplog):
+    """#322: an exception from strategy.decide used to escape run() as a
+    traceback and exit 1 while the server kept the registration — a restart
+    with the same name is a fatal 409 until the match is restarted. C#
+    routes a throwing strategy through connection recovery (ThrowingStrategy
+    pins); Python must answer alike: the attempt goes through _recover, the
+    budget applies, the match continues on the next observation, and the
+    client closes cleanly."""
+    monkeypatch.setattr("client.game_loop.RECONNECT_DELAY_SECONDS", 0)
+    api = CanonicalApi([
+        Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+        Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2)),
+        Event(type="OBSERVATION", turn=3, observation=make_observation(turn=3, game_over=True)),
+    ], slices=[make_observation(turn=1)])
+    strategy = FlakyStrategy()
+
+    with caplog.at_level(logging.INFO, logger="client.game_loop"):
+        asyncio.run(SingleGameLoop(api_client=api, strategy=strategy, max_retries=2).run())
+
+    assert strategy.calls == 2, "the loop must decide again after recovery"
+    assert api.connects == 2, "the strategy failure must go through the reconnect path"
+    assert api.submitted_turns == [2], "the failed turn stays unplayed, the next one is played"
+    assert api.closed, "run() must still close the API client"
+    assert "Strategy failed" in caplog.text
+
+
+def test_observation_event_without_payload_warns(caplog):
+    """#330: the Go binding warns when an OBSERVATION frame carries no
+    payload; Python silently dropped it, leaving no trace of a server
+    anomaly. The frame must be skipped (the wait continues) with a warning."""
+    api = CanonicalApi([
+        Event(type="OBSERVATION", turn=1, observation=None),
+        Event(type="OBSERVATION", turn=1, observation=make_observation(turn=1)),
+        Event(type="OBSERVATION", turn=2, observation=make_observation(turn=2, game_over=True)),
+    ])
+
+    with caplog.at_level(logging.WARNING, logger="client.game_loop"):
+        asyncio.run(SingleGameLoop(api_client=api, strategy=PassStrategy()).run())
+
+    assert "OBSERVATION event without a payload" in caplog.text
+    assert api.submitted_turns == [1], "the wait must continue to the real observation"
+
+
+def test_legacy_registration_closed_marker_is_not_fatal_in_python():
+    """§13.2 fixes the asymmetry as accepted policy: Go and C# match both
+    legacy strings, Python only "game stopped" — "registration is closed"
+    must stay OUT of the Python fatal set (the code was right, the comment
+    claimed otherwise; this pin keeps the comment from being "fixed" the
+    wrong way back)."""
+    assert "registration is closed" not in _FATAL_JOIN_MARKERS
+    assert "game stopped" in _FATAL_JOIN_MARKERS
+
+
+def test_print_leaderboard_without_list_warns(caplog):
+    """#326 parity with Go TestPrintFinalStateLeaderboardWithoutList and C#
+    PrintFinalLeaderboard_ResponseWithoutList_WarnsAndKeepsWaiting: a
+    leaderboard response without a list (null or missing key) is a data
+    problem and must be reported as one — the old code printed an empty
+    table silently, and a null reaching the loop turned into the network
+    error message from the except."""
+
+    class NoListApi:
+        @staticmethod
+        def get_leaderboard():
+            return {"status": {"turn": 3}, "leaderboard": None}
+
+    loop = GameLoop(api_client=NoListApi(), strategy=PassStrategy())
+    with caplog.at_level(logging.WARNING, logger="client.game_loop"):
+        loop._print_leaderboard()
+
+    assert "Leaderboard response has no list" in caplog.text
+    assert "Could not fetch leaderboard" not in caplog.text
+
+    class MissingKeyApi:
+        @staticmethod
+        def get_leaderboard():
+            return {"status": {"turn": 3}}
+
+    loop = GameLoop(api_client=MissingKeyApi(), strategy=PassStrategy())
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="client.game_loop"):
+        loop._print_leaderboard()
+
+    assert "Leaderboard response has no list" in caplog.text
+    assert "Could not fetch leaderboard" not in caplog.text
+
+
+def test_print_leaderboard_malformed_entries_do_not_break_the_report(caplog):
+    """A malformed leaderboard entry must not be reported as a fetch failure:
+    Go skips non-object entries and defaults a missing score, C# reads the
+    fields with TryGetProperty. Direct player['player_id'] indexing raised a
+    KeyError that the except swallowed as "Could not fetch leaderboard" —
+    pointing at the network instead of the data."""
+
+    class BrokenApi:
+        @staticmethod
+        def get_leaderboard():
+            return {
+                "status": {"turn": 3},
+                "leaderboard": [
+                    {"player_id": "p1"},           # missing score
+                    {"player_id": "p2", "score": 7},
+                    "not-a-dict",                  # not an object at all
+                ],
+            }
+
+    loop = GameLoop(api_client=BrokenApi(), strategy=PassStrategy())
+    with caplog.at_level(logging.INFO, logger="client.game_loop"):
+        loop._print_leaderboard()
+
+    text = caplog.text
+    assert "p2: score=7" in text
+    assert "Could not fetch leaderboard" not in text
+
+
+def test_setup_logging_unreachable_log_path_degrades_to_console(tmp_path, capsys):
+    """AGENTS §12.1: an unreachable logs_dir must not kill the client —
+    warning on stderr, console-only logging, process keeps running (the Go
+    client's behaviour). mkdir/FileHandler used to raise a traceback before
+    the first log line."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        root.handlers.clear()
+        blocker = tmp_path / "blocked"
+        blocker.write_text("not a directory")
+        log_file = blocker / "bot.log"  # parent is a regular file
+        setup_logging("INFO", str(log_file))  # must not raise
+
+        kinds = [type(h) for h in root.handlers]
+        assert logging.StreamHandler in kinds
+        assert logging.FileHandler not in kinds
+        assert not log_file.exists()
+
+        err = capsys.readouterr().err
+        assert "cannot create log directory" in err
+        assert "cannot open log file" in err
+    finally:
+        for h in root.handlers:
+            if isinstance(h, logging.FileHandler):
+                h.close()
+        root.handlers = saved_handlers
+        root.level = saved_level
+
+
+def test_setup_logging_console_output_goes_to_stdout(tmp_path, capsys):
+    """AGENTS §12: the console half of the dual writer is stdout — Go writes
+    through io.MultiWriter(os.Stdout, file), C# through Console.WriteLine.
+    logging.basicConfig defaults to stderr, so the whole client transcript
+    landed on stderr and `client.py > out.txt` captured nothing."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        root.handlers.clear()
+        log_file = tmp_path / "bot.log"
+        setup_logging("INFO", str(log_file))
+        logging.getLogger("client.game_loop").info("GAME OVER")
+
+        captured = capsys.readouterr()
+        assert "GAME OVER" in captured.out, "console log must be on stdout"
+        assert "GAME OVER" not in captured.err
+        assert "GAME OVER" in log_file.read_text(), "the same line must reach the log file"
+    finally:
+        for h in root.handlers:
+            if isinstance(h, logging.FileHandler):
+                h.close()
+        root.handlers = saved_handlers
+        root.level = saved_level

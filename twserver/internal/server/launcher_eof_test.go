@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// TestRunSh_ConsoleLoopExitsOnEOF (audit #133): the interactive console of
+// TestRunSh_ConsoleLoopExitsOnEOF: the interactive console of
 // run.sh is an unguarded "while true" loop. On EOF read returns non-zero and
 // leaves cmd empty, so the case falls to "Unknown command" and the loop
 // spins at full CPU printing the menu forever — reachable whenever stdin is

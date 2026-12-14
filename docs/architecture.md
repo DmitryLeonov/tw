@@ -41,13 +41,12 @@ Engine — единственный источник истины о состо�
 | `Join(name string) (*Player, error)` | Регистрация игрока, возвращает ID + Token |
 | `Authenticate(token string) (*Player, bool)` | Идентификация по токену |
 | `SetConnected(playerID string, connected bool)` | Обновление статуса подключения |
-| `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока |
+| `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока; включает допустимые цели действий (`expand_targets`/`attack_targets`/`fortify_targets`) — вычислители целей в движке неэкспортированные, публичный контракт — сами списки в Observation |
 | `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия с валидацией (ресурсы, координаты, допустимость); только ставит действие в очередь текущего хода, ход не разрешает; результат — `SubmitResult` |
 | `BeginRound()` | Отмечает начало раунда: обновляет метку `roundStarted` (первый ход получает полное окно `TurnDelay`); действия не трогает |
 | `ResolveExpiredTurn() bool` | Единственный путь, продвигающий ход: разрешает ход, если он прожил полное окно `TurnDelay` (незавершённые игроки просто не участвуют); раньше окна отказывает |
 | `RemainingTurnWindow() time.Duration` | Остаток окна текущего хода по часам движка (не отрицательный); нужен event loop для перезапуска таймера, сработавшего раньше окна |
 | `ResumeRoundClock(pausedFor time.Duration) time.Duration` | Возобновление часов хода после паузы, возвращает остаток окна |
-| `ExpandTargets/AttackTargets/FortifyTargets(playerID string) []Point` | Допустимые цели действий (публичный контракт Observation) |
 | `Leaderboard() []PublicPlayer` | Публичные снимки игроков |
 | `Status() Status` | Статус матча (типизированная JSON-форма) |
 | `Turn() int` | Текущий ход |
@@ -59,11 +58,10 @@ Engine — единственный источник истины о состо�
 | `Config() Config` | Конфигурация движка |
 | `Players() map[string]*Player` | Внутренние игроки (только пакет server/bots, не JSON) |
 | `Reset()` | Сброс состояния |
-| `ResetStopped()` | Сброс флага остановки |
-| `SetStopped(v bool)` | Флаг «матч остановлен» (закрывает регистрацию) |
+| `ResetStopped()` | Сброс флага остановки (флаг «матч остановлен» внутренний, наружу больше ничего не отдаётся) |
 | `ClearTokens()` | Инвалидация всех токенов |
 | `RemovePlayer(playerID string) bool` | Удаление игрока |
-| `RemovePlayerReserved(playerID string) bool` | Удаление с резервированием имени до `Reset` (операторский `remove`, #238) |
+| `RemovePlayerReserved(playerID string) bool` | Удаление с резервированием имени до `Reset` (операторский `remove`) |
 | `ClearPlayers()` | Очистка игроков |
 
 **Типы данных:**
@@ -95,7 +93,7 @@ Engine — единственный источник истины о состо�
 6. `turnChanged` channel пересоздаётся после каждого разрешения хода.
 7. `Config.Mark(territory)` — единственное правило итоговой оценки:
    округление `territory` по `MarkRate`, кламп `[0, MarkThreshold]`;
-   слой вывода (RoundManager.printResults) не пересчитывает оценку.
+   слой вывода (RoundManager.resultsText / PrintResults) не пересчитывает оценку.
 
 ### 3.2 RoundManager
 
@@ -132,7 +130,8 @@ RoundManager — единственный координатор раундов.
 **Правила RoundManager:**
 
 1. Один `run()` goroutine — единственный обработчик действий.
-2. Единая bounded inbound очередь действий (`actionCh`, capacity 256) —
+2. Единая bounded inbound очередь действий (`actionCh`, ёмкость
+   `max(256, defaultMaxPendingActions × max_players)`) —
    WS-хендлер пишет в неё, `run()` читает. Очередь общая, но честность
    обеспечивает per-player лимит необработанных действий
    (`defaultMaxPendingActions` = 8): превышение — действие отклоняется с ERROR,
@@ -141,7 +140,11 @@ RoundManager — единственный координатор раундов.
    каждое действие снабжается поколением соединения при подаче, `run()`
    отбрасывает действия с устаревшим поколением.
 4. Bounded outbound queue (capacity 256) — переполнение → disconnect.
-5. `cleanupAll()` — закрывает все WS-соединения при `StopGame`.
+5. `cleanupAll()` — закрывает все outbound-очереди при `StopGame` и после
+   естественного завершения матча. Сокеты здесь не закрывает: очередь
+   дренирует writer-goroutine WS-хендлера, она же шлёт close-кадр и закрывает
+   соединение — закрытие в `cleanupAll()` теряло последние события
+   (например `GAME_OVER`) и давало клиентам аномальный close 1006.
 6. Ход длится ровно `TurnDelay`: `run()` взводит дедлайн при входе в ход и
    разрешает ход только по его истечении (`Engine.ResolveExpiredTurn`) —
    `Submit` ход не разрешает, досрочного разрешения нет. Если дедлайн
@@ -150,7 +153,7 @@ RoundManager — единственный координатор раундов.
    окна (`Engine.RemainingTurnWindow`), а не на полное `TurnDelay`. Пауза
    снимает таймер, `Resume` взводит его на остаток (`Engine.ResumeRoundClock`).
    Каждый перезапуск `Stop()`-ит предыдущий таймер. Итог: матч длится
-   `max_turns × turn_delay` независимо от скорости клиентов (audit #200).
+   `max_turns × turn_delay` независимо от скорости клиентов.
 
 ### 3.3 HTTP-сервер
 
@@ -174,9 +177,8 @@ RoundManager — единственный координатор раундов.
 | `POST` | `/api/v1/remove` | `RemoveHTTP` | localhost-only (иначе 403) |
 | `GET` | `/ws` | `WebSocket` | `Bearer TOKEN` (query/header) |
 | `GET` | `/`, `/viewer` | `ServeViewerHandler` | Нет |
-| `GET` | `/api/v1/viewer/state` | `ServeState` | Нет |
-| `GET` | `/api/v1/viewer/events` | `ServeEvents` | Нет |
-| `GET` | `/api/v1/viewer/history` | `ServeHistory` | Нет |
+| `GET` | `/api/v1/viewer/` (поддерево: `state`, `events`, `history`) | `ServeViewerHandler` (внутренний диспатч по пути) | Нет |
+| `*` | `/api/v1/` (catch-all неизвестных endpoint'ов) | `NotFound` (JSON-ошибка) | Нет |
 
 **WebSocket:**
 
@@ -223,7 +225,8 @@ type PlayerAgent interface {
 **BotManager:**
 
 - `NewBotManager(engine, rm, agents)` — создание с предсобранным списком агентов.
-- `StartBotsOnDemand(count)` — запуск ботов по требованию (не автоматически).
+- `StartBotsOnDemand(count)` — запуск ботов по требованию (не автоматически); при установленной фабрике агентов пересобирает состав из конфигурации перед выбором.
+- `SetAgentFactory(factory)` — фабрика пересборки списка агентов на каждом старте (production-проводка из `NewWithConfig`).
 - `Shutdown()` — остановка всех ботов.
 - `ResetContext()` — сброс контекста для нового раунда.
 - `Count()` — количество запущенных ботов.
@@ -235,7 +238,7 @@ type PlayerAgent interface {
 
 1. Боты НЕ запускаются автоматически при старте сервера.
 2. Боты запускаются через `StartBotsOnDemand()` при вызове `StartGame()`.
-3. `BuildBotList(cfg *GameConfig)` — при `bots_enabled` создаёт `max_players` агентов с ротацией стратегий (aggressive → defensive → expansion → random → simple) и уникальными seed (base=42, +i).
+3. `BuildBotList(cfg *GameConfig)` — при `bots_enabled` создаёт `max_players` агентов с ротацией стратегий (aggressive → defensive → expansion → random → simple) и уникальными seed (base=42, +i). В production список пересобирается фабрикой (`SetAgentFactory`) на каждом `StartBotsOnDemand`, поэтому каждый матч начинается со свежими агентами и RNG-состояние не переносится между матчами; стартовый вызов в `NewWithConfig` только валидирует конфигурацию ботов.
 4. Имена ботов: `Bot-aggressive-1`, `Bot-defensive-2`, `Bot-expansion-3`, `Bot-random-4`, `Bot-simple-5`.
 5. Боты реализуют `PlayerAgent`, а не `IGameStrategy`.
 
@@ -263,7 +266,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 
 **Фаза матча** — поле `phase` в снимке состояния; панель `Status` страницы
 показывает его подпись (`Waiting` / `Playing` / `Paused` / `Stopped`).
-Классифицирует фазу сервер, страница только выводит подпись (audit #232).
+Классифицирует фазу сервер, страница только выводит подпись.
 
 | Фаза | Когда |
 |------|-------|
@@ -277,7 +280,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 1. `viewer.html` встраивается через `//go:embed viewer.html`.
 2. SSE использует `EventSource` в браузере. Поток долговременный:
    `ServeEvents` снимает серверный write-deadline для своего ответа, чтобы
-   `WriteTimeout` не рвал стрим по таймеру (audit #239).
+   `WriteTimeout` не рвал стрим по таймеру.
 3. `StartMonitoring(ctx)` — фоновый goroutine, транслирующий обновления каждые 5 секунд.
 4. Viewer не требует аутентификации.
 5. `buildViewerState()` собирает данные из Engine, BotManager и фазы матча.
@@ -287,8 +290,7 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 7. `Viewer.NotifyChange()` внеочередно будит трансляцию `state` при смене
    фазы, которая не разрешает ход (`start`, `pause`, `resume`, `stop`).
 
-**Кнопки управления матчем** (audit #233, объединение кнопки действия —
-audit #235, символ кнопки стоп по фазе — audit #236). Между полем `Status` и
+**Кнопки управления матчем.** Между полем `Status` и
 индикатором соединения страница показывает кнопку действия — `▶` (start),
 `⏸` (pause) или `⏯` (resume): команда и символ зависят от фазы, кнопка одна —
 и кнопку `⏹` (stop), которая в завершившемся матче показывается как `↻`. Это
@@ -316,8 +318,8 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 реальную защиту даёт проверка `isLocalhost` в обработчиках HTTP-сервера (§3.3).
 
 В простом списке участников поверх карты (легенда) рядом с каждым
-подключённым не-ботом показывается крестик `✕` — `POST /api/v1/remove` с
-`player_id` клиента (audit #237). Он появляется только в фазе `waiting` и
+зарегистрированным не-ботом показывается крестик `✕` — `POST /api/v1/remove` с
+`player_id` клиента. Он появляется только в фазе `waiting` и
 только там, где включены кнопки управления (живая страница + loopback):
 после старта матча состав участников заморожен контрактом реконнекта, и
 сервер отвечает `409`. Удаление переиспользует существующий путь отключения
@@ -327,7 +329,7 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 удаление резервирует имя участника до полного перезапуска матча
 (`Engine.RemovePlayerReserved`, сброс — в `Engine.Reset`): перерегистрация
 отключённого клиента под прежним именем получает фатальный `409`, и
-случайно запущенные копии не возвращаются в матч (#238).
+случайно запущенные копии не возвращаются в матч.
 
 ## 4. Внешние клиенты
 
@@ -396,6 +398,8 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 - `Strategy/IGameStrategy.cs` — интерфейс стратегии
 - `Strategy/SimpleStrategy.cs` — простая стратегия
 - `Logger.cs` — dual writer (Console + file)
+- `Config.cs` — разрешение настроек (CLI > config.json/env > defaults)
+- `Wire.cs` — два общих `JsonSerializerOptions`: отправка и приём JSON
 - `ShutdownSignals.cs` — SIGTERM отменяет тот же `CancellationTokenSource`, что и Ctrl+C (§13.1.7)
 
 **Особенность:** read-pump кладёт события в ограниченный
@@ -424,14 +428,16 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 — иначе два event loop обрабатывают один движок.
 
 1. `engine.ClearTokens()` — инвалидация всех токенов.
-2. `rounds.cleanupAll()` — закрытие всех WS-соединений.
+2. `rounds.cleanupAll()` — закрытие всех outbound-очередей; WS-соединения
+   закрывает writer-goroutine каждого хендлера после дренажа очереди
+   (см. §4.5 twserver/AGENTS), а не этот вызов.
 3. `shutdownCancel()` — остановка Viewer monitoring.
 4. `rounds.Stop()` — остановка event loop.
 5. `rounds.SaveResultsOnStop()` — запись результатов матча, остановленного до
-   естественного конца (audit #104). Выполняется после остановки цикла и до
+   естественного конца. Выполняется после остановки цикла и до
    сброса движка, поэтому в запись попадает фактическое состояние матча;
    сохранение сериализовано и не повторяется, если матч уже записан при
-   завершении (audit #111).
+   завершении.
 6. `engine.Reset()` — сброс состояния (флаг `stopped` этим вызовом не
    устанавливается).
 7. `engine.ClearPlayers()` — очистка игроков.
@@ -448,19 +454,19 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 
 Остановка процесса (`Server.Shutdown`, консольная команда `quit`) перед выходом
 также вызывает `rounds.SaveResultsOnStop()` — матч, прерванный `quit`, оставляет
-ту же запись результатов (audit #104). После остановки игры `quit` выполняет
+ту же запись результатов. После остановки игры `quit` выполняет
 хук владельца процесса (`Server.SetShutdownHook`): `http.Server.Shutdown` с
 ограниченным окном drain (остаток — принудительный `Close`) и закрытие файла
-журнала; только затем процесс завершается (audit #154).
+журнала; только затем процесс завершается.
 
 ### 5.3 Правила жизненного цикла
 
 1. Игра НЕ начинается автоматически.
 2. `StartGame()` запускает ботов для заполнения оставшихся слотов.
 3. `StopGame()` сбрасывает ВСЁ: токены, соединения, состояние, ботов. Пауза тоже
-   действует в границах матча: `StopGame` снимает её (audit #82), а `StartGame`
+   действует в границах матча: `StopGame` снимает её, а `StartGame`
    снимает паузу, нажатую в окне регистрации, чтобы следующий матч не стартовал
-   замороженным (audit #176).
+   замороженным.
 4. После `StopGame` клиенты должны заново пройти `Join` для получения нового токена.
 5. `gameOverHandler` — после окончания игры сервер ждёт Enter для остановки.
 
@@ -489,7 +495,11 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 
 Боты добивают свободные слоты до `max_players` при `StartGame` (число ботов не настраивается отдельно), стратегии назначаются последовательной ротацией. `bot_seed` — базовый seed генераторов ботов (бот i получает `bot_seed + i`; по умолчанию 42). `bot_decision_timeout` — ограничение одного вызова стратегии бота (по умолчанию 5s). `viewer_update_interval` — период периодических SSE-рассылок состояния (по умолчанию 5s). `turn_delay` — длительность каждого хода: сервер закрывает ход по истечении этого окна, а не по факту отправки действий, поэтому матч длится `max_turns × turn_delay`.
 
-**Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_DELAY_SECONDS` (длительность хода в секундах; переопределяет `turn_delay` из config.json; прежнее имя `TURN_TIMEOUT_SECONDS` не читается — audit #200).
+**Env-переменные:** `PORT`, `MAX_PLAYERS`, `MAX_TURNS`, `TURN_DELAY_SECONDS` (длительность хода в секундах; переопределяет `turn_delay` из config.json; прежнее имя `TURN_TIMEOUT_SECONDS` не читается).
+
+`width`/`height` — размер поля: значение `<= 0` получает дефолт 40, дальше за границы диапазона 10…100 его клампит `NewEngine` (нижняя граница 10 — минимум стартовых позиций, верхняя 100 — потолок кадра OBSERVATION). Полная карта отправляется клиентам по WebSocket одним кадром OBSERVATION, и потолок держит этот кадр внутри минимального клиентского лимита приёма (1 MiB — дефолт `max_size` у Python).
+
+`max_players` — верхняя граница клампа `NewEngine` само поле: значение выше `width × height` снижается до `width × height`, потому что каждый участник занимает собственную стартовую клетку (загрузчик и `MAX_PLAYERS` сверху не ограничивают). `mark_threshold <= 0` подменяется единой константой `game.DefaultMarkThreshold` (5) и в загрузчике, и в движке: при потолке оценки `<= 0` `Config.Mark` не даёт очков никому.
 
 ### 6.2 Клиенты
 
@@ -497,7 +507,7 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "StudentBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -511,7 +521,7 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
 
 ```json
 {
-  "ServerUrl": "http://localhost:8080",
+  "ServerUrl": "http://127.0.0.1:8080",
   "PlayerName": "StudentBot",
   "HttpTimeoutSeconds": 10,
   "Strategy": "Simple",
@@ -519,6 +529,11 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
   "LogsDir": "logs"
 }
 ```
+
+В репозиторных `config.json` клиентов и в дефолтах их кода указан явный
+`http://127.0.0.1:8080`, а не `localhost`: при WSL2-пробросе `localhost`
+может резолвиться в `[::1]`, и последовательный dial (Python, .NET) зависает
+на IPv6-адресе (см. twclients/AGENTS.md §11).
 
 **Приоритет:** CLI-флаги > config.json > значения по умолчанию.
 
@@ -545,8 +560,12 @@ audit #235, символ кнопки стоп по фазе — audit #236). М
   параллельное выполнение.
 - Пропущенное действие → `pass` по таймауту.
 - Матч заканчивается после `MAX_TURNS` (по умолчанию 200).
-- Energy: старт 5, +1 за ход (больше с resource-клетками), макс 20.
+- Energy: старт 5, +1 за ход плюс +1 за каждую свою resource-клетку, макс 20
+  (формула закреплена в api-spec §13).
 - Health клеток: normal старт 3, bases старт 5, макс 7.
+- Очки: `expand` +1; взятие клетки атакой — атакующему +3, прежнему владельцу
+  −2 (не ниже нуля); fortify/pass — без изменений. Дельты задокументированы
+  в api-spec §13.
 
 ## 9. Тестирование
 
@@ -558,41 +577,49 @@ cd twserver && go test -race -v ./...
 
 | Файл | Что тестирует |
 |------|--------------|
-| `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver, неповторяемость player ID (#105), спавн после `RemovePlayer` не занимает базу живого игрока (#174), нижняя граница карты: `width`/`height` < 10 поднимаются до 10, а не подменяются дефолтом 40 (#222) |
-| `event_wire_test.go` | wire-форма поля `turn` в событиях: для хода 0 поле отсутствует, отсутствующее поле читается как ход 0 (audit #118) |
-| `game/join_name_test.go` | ограничение длины имени и отсев управляющих символов самим движком, а не только REST-обработчиком (audit #117) |
-| `game/reserved_name_test.go` | резервирование имени при операторском удалении (#238): `RemovePlayerReserved` отказывает имени в `Join` с фатальным маркером `removed by the operator`, `Reset` снимает резерв, обычный `RemovePlayer` имени не резервирует, кириллическое имя резервируется по байтам, вердикт резерва отличается от `already registered` |
+| `engine_test.go` | Join, Authenticate, Submit, Resolve, Timeout, Observation, Leaderboard, GameOver, неповторяемость player ID, спавн после `RemovePlayer` не занимает базу живого игрока, `RemovePlayer` сбрасывает health освободившейся клетки до 3 (как у новой neutral, а не захваченное значение), границы карты: `width`/`height` < 10 поднимаются до 10, а не подменяются дефолтом 40, и > 100 снижаются до 100 (кламп, а не отказ при старте), `max_players` > `width × height` снижается до размера поля, `mark_threshold <= 0` заменяется `DefaultMarkThreshold` |
+| `event_wire_test.go` | wire-форма поля `turn` в событиях: для хода 0 поле отсутствует, отсутствующее поле читается как ход 0 |
+| `game/join_name_test.go` | ограничение длины имени и отсев управляющих символов самим движком, а не только REST-обработчиком |
+| `game/reserved_name_test.go` | резервирование имени при операторском удалении: `RemovePlayerReserved` отказывает имени в `Join` с фатальным маркером `removed by the operator`, `Reset` снимает резерв, обычный `RemovePlayer` имени не резервирует, кириллическое имя резервируется по байтам, вердикт резерва отличается от `already registered` |
 | `server/join_name_test.go` | HTTP-валидация имени (длина, управляющие символы), запись регистрации в лог |
+| `join_start_atomic_test.go` | гонка `/join` и `StartGame`: тело запроса приходит двумя частями, проверка «матч начат?» и `engine.Join` выполняются под одним удержанием `s.mu` — участник не может появиться после решения о старте |
 | `turn_signal_test.go` | TurnSignal/WaitForTurn: согласованная пара (ход, канал) под одним RLock |
-| `game/turn_window_test.go` | `Engine.RemainingTurnWindow()`: остаток окна хода при раннем срабатывании таймера цикла, неотрицательный ответ (#200) |
-| `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits, `MatchStarted`/`MatchPaused` — флаги фазы для вьюера, пауза снимается вместе с матчем (#232), `DropConnection` закрывает соединение без generation и fence'ит отложенную очистку WS-хендлера — двойного удаления нет (#237) |
+| `game/turn_window_test.go` | `Engine.RemainingTurnWindow()`: остаток окна хода при раннем срабатывании таймера цикла, неотрицательный ответ |
+| `round_manager_test.go` | Connect, Disconnect, Generation, Action submission, Event ordering, Shutdown, Bounded queues, Concurrent submits, `MatchStarted`/`MatchPaused` — флаги фазы для вьюера, пауза снимается вместе с матчем, `DropConnection` закрывает соединение без generation и fence'ит отложенную очистку WS-хендлера — двойного удаления нет |
 | `turn_timer_test.go` | Stop таймера хода при re-arm (без утечек таймеров), Pause останавливает таймер хода сразу |
-| `turn_pacing_test.go` | Темп матча (#200): ход длится ровно `TurnDelay`, разрешения ходов приходят не раньше `TurnDelay` друг от друга, действия участников применяются в каждом ходу |
+| `turn_pacing_test.go` | Темп матча: ход длится ровно `TurnDelay`, разрешения ходов приходят не раньше `TurnDelay` друг от друга, действия участников применяются в каждом ходу |
 | `ws_deadline_test.go` | Молчаливый WS-клиент отключается по write deadline |
-| `integration_test.go` | Реальные WS-клиенты через `httptest.Server`, action flow, timeout resolution, reconnect, event ordering, отказ `/ws` после естественного конца матча (#177) |
-| `lifecycle_test.go` | Одновременный StartGame (один стартер), start/stop-шторм, StopGame параллельно с game-over обработчиком, concurrent Shutdown/ResetContext BotManager, отказ стартовать завершённый матч, quit в окне регистрации закрывает WS-соединения (audit #152), состав матча полон к моменту ready (#175), пауза из окна регистрации не замораживает следующий матч (#176) |
-| `server/shutdown_order_test.go` | Порядок остановки (#202): `rounds.Shutdown()` раньше `botManager.Shutdown()` — боты, стоящие в `select` на отправке в `actionCh` (cap 256) во время паузы, освобождаются, и `BotManager.Shutdown` (`wg.Wait`) возвращается; на обратном порядке тест падает по дедлайну |
-| `cmd/server/main_test.go` | Таймауты `http.Server`, обрыв медленных клиентов (slow headers/body), CORS-preflight отвечает до роутинга, `resolvePort`: один и тот же разбор `PORT` для конфиг-пути и окружения (#221) |
+| `integration_test.go` | Реальные WS-клиенты через `httptest.Server`, action flow, timeout resolution, reconnect, event ordering, отказ `/ws` после естественного конца матча; человек с именем из бот-ротации через `/join` — `/start` успешен, остальные боты стартуют |
+| `start_roster_test.go` | `StartGame` с пустым ростером отказывает (`canStartGame` отвечался вне `s.mu`, последний участник мог уйти до старта; пустой матч вечно крутил бы event loop), таймер хода не взводится с нулевым окном |
+| `lifecycle_test.go` | Одновременный StartGame (один стартер), start/stop-шторм, StopGame параллельно с game-over обработчиком, concurrent Shutdown/ResetContext BotManager, отказ стартовать завершённый матч, quit в окне регистрации закрывает WS-соединения, состав матча полон к моменту ready, пауза из окна регистрации не замораживает следующий матч |
+| `server/shutdown_order_test.go` | Порядок остановки: `rounds.Shutdown()` раньше `botManager.Shutdown()` — боты, стоящие в `select` на отправке в `actionCh` (cap 256) во время паузы, освобождаются, и `BotManager.Shutdown` (`wg.Wait`) возвращается; на обратном порядке тест падает по дедлайну |
+| `cmd/server/main_test.go` | Таймауты `http.Server`, обрыв медленных клиентов (slow headers/body), CORS-preflight отвечает до роутинга, `resolvePort`: один и тот же разбор `PORT` для конфиг-пути и окружения |
 | `routes_test.go` | `Server.Handler()`: неизвестный `/api/v1/*` → JSON 404, приоритет зарегистрированных маршрутов |
-| `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op, `results` — одна запись результата на матч (audit #151) и таблица без файла на середине матча (#181), `quit` выполняет shutdown-хук после остановки игры (audit #154) |
+| `console_test.go` | Консоль: Enter после game over останавливает сервер, закрытый stdin → остановка на game over, Enter до game over — no-op, `results` — одна запись результата на матч и таблица без файла на середине матча, `quit` выполняет shutdown-хук после остановки игры |
 | `bot_test.go` | CreateBot, все стратегии, BuildBotList, seed uniqueness, decision timeout |
-| `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers`), overrides, invalid JSON, file not found, negative values, relative/absolute paths |
-| `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown |
-| `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка (audit #160), buildViewerState, client removal, фазы матча `waiting → playing → paused → stopped → waiting` и их поле `phase`, `NotifyChange` вне очереди будит SSE-трансляцию (#232) |
-| `viewer_sse_deadline_test.go` | SSE-стрим снимает серверный write-deadline для своего ответа (#239): `ServeEvents` вызывает `SetWriteDeadline(time.Time{})` (пин через `Unwrap`-recorder), а реальный HTTP-сервер с `WriteTimeout` 400 мс продолжает доставлять события в окне 2 с — индикатор `Live` не мигает раз в минуту |
+| `bot_config_test.go` | LoadConfig, defaults (включая кламп `max_players` к `DefaultMaxPlayers` и `mark_threshold <= 0` к `DefaultMarkThreshold`), overrides, invalid JSON, file not found, negative values, `width`/`height` проходят в движок без отказа (кламп 10…100 — зона `NewEngine`), relative/absolute paths |
+| `bot_manager_test.go` | StartBotsOnDemand, exceeds max players, Shutdown, LogEntries, concurrent start/shutdown; откат при сбое регистрации (имя с control-символом) и пропуск только занятого имени без отката состава; откат не удерживает `bm.mu` (бот, заблокированный на полной очереди `actionCh`, отпускается, и `Shutdown`/`wg.Wait` не встают мёртвым хватом) |
+| `bot_rebuild_test.go` | пересборка списка агентов фабрикой на каждом старте матча (свежие объекты и RNG между матчами), прод-проводка `NewWithConfig` |
+| `bot_error_turn_test.go` | запись `error` в историю бота при отказе Observation (окно `StopGame`-разборки, `ClearPlayers` до join goroutine'ов ботов) несёт фактический ход движка, а не 0 — иначе история вьюера обвиняет фантомный первый ход в отказе в конце матча |
+| `viewer_test.go` | ServeIndex/ServeState/ServeHistory/ServeEvents (SSE), ServeViewerHandler (routing, JSON-404 под `/api/v1/`), no-cache заголовки SPA-фолбэка, buildViewerState, client removal, фазы матча `waiting → playing → paused → stopped → waiting` и их поле `phase`, `NotifyChange` вне очереди будит SSE-трансляцию |
+| `viewer_sse_deadline_test.go` | SSE-стрим снимает серверный write-deadline для своего ответа: `ServeEvents` вызывает `SetWriteDeadline(time.Time{})` (пин через `Unwrap`-recorder), а реальный HTTP-сервер с `WriteTimeout` 400 мс продолжает доставлять события в окне 2 с — индикатор `Live` не мигает раз в минуту |
 | `viewer_xss_test.go` | Имена игроков и тексты отказов экранируются в HTML вьюера (в т.ч. в снимке результатов) |
-| `viewer_controls_test.go` | Кнопки управления матчем на странице (#233, одна кнопка действия — #235, символ кнопки стоп по фазе — #236): расположение между `Status` и индикатором, медиа-символы (`▶`/`⏸`/`⏯`, `⏹` и `↻`), доступность по фазе, гейт по loopback-хосту страницы, скрытие в HTML-записи матча; консольные эндпоинты `start`/`stop`/`pause`/`resume` — `403` удалённому адресу и `200` с localhost без влияния на матч; крестик `✕` удаления клиента в легенде — только не-боты, только фаза `waiting`, только live+loopback, POST `/api/v1/remove` с `player_id`, в таблице результатов и в снимке крестиков нет; подпись кнопки действия берётся тем же полем, которое читает кнопка (`title`), — раньше всплывала `undefined` (#237); глифы типа участника в таблице результатов (оба места перерисовки) и в легенде — `💻` встроенный бот, `🌐` внешний клиент, слов `Bot`/`Human` в разметке нет; цветная подложка бейджа убрана целиком (ни разметки, ни CSS-правил), в легенде глиф стоит перед именем — выравнивание по вертикали (#241); колонки таблицы: пять для наблюдателя (Score скрыта, поле остаётся в состоянии), заголовки по центру, числа по правому краю, глифы по центру, заголовки `🚩`/`⚡` с подсказкой `title`, сортировка по клику сохранена (#242); заголовок Status — пустая ячейка с подсказкой `title`, слово убрано (#243); заголовки следуют за колонкой (Name слева, числовые справа), стрелка сортировки у `🚩`/`⚡` слева от символа, базовый текст заголовка чистится с обоих концов (#244); колонка типа переставлена перед именем (как в легенде), заголовок `Type` — пустая ячейка с подсказкой `title` (#245); таблица перестроена: колонка `#` с номерами строк без сортировки, глиф типа внутри ячейки игрока после swatch, заголовок `Player`, Territory после Player со стартовой сортировкой (#246) |
-| `remove_test.go` | `POST /api/v1/remove` (#237): `403` удалённому адресу, `405` на GET, `400` на кривой JSON и пустой `player_id`, `404` на неизвестный ID; успешное удаление закрывает WS-очередь, гасит токен (`/state` → `401`), снимает регистрацию, не трогает других участников и не удаляет игрока дважды (fence `DisconnectAndForget`); клиент без сокета удаляется с `disconnected: false`; после старта матча — `409` без влияния на состав, токен и соединение; резерв имени до `stop` (#238): повторный `/join` с удалённым именем — `409` с маркером `removed by the operator`, другое имя регистрируется, после `stop` имя снова свободно |
-| `results_save_race_test.go` | Одновременно вызванные `stop` и `quit` пишут один комплект файлов; ошибка записи освобождает флаг и позволяет повторить; `results` в середине матча не забирает запись у завершённого матча (#111/#151/#181) |
-| `results_snapshot_test.go` | Пара файлов результатов (`txt` + автономный HTML-снимок), разрешение коллизий имён (#112), экранирование payload — токены `<script>` не приходят из данных (#178), записанный матч всегда в фазе `stopped` (#232) |
-| `ws_stop_race_test.go` | Подключение к `/ws` после `StopGame` не оставляет висящей регистрации, реконнект сохраняет игрока подключённым, WS-хендлер после game over снимает флаг `connected` (#150) |
-| `launcher_csharp_test.go` | Сбой сборки C# в `run.cmd` отключает запуск C#-клиентов (устаревший DLL не стартует) (#169) |
-| `launcher_eof_test.go` | Консоль `run.sh` на EOF завершается, а не крутится на 100% CPU (#133) |
-| `launcher_flags_test.go` | `run.sh`/`run.cmd` C#-клиента объявляют и разбирают один и тот же набор флагов из Usage-шапки (#193) |
-| `launcher_focus_test.go` | В wt-режиме активной остаётся вкладка сервера; каждая строка `run.cmd` — корректный синтаксис cmd (#168) |
-| `launcher_names_test.go` | Бинарники называются `twserver`/`twclient` (не `server`/`client`) в обеих оболочках — иначе `taskkill`/`pgrep` не отличают их от чужих процессов (audit #173) |
-| `launcher_paths_test.go` | Пути к клиентам в `run.cmd` экранированы кавычками (audit #135) |
-| `launcher_parity_test.go` | Паритет `run.sh`/`run.cmd`: бюджет готовности, наборы `-m` по каждому эндпоинту, pretty-print пунктов меню, проверка живости сервера (#194) |
+| `viewer_controls_test.go` | Кнопки управления матчем на странице (одна кнопка действия —, символ кнопки стоп по фазе): расположение между `Status` и индикатором, медиа-символы (`▶`/`⏸`/`⏯`, `⏹` и `↻`), доступность по фазе, гейт по loopback-хосту страницы, скрытие в HTML-записи матча; консольные эндпоинты `start`/`stop`/`pause`/`resume` — `403` удалённому адресу и `200` с localhost без влияния на матч; крестик `✕` удаления клиента в легенде — только не-боты, только фаза `waiting`, только live+loopback, POST `/api/v1/remove` с `player_id`, в таблице результатов и в снимке крестиков нет; подпись кнопки действия берётся тем же полем, которое читает кнопка (`title`), — раньше всплывала `undefined`; глифы типа участника в таблице результатов (оба места перерисовки) и в легенде — `💻` встроенный бот, `🌐` внешний клиент, слов `Bot`/`Human` в разметке нет; цветная подложка бейджа убрана целиком (ни разметки, ни CSS-правил), в легенде глиф стоит перед именем — выравнивание по вертикали; колонки таблицы: пять для наблюдателя (Score скрыта, поле остаётся в состоянии), заголовки по центру, числа по правому краю, глифы по центру, заголовки `🚩`/`⚡` с подсказкой `title`, сортировка по клику сохранена; заголовок Status — пустая ячейка с подсказкой `title`, слово убрано; заголовки следуют за колонкой (Name слева, числовые справа), стрелка сортировки у `🚩`/`⚡` слева от символа, базовый текст заголовка чистится с обоих концов; колонка типа переставлена перед именем (как в легенде), заголовок `Type` — пустая ячейка с подсказкой `title`; таблица перестроена: колонка `#` с номерами строк без сортировки, глиф типа внутри ячейки игрока после swatch, заголовок `Player`, Territory после Player со стартовой сортировкой; стрелка сортировки согласована с порядком: `sortDir=true` — убывание в компараторе и `↓` в заголовке, стартовая разметка совпадает с начальным состоянием; подсветка записи истории по ключу `turn+player_id` с восстановлением после пересборки списка в каждом SSE-кадре |
+| `viewer_idle_snapshot_test.go` | Трансляция без подписчиков не строит снимок: обход доски и маршалинг пропускаются (измеряются аллокации, не wall time), первый SSE-кадр отдаётся inline — никто не остаётся устаревшим; история-трансляция пропускается так же |
+| `remove_test.go` | `POST /api/v1/remove`: `403` удалённому адресу, `405` на GET, `400` на кривой JSON и пустой `player_id`, `404` на неизвестный ID; успешное удаление закрывает WS-очередь, гасит токен (`/state` → `401`), снимает регистрацию, не трогает других участников и не удаляет игрока дважды (fence `DisconnectAndForget`); клиент без сокета удаляется с `disconnected: false`; после старта матча — `409` без влияния на состав, токен и соединение; резерв имени до `stop`: повторный `/join` с удалённым именем — `409` с маркером `removed by the operator`, другое имя регистрируется, после `stop` имя снова свободно |
+| `results_save_race_test.go` | Одновременно вызванные `stop` и `quit` пишут один комплект файлов; ошибка записи освобождает флаг и позволяет повторить; `results` в середине матча не забирает запись у завершённого матча |
+| `results_snapshot_test.go` | Пара файлов результатов (`txt` + автономный HTML-снимок), разрешение коллизий имён, экранирование payload — токены `<script>` не приходят из данных, записанный матч всегда в фазе `stopped` |
+| `results_file_unique_test.go` | `uniqueResultsPair`: `txt` и `html` заявляются под одним суффиксом одной очерёдностью через `O_EXCL`, уже существующий файл с точным именем не усекается, две записи в одну секунду не дают пересечённую пару из разных матчей |
+| `ws_stop_race_test.go` | Подключение к `/ws` после `StopGame` не оставляет висящей регистрации, реконнект сохраняет игрока подключённым, WS-хендлер после game over снимает флаг `connected`, отказанная регистрация в WS-хендлере (нет исходящей очереди) не оставляет игрока с `connected=true` — флаг выставляется только после принятия регистрации |
+| `ws_dead_loop_test.go` | после естественного game over event loop уже мёртв, а матч ещё не остановлен оператором: WS-регистрация и `ConnectBot` отказаны по признаку живости цикла — хендшейк, пересёкший финиш, не должен повесить действия в очередь, которую никто не читает (per-player счётчик тогда навсегда даёт «too many pending actions») |
+| `ws_writer_test.go` | Тело writer-горутины WS — отдельная функция с `defer conn.Close()`: сокет закрывается на любом выходе — ошибка записи события, ошибка записи ping, опустошённая очередь событий; раньше две ветки ошибки записи только возвращались, и читатель держал хендлер живым до pong-дедлайна (`wsPongWait`, 120 с), всё это время игрок оставался зарегистрирован с `connected: true` для вьюера, `/api/v1/status` и лидерборда, хотя до него ничего не доходило |
+| `launcher_csharp_test.go` | Сбой сборки C# в `run.cmd` отключает запуск C#-клиентов (устаревший DLL не стартует) |
+| `launcher_eof_test.go` | Консоль `run.sh` на EOF завершается, а не крутится на 100% CPU |
+| `launcher_flags_test.go` | `run.sh`/`run.cmd` C#-клиента объявляют и разбирают один и тот же набор флагов из Usage-шапки; отказ по неизвестному флагу в обоих корневых лаунчерах и в `twclients/csharp/run.cmd` без проглатывания следующего аргумента; опция без значения во всех трёх клиентах — отказ с Usage: bash-парсер из `run.sh` извлекается и выполняется (голый флаг — ненулевой код, сообщение с Usage, парсер не доходит до запуска клиента; нормальная пара флаг/значение по-прежнему разбирается), для `run.cmd` — статический пин guard'а `%~2` и кавычек вокруг значений |
+| `launcher_focus_test.go` | В wt-режиме активной остаётся вкладка сервера; каждая строка `run.cmd` — корректный синтаксис cmd |
+| `launcher_names_test.go` | Бинарники называются `twserver`/`twclient` (не `server`/`client`) в обеих оболочках — иначе `taskkill`/`pgrep` не отличают их от чужих процессов |
+| `launcher_paths_test.go` | Пути к клиентам в `run.cmd` экранированы кавычками |
+| `launcher_parity_test.go` | Паритет `run.sh`/`run.cmd`: бюджет готовности, наборы `-m` по каждому эндпоинту, pretty-print пунктов меню, проверка живости сервера; перезапуск в Windows Terminal сохраняет пользовательские флаги; сводка перечисляет только реально запущенные группы клиентов и есть проверка доступности `uv` |
 
 ### 9.2 Клиенты (Python)
 
@@ -602,12 +629,12 @@ cd twclients/python && uv run pytest tests/ -v
 
 | Файл | Что тестирует |
 |------|--------------|
-| `test_api.py` | URL construction (http→ws, https→wss, trailing slash, port), WS-адрес из поля `websocket_url` join-ответа и его обновление при re-join (#142), маскирование токена в логе (`redact_ws_url`, §12), набор успешных кодов join — 200/201, другие 2xx отказ (#196), `open_timeout` handshake следует за `http_timeout` (#185), keepalive-паритет (`ping_interval=20`, `ping_timeout=10`, §13.3), общий бюджет ожидания события (#198), `submit_action` пишет в WS и не делает HTTP-запросов, сериализация Action/Observation, `pass` без ключа `target`; неразбираемый WS-кадр пропускается, сокет жив, бюджет ограничивает весь вызов (#210) |
-| `test_config.py` | Разрешение настроек (§11.4): отсутствующий config-файл — не ошибка, а предупреждение и значения по умолчанию, приоритет флагов над файлом (#187); нечисловые и неположительные `http_timeout`/`max_retries` → defaults с предупреждением, паритет с Go/C# (#211) |
-| `test_models.py` | Serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event); у модели нет не-тороидального хелпера смежности (#212) |
+| `test_api.py` | URL construction (http→ws, https→wss, trailing slash, port), WS-адрес из поля `websocket_url` join-ответа и его обновление при re-join, маскирование токена в логе (`redact_ws_url`, §12), набор успешных кодов join — 200/201, другие 2xx отказ, `open_timeout` handshake следует за `http_timeout`, keepalive-паритет (`ping_interval=20`, `ping_timeout=10`, §13.3), общий бюджет ожидания события, `submit_action` пишет в WS и не делает HTTP-запросов, сериализация Action/Observation, `pass` без ключа `target`; неразбираемый WS-кадр пропускается, сокет жив, бюджет ограничивает весь вызов |
+| `test_config.py` | Разрешение настроек (§11.4): отсутствующий config-файл — не ошибка, а предупреждение и значения по умолчанию, приоритет флагов над файлом; нечисловые и неположительные `http_timeout`/`max_retries` → defaults с предупреждением, паритет с Go/C#; `--log-level` без ограничений argparse — регистр и произвольные значения через фолбэк; `--config` по умолчанию `config.json`; битый JSON и не-объект в конфиге — предупреждение и defaults без трейсбека |
+| `test_models.py` | Serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event); у модели нет не-тороидального хелпера смежности |
 | `test_strategy.py` | SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback) |
-| `test_game_loop.py` | Игровая схема (§6.1) и игровой цикл на mock-API: общее состояние только из потока WS-событий, `OBSERVATION` нового хода, один HTTP-срез при молчании и переход в recovery при неудачном срезе, reconnect с re-join под новым токеном, ожидание следующей игры после game over и остановка при фатальном `join` и при исчерпании бюджета реконнектов, сентинель `DISCONNECTED`, обновление токена, логирование, финальный отчёт и лидерборд идут через логгер, а не через `print()` (#197/#198); фатальный вердикт join — `FatalRejoinError` (#206), пауза бэк-оффа перед каждой попыткой без продвижения хода (#203), отказ начального WS-dial ретраится через бюджет (#204) |
-| `test_main_interrupt.py` | Коды выхода `main()` при Ctrl+C (в обеих формах: KeyboardInterrupt из `asyncio.run` и изнутри корутины) и при SIGTERM — 0, а не 1 (§13.1.7, audit #137/#139); фатальный вердикт join — 1, исчерпанный бюджет реконнектов — 0 (#206) |
+| `test_game_loop.py` | Игровая схема (§6.1) и игровой цикл на mock-API: общее состояние только из потока WS-событий, `OBSERVATION` нового хода, один HTTP-срез при молчании и переход в recovery при неудачном срезе, reconnect с re-join под новым токеном, ожидание следующей игры после game over и остановка при фатальном `join` и при исчерпании бюджета реконнектов, сентинель `DISCONNECTED`, обновление токена, логирование, финальный отчёт и лидерборд идут через логгер, а не через `print()`; фатальный вердикт join — `FatalRejoinError`, пауза бэк-оффа перед каждой попыткой без продвижения хода, отказ начального WS-dial ретраится через бюджет; недоступный `logs_dir` — предупреждение в stderr и работа без файлового лога; некорректные записи лидерборда не ломают отчёт (обращение через `.get`) |
+| `test_main_interrupt.py` | Коды выхода `main()` при Ctrl+C (в обеих формах: KeyboardInterrupt из `asyncio.run` и изнутри корутины) и при SIGTERM — 0, а не 1 (§13.1.7); фатальный вердикт join — 1, исчерпанный бюджет реконнектов — 0 |
 
 ### 9.3 Клиенты (C#)
 
@@ -623,15 +650,18 @@ cd twclients/csharp && dotnet test Tests/
 | Файл | Что тестирует |
 |------|--------------|
 | `Tests/StrategyTests.cs` | Decide returns valid action type, handles empty cells, attack/expand/fortify/pass, defensive fallback, energy constraints |
-| `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, отсутствующий JSON-файл → defaults (`optional: true`, #187), переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults, путь лог-файла от имени игрока; разрешение пути `--config`: относительный путь привязан к текущему каталогу, `LoadSources` отдаёт стек и признак «файл найден» для одного и того же пути, проверка реальным запуском клиента из временного каталога (#231) |
-| `Tests/JoinTests.cs` | Разбор join-ответов (200/201 → player+token, другие 2xx — 202/204/206 — отказ, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered») (#196) |
-| `Tests/GameLoopTests.cs` | Игровая схема (§6.1) и цикл на mock-API: состояние только из WS-событий, `OBSERVATION` нового хода, один HTTP-срез при молчании и recovery при неудачном срезе, финальный снимок после `GAME_OVER` через HTTP (#198), завершение после max reconnects при HTTP 401, пин 2-секундного бэк-оффа и его реальное выдерживание (#140), выживание после game over с re-join и второй игрой, ожидание следующей игры при `game_over=true` с финальным лидербордом, остановка при фатальном `join` и при исчерпании бюджета во время ожидания (#166), game over найден в ветке восстановления (409 на handshake) — ожидание без re-join (#182), отказ от повторной отправки действия в том же ходу; исходы остановки различаются: `GameOutcome.Fatal` при фатальном вердикте join (код выхода 1) и `GameOutcome.Stop` при исчерпанном бюджете (код 0) (#206) |
-| `Tests/SignalTests.cs` | SIGTERM отменяет `CancellationTokenSource` — путь graceful shutdown с кодом выхода 0 (§13.1.7, audit #139) |
-| `Tests/WebSocketLivenessTests.cs` | Живость канала состояния (§13.3, #198): keepalive-числа и бюджет события совпадают с Go/Python, дедлайн чтения превращает молчаливого пира в ошибку соединения, heartbeat пира держит соединение живым, read-pump декодирует числа опциями отправки, переполнение буфера событий сбрасывает старейшие, реконнект закрывает сокет предыдущего соединения (#126), `Dispose()` без зависания при безмолвном сервере, у `GameApiClient` нет submitter'а действий и очереди (#125) |
-| `Tests/WebSocketConnectionTests.cs` | Установка WS-соединения: handshake ограничен `http_timeout` (mock принимает TCP и молчит на upgrade, audit #141); dial по пути из `websocket_url` join-ответа, пустое значение → `/ws` (audit #142) |
-| `Tests/ActionSerializationTests.cs` | Wire-формат `ACTION`: `pass` без ключа `target`, целевое действие с `target` — паритет с Go/Python (audit #143) |
-| `Tests/ModelSerializationTests.cs` | Разбор wire-формы ответов сервера моделью: `Observation` целиком, `Cell` без ключа `owner` (Go `omitempty`), `game_over: true`, `ServerEvent` без ключа `turn` → ход 0 (#118), событие с `observation`/`results`, `JoinResponse`, round-trip `ActionMessage` опциями отправки и чтения (#186) |
-| `Tests/ProjectHygieneTests.cs` | csproj клиента не содержит неиспользуемых пакетов: `Microsoft.Extensions.Logging.*` (логирование — собственный `Logger.cs`, audit #130) и `Microsoft.Extensions.Configuration.Binder` (конфиг читается индексатором `IConfiguration`, #216) |
+| `Tests/ConfigTests.cs` | ConfigLoader: defaults, чтение config.json, отсутствующий JSON-файл → defaults (`optional: true`), переопределение CLI-аргументами, env-префикс `TERRITORYWARS_`, некорректные/неположительные числа → defaults, путь лог-файла от имени игрока; разрешение пути `--config`: относительный путь привязан к текущему каталогу, `LoadSources` отдаёт стек и признак «файл найден» для одного и того же пути, проверка реальным запуском клиента из временного каталога; битый config.json — `[CONFIG] Error loading config: ...` в stderr и код выхода 1 (реальный запуск клиента через хелпер `ClientProcess`) |
+| `Tests/CliArgumentTests.cs` | Разбор CLI-аргументов: неизвестная опция и опция без значения — usage в stderr и код выхода 1 (реальный запуск клиента через хелпер `ClientProcess`) |
+| `Tests/LoggerTests.cs` | `Logger.Init`: недоступный `logs_dir` (каталог логов под regular-файлом) — предупреждение в stderr и работа без файлового лога, без исключения |
+| `Tests/JoinTests.cs` | Разбор join-ответов (200/201 → player+token, другие 2xx — 202/204/206 — отказ, 409 с телом ошибки сервера, невалидный JSON), классификация фатальных ошибок («game stopped», «already registered»); auth — по запросу: POST `/join` не несёт `Authorization` (в том числе после потери токена — прежний отозванный bearer не должен уходить на join), `/state` и `/leaderboard` несут свежий токен из join-ответа |
+| `Tests/GameLoopTests.cs` | Игровая схема (§6.1) и цикл на mock-API: состояние только из WS-событий, `OBSERVATION` нового хода, один HTTP-срез при молчании и recovery при неудачном срезе, финальный снимок после `GAME_OVER` через HTTP, завершение после max reconnects при HTTP 401, пин 2-секундного бэк-оффа и его реальное выдерживание, выживание после game over с re-join и второй игрой, ожидание следующей игры при `game_over=true` с финальным лидербордом, остановка при фатальном `join` и при исчерпании бюджета во время ожидания, game over найден в ветке восстановления (409 на handshake) — ожидание без re-join, отказ от повторной отправки действия в том же ходу; исходы остановки различаются: `GameOutcome.Fatal` при фатальном вердикте join (код выхода 1) и `GameOutcome.Stop` при исчерпанном бюджете (код 0); ответ leaderboard без списка (или со списком не-массивом) — предупреждение `[GAME] Leaderboard response has no list`, а не молчаливая пустая таблица, и цикл продолжает ждать (`PrintFinalLeaderboard_ResponseWithoutList_WarnsAndKeepsWaiting`, паритет с Go `TestPrintFinalStateLeaderboardWithoutList`) |
+| `Tests/SignalTests.cs` | SIGTERM отменяет `CancellationTokenSource` — путь graceful shutdown с кодом выхода 0 (§13.1.7) |
+| `Tests/WebSocketLivenessTests.cs` | Живость канала состояния (§13.3): keepalive-числа и бюджет события совпадают с Go/Python, дедлайн чтения превращает молчаливого пира в ошибку соединения, heartbeat пира держит соединение живым, read-pump декодирует числа приёмными опциями `Wire.ReceiveOptions`, переполнение буфера событий сбрасывает старейшие, реконнект закрывает сокет предыдущего соединения, `CloseAsync` не потребляет флаг `_disposed` и освобождает сокет прежнего соединения на штатном пути выхода, `Dispose()` без зависания при безмолвном сервере, `Dispose()` во время активного приёма ждёт read-pump до обрыва сокета и не выставляет failure (`Dispose_DuringActiveReceive_ExitsQuietly`), `Dispose()` с истёкшим окном дренажа (памп жив) тоже выходит тихо: сокет уже абортнут, памп завершается сам, failure и «Connection lost» нет (`Dispose_WhilePumpOutlivesDrain_ExitsQuietly`, `pumpDrainTimeout` инъективен), плюс детерминированный source-hygiene-пин того же контракта — `_pumpCts`/`_writeLock` освобождаются только под guard'ом подтверждённого дренажа, а финальный catch пампа перепроверяет отмену до вердикта «connection lost» (`Dispose_ReleasesPumpResourcesOnlyUnderTheDrainedGuard`), у `GameApiClient` нет submitter'а действий и очереди |
+| `Tests/WebSocketConnectionTests.cs` | Установка WS-соединения: handshake ограничен `http_timeout` (mock принимает TCP и молчит на upgrade); dial по пути из `websocket_url` join-ответа, пустое значение → `/ws` |
+| `Tests/ActionSerializationTests.cs` | Wire-формат `ACTION`: `pass` без ключа `target`, целевое действие с `target` — паритет с Go/Python |
+| `Tests/ModelSerializationTests.cs` | Разбор wire-формы ответов сервера моделью: `Observation` целиком, `Cell` без ключа `owner` (Go `omitempty`), `game_over: true`, `ServerEvent` без ключа `turn` → ход 0, событие с `observation`/`results`, `JoinResponse`, round-trip `ActionMessage` — тесты используют прод-опции `Wire.SendOptions`/`Wire.ReceiveOptions` |
+| `Tests/ProjectHygieneTests.cs` | csproj клиента не содержит неиспользуемых пакетов: `Microsoft.Extensions.Logging.*` (логирование — собственный `Logger.cs`) и `Microsoft.Extensions.Configuration.Binder` (конфиг читается индексатором `IConfiguration`) |
+| `Tests/ClientProcess.cs` | не тест, а хелпер: запускает собранный бинарник клиента процессом (временный рабочий каталог, захват stdout/exit code) — нужен там, где поведение живёт только в реальном процессе (относительный `--config`, SIGTERM, разбор CLI) |
 
 ### 9.4 Клиенты (Go)
 
@@ -641,14 +671,14 @@ cd twclients/golang && go test ./...
 
 | Файл | Что тестирует |
 |------|--------------|
-| `cmd/client/main_test.go` | Коды выхода `run(ctx, args)`: 0 при отмене контекста, 1 при отказе join, неизвестной стратегии и битом config.json; фатальный вердикт re-join — код 1 без ретраев, паритет с Python/C# (#206); паритет уровней `setupLogger`; отсутствующий config.json — работа на значениях по умолчанию с предупреждением (#129/#147/#187) |
+| `cmd/client/main_test.go` | Коды выхода `run(ctx, args)`: 0 при отмене контекста, 1 при отказе join, неизвестной стратегии и битом config.json; фатальный вердикт re-join — код 1 без ретраев, паритет с Python/C#; паритет уровней `setupLogger`; отсутствующий config.json — работа на значениях по умолчанию с предупреждением; недоступный `logs_dir` (путь логов под regular-файлом) — предупреждение в stderr и работа без файлового лога |
 | `internal/config/config_test.go` | Загрузка конфигурации: defaults, разбор `http_timeout`/`max_retries`, подмена ненулевых значений |
 | `internal/models/models_test.go` | JSON-контракт моделей против сервера: snake_case-ключи, round-trip, `omitempty` у `owner`/`target`/`reason`, опциональные поля Event |
-| `internal/api/client_test.go` | Join-хендшейк (200/201 → player/token/ws_url, другие 2xx — 202/204 — отказ (#196), 409 с телом ошибки, невалидный JSON), `401` в `GetObservation`, WS-dial из `websocket_url`, `BuildActionMessage` (pass-конвенция) |
+| `internal/api/client_test.go` | Join-хендшейк (200/201 → player/token/ws_url, другие 2xx — 202/204 — отказ, 409 с телом ошибки, невалидный JSON), `401` в `GetObservation`, WS-dial из `websocket_url`, `BuildActionMessage` (pass-конвенция) |
 | `internal/api/ws_write_test.go` | Сериализация записей в WS под `-race` (ping/pong + 20k actions), у `api.Client` нет пути отправки действия, `SubmitAction` не читает состояние (§6.1) |
-| `internal/api/ws_liveness_test.go` | Живость канала состояния (§13.3, #198): keepalive-числа (ping 20 с, pong 10 с, дедлайн чтения 30 с) и бюджет события 10 с совпадают с Python/C#, дедлайн чтения обнаруживает молчаливого пира, собственный ping держит соединение живым, переполнение буфера событий (64) сбрасывает старейшие и не рвёт соединение, порядок оставшихся событий сохраняется — уходит старейшее, как в C# (`DropOldest`) (#223) |
-| `internal/game/loop_test.go` | Игровая схема (§6.1): состояние только из WS-событий, `OBSERVATION` нового хода, один HTTP-срез при молчании и реконнект при неудачном срезе, финальный снимок через HTTP; fatal-строки join и немедленный выход при фатальном re-join (#127), пин 2-секундного бэк-оффа и бюджета события, отменяемость паузы бэк-оффа контекстом остановки (#215), наследование `http_timeout` при re-join, game over из ветки восстановления — ожидание следующей игры (#183) |
-| `internal/strategy/simple_test.go` | `SimpleStrategy`: приоритеты attack/expand/fortify/pass, выбор первой найденной цели атаки (§18.3, #184), пороги энергии, оборонительная ветка, тороидальная смежность |
+| `internal/api/ws_liveness_test.go` | Живость канала состояния (§13.3): keepalive-числа (ping 20 с, pong 10 с, дедлайн чтения 30 с) и бюджет события 10 с совпадают с Python/C#, дедлайн чтения обнаруживает молчаливого пира, собственный ping держит соединение живым, переполнение буфера событий (64) сбрасывает старейшие и не рвёт соединение, порядок оставшихся событий сохраняется — уходит старейшее, как в C# (`DropOldest`); лимит размера кадра чтения 4 МиБ; неразбираемый кадр пропускается без остановки цикла |
+| `internal/game/loop_test.go` | Игровая схема (§6.1): состояние только из WS-событий, `OBSERVATION` нового хода, один HTTP-срез при молчании и реконнект при неудачном срезе, финальный снимок через HTTP; fatal-строки join и немедленный выход при фатальном re-join, пин 2-секундного бэк-оффа и бюджета события, отменяемость паузы бэк-оффа контекстом остановки, наследование `http_timeout` при re-join, game over из ветки восстановления — ожидание следующей игры |
+| `internal/strategy/simple_test.go` | `SimpleStrategy`: приоритеты attack/expand/fortify/pass, выбор первой найденной цели атаки (§18.3), пороги энергии, оборонительная ветка, тороидальная смежность |
 
 Подробные описания тестов клиентов — `twclients/AGENTS.md` §14.
 

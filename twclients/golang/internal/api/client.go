@@ -33,11 +33,17 @@ type Client struct {
 
 // New creates a Client ready to interact with the server.
 // baseURL is the full server URL (e.g. "http://localhost:8080").
+// Trailing slashes are trimmed here — the single normalization point:
+// endpoint URLs are built by plain concatenation below, and "http://host/"
+// would produce "//api/v1/join", which ServeMux answers with a 301 that
+// turns the POST into a bodyless GET (405). Python rstrips "/" and C#
+// TrimEnds('/') in their constructors; the WS path already trims slashes
+// on its own.
 // token is the authentication token obtained from Join.
 func New(baseURL, token string) *Client {
 	const defaultTimeout = 10 * time.Second
 	return &Client{
-		baseURL: baseURL,
+		baseURL: strings.TrimRight(baseURL, "/"),
 		httpClient: &http.Client{
 			Timeout: defaultTimeout,
 		},
@@ -86,7 +92,7 @@ func (c *Client) Join(ctx context.Context, name string) (*models.JoinResponse, e
 
 	// api-spec §3 pins the success set: the server always answers 201, but
 	// 200 carries the same meaning and must not break the client. Anything
-	// else — including other 2xx — is an error (audit #196, parity with
+	// else — including other 2xx — is an error (parity with
 	// Python and C#).
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		body, _ := io.ReadAll(resp.Body)

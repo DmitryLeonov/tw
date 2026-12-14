@@ -31,10 +31,10 @@ public class SimpleStrategy : IGameStrategy
         if (!myCells.Any())
             return new TerritoryWars.Models.Action { Type = "pass" };
 
-        // Find weakest cell health for defensive awareness.
-        var weakestCell = myCells.OrderBy(c => c.Health).FirstOrDefault();
-        if (weakestCell == null)
-            return new TerritoryWars.Models.Action { Type = "pass" };
+        // Find weakest cell health for defensive awareness. myCells is
+        // non-empty here, so First() is the honest shape — the old
+        // FirstOrDefault + `weakestCell == null` check was unreachable.
+        var weakestCell = myCells.OrderBy(c => c.Health).First();
         var weakestHealth = weakestCell.Health;
 
         // Build a set of cells adjacent to our owned cells
@@ -99,8 +99,9 @@ public class SimpleStrategy : IGameStrategy
 
         // Priority 3: Fortify our weakest cell (costs 2 energy). Unconditional:
         // the server simpleBot fortifies the weakest cell in the normal branch
-        // without a health threshold (AGENTS §18.3 parity).
-        if (weakestCell != null && observation.Energy >= 2)
+        // without a health threshold (AGENTS §18.3 parity). weakestCell is
+        // non-null by construction here — the old `!= null` guard was dead.
+        if (observation.Energy >= 2)
         {
             Logger.WriteLine($"[STRATEGY] Fortifying our cell at ({weakestCell.X}, {weakestCell.Y})");
             return new TerritoryWars.Models.Action

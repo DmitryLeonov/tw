@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,7 +10,7 @@ import (
 	"testing"
 )
 
-// TestLauncherParity_ReadinessAndMenu (audit #194): run.sh and run.cmd are
+// TestLauncherParity_ReadinessAndMenu: run.sh and run.cmd are
 // the same launcher on two platforms (§17.1 requires parity of commands,
 // flags and launch behaviour), but they had drifted — the readiness wait
 // was 10 s against 20 s, --force-start used curl -m 5 against -m 10, the
@@ -114,4 +115,121 @@ func dedup(sorted []string) []string {
 		}
 	}
 	return out
+}
+
+// TestLauncherParity_NoBotsConfigKeepsLogs: the --no-bots branch generates
+// server_nobots.json on the fly. Without logs_dir the server logs only to
+// stdout — which both launchers redirect away — while their own
+// startup-failure hint sends the operator to twserver/logs/server.log, a
+// file the generated config made impossible to create. The generated config
+// must carry logs_dir (resolved next to the config file, like results_dir)
+// so the hint names a log the launcher actually produces. The bots branch
+// uses twserver/config.json, which already has the key.
+func TestLauncherParity_NoBotsConfigKeepsLogs(t *testing.T) {
+	sh := readLauncher(t, "run.sh")
+	cmd := readLauncher(t, "run.cmd")
+
+	// run.sh writes the config through a <<EOF heredoc.
+	shStart := strings.Index(sh, `server_nobots.json" <<EOF`)
+	if shStart < 0 {
+		t.Fatal("run.sh: no server_nobots.json heredoc — test lost its subject")
+	}
+	shEnd := strings.Index(sh[shStart:], "\nEOF")
+	if shEnd < 0 {
+		t.Fatal("run.sh: server_nobots.json heredoc is not closed — test lost its subject")
+	}
+	shJSON := sh[shStart : shStart+shEnd]
+	if i := strings.Index(shJSON, "{"); i >= 0 {
+		shJSON = shJSON[i:]
+	}
+
+	// run.cmd writes it with a single echo line.
+	cmdJSON := ""
+	for _, line := range strings.Split(cmd, "\n") {
+		if i := strings.Index(line, `echo { "port"`); i >= 0 {
+			cmdJSON = line[i+len("echo "):]
+			if j := strings.Index(cmdJSON, " > "); j >= 0 {
+				cmdJSON = cmdJSON[:j]
+			}
+		}
+	}
+	if cmdJSON == "" {
+		t.Fatal(`run.cmd: no generated server_nobots.json echo line — test lost its subject`)
+	}
+
+	for _, s := range []struct{ name, body string }{{"run.sh", shJSON}, {"run.cmd", cmdJSON}} {
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(s.body), &cfg); err != nil {
+			t.Errorf("%s: generated nobots config is not valid JSON (%v):\n%s", s.name, err, s.body)
+			continue
+		}
+		if got, ok := cfg["logs_dir"]; !ok {
+			t.Errorf("%s: generated nobots config has no logs_dir — the crash hint would point at a log the config disables:\n%s", s.name, s.body)
+		} else if got != "logs" {
+			t.Errorf("%s: nobots logs_dir is %v, want \"logs\" (twserver/logs/server.log)", s.name, got)
+		}
+	}
+
+	// The hint the config must support: both launchers name server.log when
+	// the server dies at once.
+	if !strings.Contains(sh, "twserver/logs/server.log") {
+		t.Error("run.sh: startup-fail hint no longer names twserver/logs/server.log — pairing test lost its subject")
+	}
+	if !strings.Contains(cmd, `twserver\logs\server.log`) {
+		t.Error(`run.cmd: startup-fail hint no longer names twserver\logs\server.log — pairing test lost its subject`)
+	}
+}
+
+// TestLauncherParity_WtRelaunchKeepsFlags: run.cmd reopens
+// itself in a Windows Terminal window when wt exists; the reopened command
+// line must carry the user's flags (%*), otherwise every flag is silently
+// lost on Windows 11 where wt is installed by default. run.sh has no such
+// relaunch, so the pin is run.cmd-only.
+func TestLauncherParity_WtRelaunchKeepsFlags(t *testing.T) {
+	cmd := readLauncher(t, "run.cmd")
+
+	relaunch := regexp.MustCompile(`(?m)^.*cmd /k call "%~f0".*$`)
+	line := relaunch.FindString(cmd)
+	if line == "" {
+		t.Fatal("run.cmd: self-relaunch line not found — test lost its subject")
+	}
+	if !strings.Contains(line, "--in-wt") {
+		t.Error(`run.cmd: relaunch line lost the "--in-wt" marker`)
+	}
+	if !strings.Contains(line, "%*") {
+		t.Error("run.cmd: relaunch line does not pass the user flags (%*) to the reopened instance")
+	}
+}
+
+// TestLauncherParity_SummaryReportsStartedClients: the final
+// summary must list only the client groups that actually started — run.sh
+// prints one line per non-empty PID list, and run.cmd must gate its lines
+// on the same RUN_* state (--no-* flags, uv guard, C# build failure).
+func TestLauncherParity_SummaryReportsStartedClients(t *testing.T) {
+	cmd := readLauncher(t, "run.cmd")
+
+	for _, want := range []struct{ echo, gate string }{
+		{"echo Go clients:", "RUN_GO"},
+		{"echo Python clients:", "RUN_PYTHON"},
+		{"echo C# clients:", "RUN_CSHARP"},
+	} {
+		found := false
+		for _, line := range strings.Split(cmd, "\n") {
+			if strings.Contains(line, want.echo) {
+				found = true
+				if !strings.Contains(line, want.gate) {
+					t.Errorf("run.cmd: summary line %q is unconditional — it must be gated on %s", strings.TrimSpace(line), want.gate)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("run.cmd: summary lost its %q line", want.echo)
+		}
+	}
+
+	// uv guard (run.sh:217 skips Python clients when uv is missing; run.cmd
+	// must not spawn windows that die instantly).
+	if !strings.Contains(cmd, "where uv") {
+		t.Error("run.cmd: no uv availability check before starting Python clients")
+	}
 }

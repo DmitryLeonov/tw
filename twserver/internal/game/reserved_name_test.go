@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Operator name reservations (audit #238): POST /api/v1/remove drops a
+// Operator name reservations: POST /api/v1/remove drops a
 // participant and reserves its name, so the removed client's reconnect
 // re-join cannot register a fresh player under the same name until the
 // match is fully restarted. The reference clients treat the verdict text

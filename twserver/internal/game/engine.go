@@ -22,7 +22,7 @@ type Engine struct {
 	matchID       string
 	turn          int
 	gameOver      bool
-	stopped       bool // true after stop/reset — prevents new joins until game starts
+	stopped       bool // set when the match ends on its own; Join refuses until Reset/ResetStopped
 	cells         map[Point]*Cell
 	players       map[string]*Player
 	tokenToPlayer map[string]string
@@ -31,7 +31,7 @@ type Engine struct {
 	roundStarted  time.Time
 
 	// reservedNames holds names the operator removed from the match
-	// (POST /api/v1/remove, audit #238). A reserved name cannot register
+	// (POST /api/v1/remove). A reserved name cannot register
 	// again until the match is fully restarted — Reset clears the set —
 	// so a student who launched several client copies and had the extras
 	// dropped cannot sneak back in through a reconnect re-join.
@@ -43,7 +43,7 @@ type Engine struct {
 	// removed player's ID to the next joiner — e.players[id] = p then
 	// silently overwrote a LIVE participant, who lost their name and cells
 	// while the removed player's stale token started authenticating as the
-	// newcomer (audit #105). The counter never rewinds, not even in
+	// newcomer. The counter never rewinds, not even in
 	// ClearPlayers: a RoundManager session of a previous match can still be
 	// keyed by an old ID while the new match is already registering players.
 	playerIDSeq int
@@ -52,9 +52,20 @@ type Engine struct {
 	// TurnSignal() to get a fresh channel each time. It is guarded by
 	// e.mu together with turn so that TurnSignal can hand out a
 	// consistent (turn, signal) pair — resolveLocked already holds e.mu
-	// when it closes and swaps the channel (audit #40).
+	// when it closes and swaps the channel.
 	turnChanged chan struct{}
 }
+
+// maxBoardDim is the upper bound NewEngine clamps width/height to. It keeps
+// the largest single WS frame (the full OBSERVATION) inside the smallest
+// client-side read limit — the Python websockets default of 1 MiB.
+const maxBoardDim = 100
+
+// DefaultMarkThreshold is the scoring cap used when the configuration leaves
+// mark_threshold unset or non-positive. It lives in the engine (not only in
+// the config loader) because Config.Mark has no other meaning for
+// MarkThreshold <= 0: the cap would be zero and no player could ever score.
+const DefaultMarkThreshold = 5
 
 func NewEngine(cfg Config) *Engine {
 	// Lower bound 1: an explicit max_players: 1 is a legitimate solo match
@@ -74,12 +85,40 @@ func NewEngine(cfg Config) *Engine {
 	// 10×10 — the smallest size the engine can place starting positions on —
 	// instead of being replaced by the default 40. Silently growing a
 	// deliberately small test map to 40×40 hid the misconfiguration
-	// (audit #222, docs/api-spec.md §Configuration defaults).
+	// (docs/api-spec.md §Configuration defaults).
 	if cfg.Width < 10 {
 		cfg.Width = 10
 	}
 	if cfg.Height < 10 {
 		cfg.Height = 10
+	}
+	// Upper bound, also a clamp: the full OBSERVATION travels over WS as one
+	// frame, and the smallest client-side read limit is the Python websockets
+	// default max_size = 1 MiB (~133×133 cells). 100×100 keeps the largest
+	// snapshot (~0.6 MiB of cells) inside every client's limit, so a larger
+	// request is lowered to 100 rather than refused at startup or silently
+	// breaking clients mid-match.
+	if cfg.Width > maxBoardDim {
+		cfg.Width = maxBoardDim
+	}
+	if cfg.Height > maxBoardDim {
+		cfg.Height = maxBoardDim
+	}
+	// Upper bound for the roster, structural rather than invented: every
+	// participant starts on its own cell, so the map itself is the ceiling.
+	// Without it max_players is unbounded (neither the config loader nor
+	// MAX_PLAYERS caps it) while Join builds one spawnPositions slice of that
+	// length per join under the engine mutex, and BuildBotList creates the
+	// same number of bot agents.
+	if cfg.MaxPlayers > cfg.Width*cfg.Height {
+		cfg.MaxPlayers = cfg.Width * cfg.Height
+	}
+	// A non-positive cap would make Config.Mark return 0 for any territory,
+	// so nobody could ever score; the documented default takes over. The
+	// config loader applies the same default (bot_config.go), this clamp
+	// covers every other way of building an engine.
+	if cfg.MarkThreshold <= 0 {
+		cfg.MarkThreshold = DefaultMarkThreshold
 	}
 	id := randomHex(8)
 	e := &Engine{
@@ -114,7 +153,7 @@ func initialCellType(x, y int) string {
 
 // MaxNameBytes is the api-spec §3 limit for a player name, measured in
 // bytes after trimming. It is enforced here, in the engine, so no path —
-// REST join or built-in bot registration — can bypass it (audit #117).
+// REST join or built-in bot registration — can bypass it.
 const MaxNameBytes = 4096
 
 func (e *Engine) Join(name string) (*Player, error) {
@@ -137,7 +176,7 @@ func (e *Engine) Join(name string) (*Player, error) {
 	// (registration, disconnect, turn errors) and into the results files:
 	// a newline in a name forges an extra log line and breaks the results
 	// table. Escaping every consumer instead would leave the poisoned value
-	// in the match record (audit #119).
+	// in the match record.
 	if r, bad := firstControlRune(name); bad {
 		return nil, fmt.Errorf("player name must not contain control characters (found U+%04X)", r)
 	}
@@ -169,6 +208,23 @@ func (e *Engine) Join(name string) (*Player, error) {
 	cell := e.cells[pos]
 	cell.Owner, cell.Health, cell.Type = id, baseCellHealth, "base"
 	return clonePlayer(p), nil
+}
+
+// NameTaken reports whether a player name is unavailable for registration:
+// either an active player holds it, or the operator removed that name from
+// this match and the reservation stands until Reset. Bot startup consults
+// it before Join so a human who legitimately took a name from the bot
+// rotation only skips that one agent instead of failing the
+// whole starting.
+func (e *Engine) NameTaken(name string) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, existing := range e.players {
+		if existing.Name == name {
+			return true
+		}
+	}
+	return e.reservedNames[name]
 }
 
 // firstControlRune returns the first control rune of s and whether there is
@@ -212,11 +268,11 @@ func spawnPositions(w, h, count int) []Point {
 // newcomer the base of a still-registered player: the assignment in Join
 // overwrites cell.Owner, the victim ends up owning nothing and is
 // eliminated at the first resolution while its actions keep being
-// accepted (audit #174).
+// accepted.
 //
 // Falling back to the requested index when every listed position is taken
 // keeps the accepted behaviour on maps too small for max_players, where
-// spawnPositions itself repeats cells (audit #106).
+// spawnPositions itself repeats cells.
 func (e *Engine) freeSpawnPositionLocked(positions []Point, n int) Point {
 	for i := range positions {
 		pos := positions[(n+i)%len(positions)]
@@ -303,7 +359,7 @@ type SubmitResult struct {
 // participants submit — a client that sends its action 5 ms after the
 // Observation does not accelerate the match, and a match whose participants
 // never act still advances one turn per TurnDelay. Resolving early once every
-// active player had submitted (audit #41) made the turn duration depend on the
+// active player had submitted made the turn duration depend on the
 // fastest participant and turned turn_delay into an unused ceiling: with
 // event-driven clients a 200-turn match ran in seconds instead of 200 ×
 // turn_delay.
@@ -320,7 +376,6 @@ func (e *Engine) Submit(playerID string, msg ActionMessage) *SubmitResult {
 		// Eliminated players are skipped by the resolver, so accepting
 		// their actions would only fake an "accepted" response and put an
 		// action into pending that no Result is ever produced for
-		// (audit #41).
 		return &SubmitResult{Turn: e.turn, RejectError: errors.New("player is eliminated")}
 	}
 	if msg.Type != "ACTION" {
@@ -382,10 +437,12 @@ func (e *Engine) BeginRound() {
 
 // RemainingTurnWindow returns the time left before the current turn expires,
 // measured on the engine's round clock, and never a negative value. The event
-// loop asks it when its deadline fired early: the engine clock can start later
-// than the timer (Engine.Join restarts it when the first participant appears),
-// so re-arming with a full TurnDelay would silently stretch that turn to up to
-// two TurnDelays.
+// loop asks it when its deadline fired early. In the current flow this is a
+// safety barrier rather than a normal path: StartGame starts the clock before
+// the manager arms the timer (Engine.Join no longer restarts it), so an early
+// fire means the two clocks drifted apart for some other reason — re-arming
+// with a full TurnDelay would silently stretch that turn to up to two
+// TurnDelays.
 func (e *Engine) RemainingTurnWindow() time.Duration {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -457,6 +514,12 @@ func (e *Engine) resolveTurnLocked() {
 	e.pending = make(map[string]Action)
 	e.roundStarted = time.Now()
 	if e.turn >= e.cfg.MaxTurns {
+		// Invariant: gameOver is never set without stopped — both flags
+		// flip here, at the same instant, under the same lock. Join and
+		// the registration checks rely on it: they test gameOver alone
+		// and still answer "game stopped" because a finished match is
+		// already closed to new participants. Do not set one flag
+		// without the other.
 		e.gameOver = true
 		// Registration closes when the match ends; StopGame/Reset reopen
 		// it (ResetStopped). Join answers "game stopped — restart to play
@@ -468,7 +531,6 @@ func (e *Engine) resolveTurnLocked() {
 	// fresh one. This runs under e.mu (held by the resolver), and
 	// TurnSignal/WaitForTurn read the channel under e.mu too, so the
 	// (turn, signal) pair handed to callers never straddles a resolution
-	// (audit #40).
 	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
 }
@@ -493,6 +555,16 @@ func (e *Engine) applyActionLocked(p *Player, a Action) Result {
 	r := Result{Turn: e.turn, PlayerID: p.ID, Action: a, Accepted: false}
 	if a.Type == "pass" {
 		r.Accepted = true
+		return r
+	}
+	// The action type is whitelisted before any target check: an unknown
+	// type is invalid regardless of where it was aimed (or whether it was
+	// aimed at all), so its reason must not depend on the target
+	// ({"type":"nuke"} with no target used to answer "target is required").
+	switch a.Type {
+	case "expand", "attack", "fortify":
+	default:
+		r.Reason = "unknown action"
 		return r
 	}
 	if a.Target == nil {
@@ -589,8 +661,8 @@ func (e *Engine) adjacentToOwnedLocked(playerID string, target Point) bool {
 }
 
 // expandTargets returns neutral cells adjacent to the player's territory.
-// They are published to the player through ObservationDTO.ExpandTargets; the
-// engine itself never needs an exported form (audit #220).
+// They are published to the player through Observation.ExpandTargets; the
+// engine itself never needs an exported form.
 func (e *Engine) expandTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -602,7 +674,7 @@ func (e *Engine) expandTargets(playerID string) []Point {
 }
 
 // attackTargets returns enemy cells adjacent to the player's territory
-// (published through ObservationDTO.AttackTargets, audit #220).
+// (published through Observation.AttackTargets).
 func (e *Engine) attackTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -614,7 +686,7 @@ func (e *Engine) attackTargets(playerID string) []Point {
 }
 
 // fortifyTargets returns the player's own cells (published through
-// ObservationDTO.FortifyTargets, audit #220).
+// Observation.FortifyTargets).
 func (e *Engine) fortifyTargets(playerID string) []Point {
 	var targets []Point
 	for _, c := range e.cells {
@@ -661,7 +733,7 @@ func (e *Engine) Leaderboard() []PublicPlayer {
 		// Final tie-break: equal Territory and Score must still produce one
 		// deterministic order (alphabetical by name, then ID) — otherwise
 		// leaderboard, /api/v1/leaderboard and results files shuffle between
-		// calls (audit #108).
+		// calls.
 		if out[i].Name != out[j].Name {
 			return out[i].Name < out[j].Name
 		}
@@ -724,7 +796,7 @@ func randomHex(n int) string {
 
 // TurnSignal returns the current turn number and a channel that is closed
 // when that turn resolves. The pair comes from a single snapshot of e.mu,
-// so the channel always belongs to the returned turn (audit #40). The
+// so the channel always belongs to the returned turn. The
 // caller must call this again after the channel closes to get the next
 // turn's signal channel.
 func (e *Engine) TurnSignal() (int, <-chan struct{}) {
@@ -781,7 +853,9 @@ func (e *Engine) ResultsForTurn(turn int) []Result {
 
 // Reset resets the game state to turn 0 while keeping all registered players.
 // Cells are restored to their initial state, pending actions and results are cleared.
-// Does NOT set stopped — the caller controls whether re-registration is allowed.
+// It also clears stopped and the reserved names: the reset behind StopGame is
+// precisely the point where registration opens again (StartGame reaches the
+// same effect through ResetStopped, without touching the state).
 func (e *Engine) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -793,11 +867,10 @@ func (e *Engine) Reset() {
 	e.roundStarted = time.Now()
 	// The full restart behind StopGame is the end of the operator removal
 	// window: names dropped from the previous match may register again
-	// (audit #238).
 	e.reservedNames = nil
 
 	// Recreate turnChanged channel (under e.mu, like every other access
-	// to it — audit #40). Waiters on the old channel get their close.
+	// to it). Waiters on the old channel get their close.
 	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
 
@@ -859,7 +932,7 @@ func (e *Engine) RemovePlayer(playerID string) bool {
 
 // RemovePlayerReserved removes a participant like RemovePlayer and reserves
 // their name for the rest of the match: while the reservation stands, Join
-// rejects that name (audit #238). Only the operator's console removal uses
+// rejects that name. Only the operator's console removal uses
 // this — a WebSocket disconnect before the start (twserver/AGENTS §15.7)
 // must leave the name free, because there the student left on their own.
 // Reset (the full match restart behind StopGame) lifts every reservation.
@@ -890,6 +963,10 @@ func (e *Engine) removePlayerLocked(playerID string, reserveName bool) bool {
 	for _, c := range e.cells {
 		if c.Owner == playerID {
 			c.Owner = ""
+			// A neutral cell always has base health: without this reset a
+			// cell the removed player had fortified (or a base at 5) stays
+			// tougher than the rest of the map for whoever takes it next.
+			c.Health = 3
 			// Release the cell with its original terrain: a former base
 			// must not stay "base" on a resource cell forever.
 			c.Type = initialCellType(c.X, c.Y)
@@ -911,13 +988,15 @@ func (e *Engine) ClearPlayers() {
 	e.gameOver = false
 	e.roundStarted = time.Now()
 
-	// Recreate turnChanged channel under e.mu (audit #40). The select
-	// guards against a double close if the channel was already closed.
-	select {
-	case <-e.turnChanged:
-	default:
-		close(e.turnChanged)
-	}
+	// Recreate the turnChanged channel under e.mu and close it
+	// unconditionally, exactly like Reset. Every close site in the engine
+	// swaps in a fresh channel under the same lock, so the channel is
+	// always open here; and this method is only reachable from paths that
+	// have already stopped the event loop (stop/reset), so no receiver
+	// can be waiting on it. A select guard here could only paper over a
+	// channel closed without replacement — that is a bug, not a state to
+	// survive.
+	close(e.turnChanged)
 	e.turnChanged = make(chan struct{})
 
 	for y := 0; y < e.cfg.Height; y++ {

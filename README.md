@@ -42,14 +42,16 @@ stale binaries. Once the server answers `/health`, the viewer is opened in the
 default browser (`http://localhost:8080`); disable this with `--no-browser`.
 If a server from a previous session is still listening on
 :8080, the script exits with an error — stop the old one first
-(`kill -9 $(pgrep -f 'twserver/bin/twserver')`), since the server ignores
-SIGINT/SIGTERM by design.
+(`kill $(pgrep -f 'twserver/bin/twserver')`): a launcher-started server has
+no interactive console, and SIGINT/SIGTERM run its graceful shutdown there
+(while the console is interactive — e.g. the run.cmd server tab — those
+signals are ignored by design, and console `quit` is the way to exit).
 
 On Windows, `run.cmd` does the same and offers the identical numbered menu.
 If Windows Terminal (`wt`) is installed, `run.cmd` reopens itself in a new
 Windows Terminal window: the server and every client open in tabs of the
-same window, and the **server tab is made active** right after startup
-(audit #168) — the server console (game-over prompt, `> ` prompt) stays in
+same window, and the **server tab is made active** right after startup —
+the server console (game-over prompt, `> ` prompt) stays in
 front. Without `wt`, each process gets its own console window.
 
 ### Manual start
@@ -267,7 +269,7 @@ under it (`/join` answers a fatal `409`).
 
 ## Bots
 
-The server auto-generates bots when `bots_enabled` is true in `twserver/config.json`. Bots are created with rotating strategies and unique seeds (base=42).
+The server auto-generates bots when `bots_enabled` is true in `twserver/config.json`. Bots are created with rotating strategies and unique seeds (base=42). The agent list is rebuilt on every match start, so each match begins with fresh RNG streams. Board size is clamped by the engine: `width`/`height` outside 10…100 are corrected to the bound (the full board travels over WebSocket as one frame).
 
 ```json
 {

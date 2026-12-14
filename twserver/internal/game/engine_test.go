@@ -3,6 +3,7 @@ package game
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +46,7 @@ func TestNewEngine_ClampsMaxPlayersToLowerBound(t *testing.T) {
 // size: anything below the 10×10 the engine needs for starting positions is
 // clamped to 10×10, not replaced by the default 40×40. Silently growing a
 // deliberately small map hid the misconfiguration and made the match many
-// times larger than the operator asked for (audit #222).
+// times larger than the operator asked for.
 func TestNewEngine_ClampsSmallMapToLowerBound(t *testing.T) {
 	for _, v := range []int{0, -7, 9} {
 		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: v, Height: v})
@@ -60,6 +61,93 @@ func TestNewEngine_ClampsSmallMapToLowerBound(t *testing.T) {
 	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 12, Height: 11})
 	if e.cfg.Width != 12 || e.cfg.Height != 11 {
 		t.Fatalf("expected 12x11, got %dx%d", e.cfg.Width, e.cfg.Height)
+	}
+}
+
+// TestNewEngine_ClampsLargeMapToUpperBound pins the upper bound for the map
+// size: anything above 100 is lowered to 100, not refused at startup. The
+// full OBSERVATION is one WS frame and 100×100 keeps it inside the smallest
+// client-side read limit (Python's 1 MiB default); clamping mirrors the
+// lower bound — the operator's number is corrected, the server still starts.
+func TestNewEngine_ClampsLargeMapToUpperBound(t *testing.T) {
+	for _, v := range []int{101, 500} {
+		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: v, Height: v})
+		if e.cfg.Width != 100 || e.cfg.Height != 100 {
+			t.Fatalf("Width/Height=%d: expected 100x100, got %dx%d", v, e.cfg.Width, e.cfg.Height)
+		}
+		if len(e.cells) != 10000 {
+			t.Fatalf("Width/Height=%d: expected a 10000-cell map, got %d cells", v, len(e.cells))
+		}
+	}
+	// A size at the bound is honoured as given.
+	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 100, Height: 99})
+	if e.cfg.Width != 100 || e.cfg.Height != 99 {
+		t.Fatalf("expected 100x99, got %dx%d", e.cfg.Width, e.cfg.Height)
+	}
+}
+
+// TestNewEngine_ClampsMaxPlayersToBoardSize pins the upper bound for the
+// roster: the map itself, because every participant starts on its own cell.
+// Neither the config loader nor MAX_PLAYERS caps max_players, so an absurd
+// value made every Join allocate a spawnPositions slice of that length under
+// the engine mutex and BuildBotList build the same number of agents.
+func TestNewEngine_ClampsMaxPlayersToBoardSize(t *testing.T) {
+	for _, v := range []int{101, 10000} {
+		e := NewEngine(Config{MaxPlayers: v, MaxTurns: 5, Width: 10, Height: 10})
+		if e.cfg.MaxPlayers != 100 {
+			t.Fatalf("MaxPlayers=%d on a 10x10 board: expected 100, got %d", v, e.cfg.MaxPlayers)
+		}
+		if st := e.Status(); st.MaxPlayers != 100 {
+			t.Fatalf("MaxPlayers=%d: Status reports %d, want 100", v, st.MaxPlayers)
+		}
+		// The clamped roster is enforced, not just reported.
+		for i := 0; i < 100; i++ {
+			if _, err := e.Join("p" + strconv.Itoa(i)); err != nil {
+				t.Fatalf("join %d on the clamped roster: %v", i, err)
+			}
+		}
+		if _, err := e.Join("Overflow"); err == nil {
+			t.Fatalf("MaxPlayers=%d: the 101st join must be refused on a 10x10 board", v)
+		}
+	}
+	// A roster at the board size and any smaller roster are honoured as given.
+	e := NewEngine(Config{MaxPlayers: 100, MaxTurns: 5, Width: 10, Height: 10})
+	if e.cfg.MaxPlayers != 100 {
+		t.Fatalf("expected 100, got %d", e.cfg.MaxPlayers)
+	}
+	e = NewEngine(Config{MaxPlayers: 4, MaxTurns: 5, Width: 40, Height: 40})
+	if e.cfg.MaxPlayers != 4 {
+		t.Fatalf("expected 4, got %d", e.cfg.MaxPlayers)
+	}
+}
+
+// TestNewEngine_ClampsMarkThresholdToDefault pins the scoring cap: a
+// non-positive mark_threshold is replaced by the documented default instead
+// of disabling scoring. Config.Mark clamps the mark to MarkThreshold, so a
+// zero or negative cap made every final grade 0 for every player — the match
+// ran to the last turn and nobody could win. The config loader applies the
+// same default; this clamp covers every other way of building an engine
+// (library use, tests, future entry points).
+func TestNewEngine_ClampsMarkThresholdToDefault(t *testing.T) {
+	for _, v := range []int{0, -5} {
+		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 10, Height: 10, MarkRate: 10, MarkThreshold: v})
+		if e.cfg.MarkThreshold != DefaultMarkThreshold {
+			t.Fatalf("MarkThreshold=%d: expected the default %d, got %d", v, DefaultMarkThreshold, e.cfg.MarkThreshold)
+		}
+		if got := e.cfg.Mark(1000); got != DefaultMarkThreshold {
+			t.Fatalf("MarkThreshold=%d: Mark(1000) = %d, want the default cap %d", v, got, DefaultMarkThreshold)
+		}
+	}
+	// An explicit cap is honoured, including a deliberately small one — the
+	// clamp only replaces values that would switch scoring off.
+	for _, v := range []int{1, 5, 9} {
+		e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 5, Width: 10, Height: 10, MarkRate: 10, MarkThreshold: v})
+		if e.cfg.MarkThreshold != v {
+			t.Fatalf("MarkThreshold=%d: expected it honoured, got %d", v, e.cfg.MarkThreshold)
+		}
+		if got := e.cfg.Mark(1000); got != v {
+			t.Fatalf("MarkThreshold=%d: Mark(1000) = %d, want %d", v, got, v)
+		}
 	}
 }
 
@@ -512,7 +600,7 @@ func TestLeaderboard_SortedByScore(t *testing.T) {
 // TestLeaderboard_EqualScoresSortedByName: with equal Territory and Score
 // the order must be alphabetical (then by ID) — without a final tie-break
 // the result follows map iteration order, so leaderboard, /api/v1/leaderboard
-// and results files were not reproducible between calls (audit #108).
+// and results files were not reproducible between calls.
 func TestLeaderboard_EqualScoresSortedByName(t *testing.T) {
 	e := NewEngine(Config{
 		MaxPlayers: 6,
@@ -725,7 +813,7 @@ func TestResolve_EliminatesPlayerWithoutCells(t *testing.T) {
 // still be open, and ResolveExpiredTurn must refuse to resolve it before it
 // has lived its full TurnDelay. That is what makes turn_delay the pace of the
 // match rather than a ceiling the fastest participant ignores: a 200-turn
-// match lasts 200 × turn_delay whatever the clients do (audit #200).
+// match lasts 200 × turn_delay whatever the clients do.
 func TestSubmit_TurnDelayIsTheTurnPeriod(t *testing.T) {
 	const delay = 200 * time.Millisecond
 	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: delay, Width: 10, Height: 10})
@@ -757,8 +845,8 @@ func TestSubmit_TurnDelayIsTheTurnPeriod(t *testing.T) {
 
 // TestSubmit_EarlyResolutionIgnoresEliminated: an eliminated player must not
 // keep the turn open — their submission is rejected outright, so the pending
-// set only ever holds actions the resolver will actually apply (audit #41).
-// The turn itself still resolves on the deadline, not on the count (audit #200).
+// set only ever holds actions the resolver will actually apply.
+// The turn itself still resolves on the deadline, not on the count.
 func TestSubmit_EarlyResolutionIgnoresEliminated(t *testing.T) {
 	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: time.Millisecond, Width: 10, Height: 10})
 	e.Join("Alice") // p01
@@ -924,7 +1012,7 @@ func TestRemovePlayer_ReleasesTokenCellsAndSlot(t *testing.T) {
 // len(players)+1 collides after RemovePlayer shrinks the roster: the new
 // joiner overwrites the live player's map entry, inherits their cells, and
 // the removed player's stale token starts authenticating as the newcomer
-// (audit #105). Reachable from the normal flow: a WS drop before the match
+// Reachable from the normal flow: a WS drop before the match
 // starts unregisters the player (server.go → RemovePlayer), the next join
 // then reused the freed number.
 func TestJoin_PlayerIDNeverReused(t *testing.T) {
@@ -999,9 +1087,9 @@ func TestJoin_PlayerIDNeverReused(t *testing.T) {
 // third position the next one up, and that is the third player's base. Join
 // assigned cell.Owner unconditionally, so the live player lost its base,
 // owned zero cells and was eliminated at the first resolution, while its
-// connection and token stayed perfectly valid (audit #174).
+// connection and token stayed perfectly valid.
 //
-// Distinct from the accepted tiny-map case (audit #106): there spawnPositions
+// Distinct from the accepted tiny-map case: there spawnPositions
 // itself repeats cells; here the map is roomy and the collision comes from
 // the index, not from the layout.
 func TestJoin_AfterRemovePlayerNeverTakesLiveBase(t *testing.T) {
@@ -1087,7 +1175,7 @@ func cellTypesSnapshot(e *Engine) map[Point]string {
 // initial terrain (a former base must not stay "base" forever — resource
 // income counts Type == "resource"), reset player energy/score and re-establish
 // the base cells of the kept players so the next resolution does not eliminate
-// the whole match (audit #33).
+// the whole match.
 func TestReset_RestoresTerrainEnergyAndBases(t *testing.T) {
 	// One-millisecond turn window: the turn below is resolved explicitly
 	// through the deadline, the only path that advances a turn.
@@ -1197,6 +1285,44 @@ func TestClearPlayers_RestoresTerrainTypes(t *testing.T) {
 	}
 }
 
+// TestClearPlayers_TurnChannelLifecycle (#314): ClearPlayers closes the
+// entry turnChanged channel unconditionally and installs a fresh open one,
+// exactly like Reset — every engine close site swaps in a replacement under
+// the same lock, so the entry channel is always open here. A second call
+// must not panic.
+func TestClearPlayers_TurnChannelLifecycle(t *testing.T) {
+	cfg := Config{MaxPlayers: 4, MaxTurns: 10, TurnDelay: 500 * time.Millisecond, Width: 20, Height: 20}
+	e := NewEngine(cfg)
+	if _, err := e.Join("Alice"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	e.mu.Lock()
+	entry := e.turnChanged
+	e.mu.Unlock()
+
+	e.ClearPlayers()
+
+	e.mu.Lock()
+	fresh := e.turnChanged
+	e.mu.Unlock()
+	if fresh == entry {
+		t.Fatal("ClearPlayers must swap in a fresh turnChanged channel")
+	}
+	select {
+	case <-entry:
+	default:
+		t.Fatal("the entry turnChanged channel was left open — the unconditional close is gone")
+	}
+	select {
+	case <-fresh:
+		t.Fatal("the fresh turnChanged channel must start open")
+	default:
+	}
+
+	e.ClearPlayers() // must not panic on the second pass
+}
+
 // TestRemovePlayer_RestoresTerrainType: releasing a removed player's cells
 // must restore the original terrain, including the former base cell.
 func TestRemovePlayer_RestoresTerrainType(t *testing.T) {
@@ -1227,7 +1353,52 @@ func TestRemovePlayer_RestoresTerrainType(t *testing.T) {
 	}
 }
 
-// --- Action application effects (audit #78) ---
+// TestRemovePlayer_ResetsCellHealth: a released cell must come back at the
+// neutral health. Fortify raises a cell above 3 and a base starts at 5, so
+// without the health reset the next owner inherits the removed player's
+// fortifications and the map silently changes balance after an operator
+// removal or a pre-start disconnect.
+func TestRemovePlayer_ResetsCellHealth(t *testing.T) {
+	e := newFastEngine(2)
+	alice, err := e.Join("Alice")
+	if err != nil {
+		t.Fatalf("join Alice: %v", err)
+	}
+	bob, err := e.Join("Bob")
+	if err != nil {
+		t.Fatalf("join Bob: %v", err)
+	}
+
+	bobBase := Point{bob.X, bob.Y}
+	e.Submit(bob.ID, ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "fortify", Target: &bobBase}}})
+	resolveCurrentTurn(t, e)
+
+	obs, err := e.Observation(alice.ID)
+	if err != nil {
+		t.Fatalf("observation: %v", err)
+	}
+	if c := cellAt(t, obs, bobBase.X, bobBase.Y); c.Health != 7 {
+		t.Fatalf("base health after fortify = %d, want 7 (fixture precondition)", c.Health)
+	}
+
+	if !e.RemovePlayer(bob.ID) {
+		t.Fatal("expected RemovePlayer to report the removal")
+	}
+
+	obs, err = e.Observation(alice.ID)
+	if err != nil {
+		t.Fatalf("observation after removal: %v", err)
+	}
+	c := cellAt(t, obs, bobBase.X, bobBase.Y)
+	if c.Owner != "" {
+		t.Errorf("released cell owner = %q, want neutral", c.Owner)
+	}
+	if c.Health != 3 {
+		t.Errorf("released cell health = %d, want 3 (a neutral cell is always at base health)", c.Health)
+	}
+}
+
+// --- Action application effects ---
 
 // newFastEngine creates an engine with a short turn window so
 // ResolveExpiredTurn fires after a brief sleep.
@@ -1367,7 +1538,7 @@ func TestResolve_FortifyAppliesAndCapsHealth(t *testing.T) {
 }
 
 // TestApplyActionLocked_RejectReasons walks every rejection branch of the
-// action validator with a table-driven test (audit #78): each invalid
+// action validator with a table-driven test: each invalid
 // action must be refused with the exact reason, and only then may the
 // energy branch fire.
 func TestApplyActionLocked_RejectReasons(t *testing.T) {
@@ -1416,7 +1587,10 @@ func TestApplyActionLocked_RejectReasons(t *testing.T) {
 		{"fortify enemy cell", 5, Action{Type: "fortify", Target: pt(south)}, false, "you can only fortify your own cell"},
 		{"fortify no energy", 1, Action{Type: "fortify", Target: pt(Point{alice.X, alice.Y})}, false, "not enough energy"},
 		{"unknown action", 5, Action{Type: "teleport", Target: pt(Point{alice.X, alice.Y})}, false, "unknown action"},
-		{"unknown action without target", 5, Action{Type: "teleport"}, false, "target is required"},
+		// The type whitelist runs before every target check (#315): an
+		// unknown type answers "unknown action" whatever the target is.
+		{"unknown action without target", 5, Action{Type: "teleport"}, false, "unknown action"},
+		{"unknown action outside the map", 5, Action{Type: "nuke", Target: pt(Point{25, 25})}, false, "unknown action"},
 	}
 	for _, c := range cases {
 		p := e.players["p01"]
@@ -1633,7 +1807,7 @@ func TestJoin_TokenFormat(t *testing.T) {
 }
 
 // TestConcurrent_SubmitAndResolve exercises the engine's only
-// synchronization boundary from inside the package (audit #78): several
+// synchronization boundary from inside the package: several
 // submitters racing the resolver on a short turn window. Run with -race.
 func TestConcurrent_SubmitAndResolve(t *testing.T) {
 	e := NewEngine(Config{MaxPlayers: 4, MaxTurns: 30, TurnDelay: time.Millisecond, Width: 10, Height: 10})

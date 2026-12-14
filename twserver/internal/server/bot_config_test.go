@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"twserver/internal/game"
 )
 
 func TestLoadConfig_DefaultValues(t *testing.T) {
@@ -27,14 +29,14 @@ func TestLoadConfig_DefaultValues(t *testing.T) {
 	if cfg.MaxTurns != 200 {
 		t.Errorf("expected max_turns 200, got %d", cfg.MaxTurns)
 	}
-	// results_dir has no "off" switch (audit #103): omitting it keeps the
+	// results_dir has no "off" switch: omitting it keeps the
 	// default, anchored to the config file's directory like any relative value.
 	if cfg.ResultsDir != filepath.Join(tmp, DefaultResultsDir) {
 		t.Errorf("expected results_dir %s, got %s", filepath.Join(tmp, DefaultResultsDir), cfg.ResultsDir)
 	}
 }
 
-// TestLoadConfig_MaxPlayersClampToDefault (audit #65): a missing or
+// TestLoadConfig_MaxPlayersClampToDefault: a missing or
 // non-positive max_players resolves to the single default constant —
 // the same value the env-only startup path in main.go uses.
 func TestLoadConfig_MaxPlayersClampToDefault(t *testing.T) {
@@ -54,6 +56,44 @@ func TestLoadConfig_MaxPlayersClampToDefault(t *testing.T) {
 	}
 	if DefaultConfig().MaxPlayers != DefaultMaxPlayers {
 		t.Errorf("DefaultConfig max_players = %d, want %d", DefaultConfig().MaxPlayers, DefaultMaxPlayers)
+	}
+}
+
+// TestLoadConfig_MarkThresholdClampToDefault: a missing or non-positive
+// mark_threshold resolves to the engine's own default constant, not to a
+// second copy of the number in the loader. Config.Mark clamps the grade to
+// MarkThreshold, so a zero cap would switch scoring off for the whole match.
+func TestLoadConfig_MarkThresholdClampToDefault(t *testing.T) {
+	for _, body := range []string{`{}`, `{"mark_threshold": 0}`, `{"mark_threshold": -3}`} {
+		tmp := t.TempDir()
+		path := filepath.Join(tmp, "config.json")
+		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig(%s): %v", body, err)
+		}
+		if cfg.MarkThreshold != game.DefaultMarkThreshold {
+			t.Errorf("config %s: mark_threshold = %d, want %d", body, cfg.MarkThreshold, game.DefaultMarkThreshold)
+		}
+	}
+	if DefaultConfig().MarkThreshold != game.DefaultMarkThreshold {
+		t.Errorf("DefaultConfig mark_threshold = %d, want %d", DefaultConfig().MarkThreshold, game.DefaultMarkThreshold)
+	}
+	// An explicit cap stays untouched — the clamp only replaces values that
+	// would disable scoring.
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(path, []byte(`{"mark_threshold": 2}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.MarkThreshold != 2 {
+		t.Errorf("mark_threshold = %d, want 2", cfg.MarkThreshold)
 	}
 }
 
@@ -99,6 +139,38 @@ func TestLoadConfig_InvalidJSON(t *testing.T) {
 	_, err := LoadConfig(path)
 	if err == nil {
 		t.Fatal("expected error for invalid JSON")
+	}
+}
+
+// TestLoadConfig_BoardSizePassthrough pins the loader's share of the board
+// size rules: `<= 0` gets the default 40, everything else loads unchanged —
+// the upper bound is NewEngine's clamp (engine_test.go), not a startup
+// rejection here.
+func TestLoadConfig_BoardSizePassthrough(t *testing.T) {
+	cases := []struct {
+		name         string
+		json         string
+		wantW, wantH int
+	}{
+		{"boundary 100x100", `{"width": 100, "height": 100}`, 100, 100},
+		{"width over the engine bound", `{"width": 101, "height": 40}`, 101, 40},
+		{"height over the engine bound", `{"width": 40, "height": 101}`, 40, 101},
+		{"non-positive gets the default", `{"width": -5, "height": 0}`, 40, 40},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(tc.json), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfig(path)
+			if err != nil {
+				t.Fatalf("board size must load without rejection: %v", err)
+			}
+			if cfg.Width != tc.wantW || cfg.Height != tc.wantH {
+				t.Errorf("dims = %dx%d, want %dx%d", cfg.Width, cfg.Height, tc.wantW, tc.wantH)
+			}
+		})
 	}
 }
 
@@ -275,7 +347,7 @@ func TestLoadConfig_TurnDelayOverride(t *testing.T) {
 
 // TestLoadConfig_TurnDelayInvalid: "1" has no unit and is not a duration;
 // the old code accepted it and main.go's parse fallback silently used the
-// built-in 15s instead (audit #42). Non-positive durations must fail too.
+// built-in 15s instead. Non-positive durations must fail too.
 func TestLoadConfig_TurnDelayInvalid(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "config.json")

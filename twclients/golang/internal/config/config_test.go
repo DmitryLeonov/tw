@@ -11,7 +11,7 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Server != "http://localhost:8080" || cfg.PlayerName != "StudentBot" {
+	if cfg.Server != "http://127.0.0.1:8080" || cfg.PlayerName != "StudentBot" {
 		t.Errorf("unexpected defaults: %+v", cfg)
 	}
 	if cfg.HTTPTimeout != 10 {

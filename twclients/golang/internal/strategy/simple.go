@@ -94,7 +94,7 @@ func (s *SimpleStrategy) Decide(obs *models.Observation) *models.Action {
 		// available target") and the Python/C# reference strategies take the
 		// first enemy their scan finds. Picking by health here would make
 		// the Go client play differently from the other references
-		// (AGENTS §18.3, audit #184).
+		// (AGENTS §18.3).
 		target := attackTargets[0]
 		s.logger.Info("deciding attack", "turn", obs.Turn, "x", target.X, "y", target.Y, "health", target.Health)
 		return &models.Action{Type: "attack", Target: &models.Point{X: target.X, Y: target.Y}}
@@ -110,7 +110,10 @@ func (s *SimpleStrategy) Decide(obs *models.Observation) *models.Action {
 
 	// Priority 3: Fortify weakest cell (costs 2 energy). A player that owns
 	// nothing has no cell to fortify — pass instead of dereferencing nil
-	// (all-zero cells observation is malformed but must not crash the client).
+	// (an observation with no cells is malformed but must not crash the
+	// client). A malformed map size (Width/Height 0 while cells exist) is a
+	// strategy-level panic — the game loop recovers from Decide panics and
+	// routes them through connection recovery.
 	if weakestCell != nil && obs.Energy >= 2 {
 		s.logger.Info("deciding fortify", "turn", obs.Turn, "x", weakestCell.X, "y", weakestCell.Y, "health", weakestCell.Health)
 		return &models.Action{Type: "fortify", Target: &models.Point{X: weakestCell.X, Y: weakestCell.Y}}

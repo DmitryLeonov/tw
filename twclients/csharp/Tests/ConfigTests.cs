@@ -14,7 +14,7 @@ public class ConfigTests
     {
         var cfg = ConfigLoader.Load(EmptyConfig());
 
-        Assert.Equal("http://localhost:8080", cfg.ServerUrl);
+        Assert.Equal("http://127.0.0.1:8080", cfg.ServerUrl);
         Assert.Equal("StudentBot", cfg.PlayerName);
         Assert.Equal("Simple", cfg.Strategy);
         Assert.Equal(10, cfg.HttpTimeoutSeconds);
@@ -27,7 +27,7 @@ public class ConfigTests
     // The JSON source is registered with optional: true, so an absent file
     // (or a --config path that does not exist) must fall back to the
     // defaults instead of throwing — the behaviour the Python client
-    // adopted in audit #187.
+    // already has.
     [Fact]
     public void Load_MissingJsonFileFallsBackToDefaults()
     {
@@ -40,7 +40,7 @@ public class ConfigTests
 
         var cfg = ConfigLoader.Load(configuration);
 
-        Assert.Equal("http://localhost:8080", cfg.ServerUrl);
+        Assert.Equal("http://127.0.0.1:8080", cfg.ServerUrl);
         Assert.Equal("StudentBot", cfg.PlayerName);
         Assert.Equal(10, cfg.HttpTimeoutSeconds);
         Assert.Equal(10, cfg.MaxRetries);
@@ -168,7 +168,7 @@ public class ConfigTests
         Assert.Equal(Path.Combine("logs", "Bob.log"), cfg.LogFilePath);
     }
 
-    // --- audit #231: the --config path has one anchor, the current directory
+    // ---: the --config path has one anchor, the current directory
     // (Go: os.Open, Python: open()). ConfigurationBuilder anchors a relative
     // path at AppContext.BaseDirectory, where the project copies its own
     // config.json, while the "file not found" notice used File.Exists — the
@@ -219,7 +219,7 @@ public class ConfigTests
 
             // The settings and the "was the file found" answer must come from
             // the same resolved path — a split is what made a mistyped
-            // --config silent (audit #187) and a relative one misapplied.
+            // --config silent and a relative one misapplied.
             Assert.True(sources.ConfigFileFound);
             Assert.Equal("RelativeBot", cfg.PlayerName);
         }
@@ -242,6 +242,31 @@ public class ConfigTests
         Assert.Equal(ConfigLoader.DefaultPlayerName, cfg.PlayerName);
     }
 
+    // A malformed config file must not crash the process with an unhandled
+    // FormatException from the JSON provider (the old behaviour: a traceback
+    // before the first log line). The Go client prints
+    // "Error loading config: ..." to stderr and exits 1 — the client must
+    // do the same; silently defaulting would run the student against a
+    // server they never chose.
+    [Fact]
+    public async Task ClientProcess_MalformedConfig_ExitsOneWithNotice()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "config.json"), "{ not json :::");
+
+            var (exitCode, output) = await ClientProcess.RunToEndAsync(dir, "--config", "config.json");
+
+            Assert.Equal(1, exitCode);
+            Assert.Contains("[CONFIG] Error loading config", output);
+        }
+        finally
+        {
+            DeleteTempDir(dir);
+        }
+    }
+
     [Fact]
     public async Task ClientProcess_RelativeConfigPath_IsReadFromTheCurrentDirectory()
     {
@@ -251,7 +276,7 @@ public class ConfigTests
         // and read what it reports. Without the single resolution the JSON
         // provider would look next to the executable, find the copy of
         // config.json the project keeps there, and the client would run as
-        // "StudentBot" against localhost:8080 with no warning at all.
+        // "StudentBot" against 127.0.0.1:8080 with no warning at all.
         var dir = CreateTempDir();
         try
         {

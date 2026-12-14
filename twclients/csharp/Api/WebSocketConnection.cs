@@ -30,7 +30,7 @@ public sealed class WebSocketConnection : IDisposable
     /// or its read deadline expires (internal/api/ws.go). ClientWebSocket
     /// pings automatically at KeepAliveInterval and answers the server's
     /// pings, so the interval is set explicitly here rather than left at the
-    /// library default of 30 s (audit #198).
+    /// library default of 30 s.
     /// </summary>
     public static readonly TimeSpan WsPingInterval = TimeSpan.FromSeconds(20);
 
@@ -38,7 +38,7 @@ public sealed class WebSocketConnection : IDisposable
     /// How long the client waits past its own ping for the peer to prove
     /// itself before declaring the connection lost. The sum of the two is the
     /// read deadline the pump puts on every receive; a half-open TCP peer
-    /// that answers nothing is detected by that deadline (audit #198).
+    /// that answers nothing is detected by that deadline.
     /// </summary>
     public static readonly TimeSpan WsPongTimeout = TimeSpan.FromSeconds(10);
 
@@ -62,26 +62,23 @@ public sealed class WebSocketConnection : IDisposable
     /// <summary>
     /// Bound of the close handshake. CloseOutputAsync only waits for our own
     /// frame to leave; the deadline keeps a deaf server from stalling the
-    /// loop on shutdown (audit #51 — Dispose must never hang).
+    /// loop on shutdown (Dispose must never hang).
     /// </summary>
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// Wire options for outbound frames. The property names of ActionMessage
-    /// are single words, so camelCase and the default policy produce the same
-    /// bytes; the policy is kept because it is what the client has always
-    /// sent and what ActionSerializationTests pins (twclients/AGENTS §19.4 —
-    /// the server parses the action without regard to case).
+    /// How long Dispose() waits for the read pump to react to its
+    /// cancellation before aborting the socket anyway. Long enough for the
+    /// cancellation to reach a pending receive, short enough that a socket
+    /// ignoring it cannot stall the client's exit.
     /// </summary>
-    private static readonly JsonSerializerOptions WireOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
+    private static readonly TimeSpan PumpDrainTimeout = TimeSpan.FromSeconds(1);
 
     private readonly ClientWebSocket _ws;
     private readonly TimeSpan _pingInterval;
     private readonly TimeSpan _pongTimeout;
     private readonly TimeSpan _readDeadline;
+    private readonly TimeSpan _pumpDrainTimeout;
     private readonly Channel<ServerEvent> _events;
     private readonly CancellationTokenSource _pumpCts;
     private readonly Task _pump;
@@ -93,14 +90,19 @@ public sealed class WebSocketConnection : IDisposable
     /// Wraps an established socket. The keepalive budget is a per-connection
     /// value, not a global, so tests can prove the deadline detection without
     /// waiting 30 s; production uses the parity constants above.
+    /// pumpDrainTimeout is injectable for the same reason: a test can force
+    /// the drain wait to expire while the pump is still running and prove
+    /// that teardown stays quiet even then (audit #307).
     /// </summary>
     public WebSocketConnection(ClientWebSocket ws,
-        TimeSpan? pingInterval = null, TimeSpan? pongTimeout = null)
+        TimeSpan? pingInterval = null, TimeSpan? pongTimeout = null,
+        TimeSpan? pumpDrainTimeout = null)
     {
         _ws = ws;
         _pingInterval = pingInterval ?? WsPingInterval;
         _pongTimeout = pongTimeout ?? WsPongTimeout;
         _readDeadline = _pingInterval + _pongTimeout;
+        _pumpDrainTimeout = pumpDrainTimeout ?? PumpDrainTimeout;
         _events = Channel.CreateBounded<ServerEvent>(new BoundedChannelOptions(WsEventBuffer)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
@@ -136,7 +138,7 @@ public sealed class WebSocketConnection : IDisposable
         var failure = Failure;
         if (failure != null)
             throw new WebSocketException("WebSocket connection is closed", failure);
-        var json = JsonSerializer.Serialize(message, WireOptions);
+        var json = JsonSerializer.Serialize(message, Wire.SendOptions);
         var bytes = Encoding.UTF8.GetBytes(json);
 
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
@@ -154,18 +156,29 @@ public sealed class WebSocketConnection : IDisposable
         }
         finally
         {
-            _writeLock.Release();
+            // Dispose() releases the semaphore once the pump is down; a send
+            // that was still unwinding at that moment must not fail on the
+            // release itself — the connection is already gone.
+            try { _writeLock.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
     /// <summary>
-    /// Sends the close frame and releases the socket. CloseOutputAsync does
-    /// not wait for the peer's close frame, so a server that never answers
-    /// cannot stall the loop; the deadline only bounds our own frame.
+    /// Sends the close frame; the release of the socket (pump cancel, abort,
+    /// dispose) is done by the Dispose() call at the end. CloseAsync must not
+    /// consume the disposal flag itself: that used to disable its own
+    /// Dispose(), so the normal loop exit left the pump running to its read
+    /// deadline and the socket open until the finalizer — the reconnect
+    /// teardown was a no-op after it.
+    /// CloseOutputAsync does not wait for the peer's close frame, so a server
+    /// that never answers cannot stall the loop; the deadline only bounds our
+    /// own frame.
     /// </summary>
     public async Task CloseAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        // Непотребляющая проверка — освобождение выполняет
+        // Dispose(), у него собственный Interlocked-guard от гонок.
+        if (Volatile.Read(ref _disposed) == 1) return;
         try
         {
             if (_ws.State == WebSocketState.Open)
@@ -187,17 +200,41 @@ public sealed class WebSocketConnection : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         // No close handshake here: GameApiClient.Dispose() runs on the
         // application-exit path, and waiting for a server that never answers
-        // used to hang it (audit #51).
+        // used to hang it.
         _pumpCts.Cancel();
+        // The pump is waited for BEFORE the socket is torn down. Aborting
+        // first raced the pump's pending ReceiveAsync: when the socket died
+        // before the cancellation landed, the pump caught WebSocketException
+        // instead of OperationCanceledException, the "peer silent" filter in
+        // ReadPumpAsync no longer matched (the cancellation was already set),
+        // and a normal stop or a planned reconnect logged a connection
+        // failure. The wait is bounded — Dispose must never hang on a socket
+        // that ignores the cancellation.
+        bool drained;
+        try { drained = _pump.Wait(_pumpDrainTimeout); } catch { drained = true; }
         SafeAbort();
         _ws.Dispose();
+        // Both are released only once the pump is gone: nothing can take the
+        // cancellation token or the write lock after this point. When the
+        // bounded wait expired the pump is still running — it links a fresh
+        // CTS to _pumpCts on every iteration, so disposing the token under it
+        // made the next CreateLinkedTokenSource throw ObjectDisposedException,
+        // and the pump reported that as a lost connection: a normal stop or a
+        // planned reconnect logged "[WS] Connection lost" and set Failure.
+        // The socket is already aborted, so the pump ends by itself, and its
+        // cancellation check keeps that exit quiet (audit #307).
+        if (drained)
+        {
+            _pumpCts.Dispose();
+            _writeLock.Dispose();
+        }
     }
 
     /// <summary>
     /// Reads frames until the connection ends. Every receive carries a read
     /// deadline: without one a peer that stops answering (half-open TCP) keeps
     /// this await pending forever, the event channel stays empty, and the loop
-    /// never notices (audit #198 — the old read loop had no deadline, so a
+    /// never notices (the old read loop had no deadline, so a
     /// silent peer meant a zombie client that re-registered but never played).
     /// </summary>
     private async Task ReadPumpAsync(CancellationToken ct)
@@ -240,7 +277,7 @@ public sealed class WebSocketConnection : IDisposable
                     // [JsonPropertyName] but plain camelCase for the rest
                     // (turn, score, energy), so deserializing without the
                     // policy silently leaves those at their default value.
-                    evt = JsonSerializer.Deserialize<ServerEvent>(text, WireOptions);
+                    evt = JsonSerializer.Deserialize<ServerEvent>(text, Wire.ReceiveOptions);
                 }
                 catch (JsonException ex)
                 {
@@ -266,6 +303,13 @@ public sealed class WebSocketConnection : IDisposable
         }
         catch (Exception ex)
         {
+            // The socket died while the application was already tearing the
+            // connection down (Dispose aborts it, and a pump still inside the
+            // loop can also lose the linked CTS). Either way the cancellation
+            // verdict is ours, not the peer's: reporting it as "connection
+            // lost" made a normal stop or a planned reconnect log a failure
+            // the operator then reads as a dropped match (audit #307).
+            if (ct.IsCancellationRequested) return;
             SetFailure(ex);
             Logger.WriteLine($"[WS] Connection lost: {ex.Message}");
         }

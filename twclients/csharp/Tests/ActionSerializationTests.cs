@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text.Json;
+using TerritoryWars;
 using TerritoryWars.Models;
 using Xunit;
 
@@ -9,16 +10,12 @@ namespace TerritoryWarsClient.Tests;
 /// Wire format of submitted actions (AGENTS §14: JSON serialization must
 /// be tested; §15: all three clients send the same JSON). Go uses
 /// *Point + omitempty and Python drops the key when target is None —
-/// C# must not send a phantom {"x":0,"y":0} for pass (audit #143).
+/// C# must not send a phantom {"x":0,"y":0} for pass.
+/// Serialization uses the production Wire.SendOptions directly, so the
+/// bytes pinned here are the bytes the client actually sends.
 /// </summary>
 public class ActionSerializationTests
 {
-    // Same options GameApiClient.SubmitActionAsync uses.
-    private static readonly JsonSerializerOptions WireOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
-
     [Fact]
     public void PassAction_OmitsTargetKey()
     {
@@ -29,7 +26,7 @@ public class ActionSerializationTests
             Actions = new List<TerritoryWars.Models.Action> { new() { Type = "pass" } }
         };
 
-        var json = JsonSerializer.Serialize(message, WireOptions);
+        var json = JsonSerializer.Serialize(message, Wire.SendOptions);
 
         Assert.DoesNotContain("\"target\"", json);
         Assert.Contains("\"type\":\"pass\"", json);
@@ -52,7 +49,7 @@ public class ActionSerializationTests
             }
         };
 
-        var json = JsonSerializer.Serialize(message, WireOptions);
+        var json = JsonSerializer.Serialize(message, Wire.SendOptions);
 
         Assert.Contains("\"target\":{\"x\":4,\"y\":7}", json);
     }

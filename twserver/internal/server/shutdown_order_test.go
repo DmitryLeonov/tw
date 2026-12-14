@@ -30,18 +30,25 @@ func (a *gatedAgent) Name() string     { return a.name }
 func (a *gatedAgent) Strategy() string { return "simple" }
 
 // TestShutdown_ReleasesBotsParkedOnTheActionQueue pins the shutdown order
-// inside Server.Shutdown (audit #202): the event loop goes down before the
+// inside Server.Shutdown: the event loop goes down before the
 // bots.
 //
 // A bot loop blocks in RoundManager.SubmitAction writing into the shared
-// inbound queue (capacity 256). While the match is paused that queue is not
-// drained at all, so in a match bigger than the queue the surplus bots stay
-// parked in that send. Cancelling the bot contexts does not release them —
+// inbound queue. While the match is paused that queue is not drained at
+// all, so in a match bigger than the queue the surplus bots stay parked in
+// that send. Cancelling the bot contexts does not release them —
 // SubmitAction waits on the queue or on the loop context — so
 // botManager.Shutdown's wg.Wait would never return and the console `quit`
 // would hang holding s.mu.
+//
+// Since the audit the production queue capacity covers the per-player
+// fairness cap (actionQueueCapacity: maxPending × max_players), so a legal
+// roster can no longer fill the queue and park senders. The parking state
+// is still worth pinning — it is what any future capacity regression or
+// raised maxPending would bring back — so the test shrinks the queue
+// through the in-package field before the match starts.
 func TestShutdown_ReleasesBotsParkedOnTheActionQueue(t *testing.T) {
-	const slots = 300 // more bots than cap(actionCh) == 256
+	const slots = 300 // more bots than the deliberately small queue below
 
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: slots,
@@ -64,6 +71,10 @@ func TestShutdown_ReleasesBotsParkedOnTheActionQueue(t *testing.T) {
 	cfg.Height = 40
 	srv := NewWithConfig(engine, cfg)
 	srv.rounds.SetResultsDir(t.TempDir())
+	// Park the surplus bots without waiting for a 2400-slot queue:
+	// the production capacity formula is pinned separately by
+	// TestActionQueue_CapacityCoversFairnessBound.
+	srv.rounds.actionCh = make(chan playerAction, 4)
 	t.Cleanup(srv.Shutdown)
 
 	gate := make(chan struct{})

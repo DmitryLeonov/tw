@@ -116,7 +116,7 @@ type ActionMessage struct {
 // Turn has `omitempty`, so events of turn 0 (the first turn, and the actions
 // accepted before the match started) carry no "turn" field: a client must read
 // a missing "turn" as 0, not as "this event has no turn" — turn 0 is a real
-// playable turn (api-spec §11, audit #118). Events that never carry a turn
+// playable turn (api-spec §11). Events that never carry a turn
 // (CONNECTED, GAME_OVER, STILL_ALIVE) are sent without the field.
 type Event struct {
 	Type        string       `json:"type"`

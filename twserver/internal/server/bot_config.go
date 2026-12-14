@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"twserver/internal/game"
 )
 
 // BotStrategy defines the available bot strategies.
@@ -44,12 +46,12 @@ type GameConfig struct {
 // DefaultMaxPlayers is the single source of truth for the player-cap
 // default. Both startup paths must agree on it: the config-file loader
 // (missing/invalid max_players) and the env-only path in main.go used to
-// disagree (20 vs 30) — audit #65.
+// disagree (20 vs 30).
 const DefaultMaxPlayers = 30
 
 // DefaultResultsDir is the results directory used when the configuration does
 // not name one. Results are never optional: every match, including a stopped
-// one, has to leave a record (audit #103).
+// one, has to leave a record.
 const DefaultResultsDir = "results"
 
 // DefaultConfig returns the built-in defaults. LoadConfig starts from
@@ -57,7 +59,7 @@ const DefaultResultsDir = "results"
 // production always runs through NewWithConfig.
 //
 // ResultsDir always has a value: every match has to leave a results record
-// (audit #103). Here it stays relative, so the no-config startup path writes
+// Here it stays relative, so the no-config startup path writes
 // it next to the process working directory — there is no config file to
 // anchor it to.
 func DefaultConfig() *GameConfig {
@@ -70,7 +72,7 @@ func DefaultConfig() *GameConfig {
 		TurnDelay:            "15s",
 		ResultsDir:           DefaultResultsDir,
 		MarkRate:             10,
-		MarkThreshold:        5,
+		MarkThreshold:        game.DefaultMarkThreshold,
 		ViewerUpdateInterval: "5s",
 		BotDecisionTimeout:   "5s",
 	}
@@ -101,19 +103,23 @@ func LoadConfig(path string) (*GameConfig, error) {
 	if cfg.Height <= 0 {
 		cfg.Height = 40
 	}
+	// The upper bound on the board is NOT enforced here: NewEngine clamps
+	// width/height to 100 (the OBSERVATION frame must stay inside the
+	// smallest client-side read limit, see twserver/AGENTS §10). The loader
+	// only fixes values that cannot mean anything.
 	if cfg.TurnDelay == "" {
 		cfg.TurnDelay = "15s"
 	}
 	// Validate like the other duration settings: an unparsable value
 	// such as "1" must fail at startup, not silently fall back to the
-	// built-in 15s timeout in main.go (audit #42, twserver §10).
+	// built-in 15s timeout in main.go (twserver §10).
 	if d, err := time.ParseDuration(cfg.TurnDelay); err != nil {
 		return nil, fmt.Errorf("invalid turn_delay %q: %w", cfg.TurnDelay, err)
 	} else if d <= 0 {
 		return nil, fmt.Errorf("invalid turn_delay %q: must be > 0", cfg.TurnDelay)
 	}
 	// results_dir is never empty: a config that omits it gets the default
-	// (audit #103). Like any other value, a relative path — the default
+	// Like any other value, a relative path — the default
 	// included — is resolved against the config file's directory, so the
 	// working directory the server happens to be started from cannot decide
 	// where the match record lands.
@@ -131,7 +137,7 @@ func LoadConfig(path string) (*GameConfig, error) {
 		cfg.MarkRate = 10
 	}
 	if cfg.MarkThreshold <= 0 {
-		cfg.MarkThreshold = 5
+		cfg.MarkThreshold = game.DefaultMarkThreshold
 	}
 	if cfg.BotDecisionTimeout == "" {
 		cfg.BotDecisionTimeout = "5s"

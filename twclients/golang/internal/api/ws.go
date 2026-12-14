@@ -21,7 +21,7 @@ import (
 // forever and the server's own close frame travels the same broken direction,
 // so it never arrives. The client therefore runs its own ping and enforces a
 // read deadline, which turns "the peer stopped talking" into a connection
-// error the game loop can recover from (audit #198).
+// error the game loop can recover from.
 //
 // The values match the Python binding (websockets ping_interval=20,
 // ping_timeout=10) so all three clients notice a dead peer on the same
@@ -62,7 +62,7 @@ type WSConnection struct {
 	readDeadline time.Duration
 
 	// writeMu serializes action writes. gorilla/websocket allows only one
-	// concurrent caller of the message write methods (audit #52). Control
+	// concurrent caller of the message write methods. Control
 	// frames use WriteControl, which the library documents as safe to call
 	// concurrently with WriteMessage, so ping/pong never queue behind a
 	// stalled action write.
@@ -94,8 +94,15 @@ func newWSConnection(conn *websocket.Conn, logger *slog.Logger, pingInterval, po
 		done:         make(chan struct{}),
 	}
 
+	// Лимит размера читаемого кадра. Без него read-pump
+	// принимает кадры любого размера, тогда как Python-привязка ограничена
+	// дефолтным max_size=1 MiB у websockets: сбойный или враждебный сервер
+	// превращался в неограниченное потребление памяти клиентом. 4 MiB —
+	// с большим запасом перекрывает самые крупные серверные OBSERVATION.
+	conn.SetReadLimit(4 << 20)
+
 	// Answer server pings with pongs, otherwise the server closes the
-	// connection when its read deadline expires (audit #52). The default
+	// connection when its read deadline expires. The default
 	// gorilla ping handler would also shorten the read deadline to 10 s, so
 	// the handler owns the deadline.
 	conn.SetPingHandler(func(appData string) error {
@@ -191,7 +198,7 @@ func (w *WSConnection) readPump() {
 			// blocked on a send would stop reading frames and get a healthy
 			// connection closed. The oldest event goes, not this one — the
 			// loop acts on the newest state, and AGENTS §6.2/§19.2 pin the
-			// drop-oldest policy (audit #223).
+			// drop-oldest policy.
 			select {
 			case old := <-w.events:
 				w.logger.Warn("event buffer full, oldest event dropped",
@@ -210,7 +217,7 @@ func (w *WSConnection) readPump() {
 }
 
 // pingPump sends our own pings so a peer that is alive but silent is detected
-// within the read deadline instead of never (audit #198).
+// within the read deadline instead of never.
 func (w *WSConnection) pingPump() {
 	ticker := time.NewTicker(w.pingInterval)
 	defer ticker.Stop()

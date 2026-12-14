@@ -14,7 +14,7 @@ import (
 	"twclient/internal/models"
 )
 
-// TestNoHTTPActionSubmitter guards audit #54: actions go to the server
+// TestNoHTTPActionSubmitter guards: actions go to the server
 // only over WebSocket — there is no POST /api/v1/action route on the
 // server, so the client must not carry an HTTP action-submission method
 // (dead code against a phantom endpoint).
@@ -24,7 +24,7 @@ func TestNoHTTPActionSubmitter(t *testing.T) {
 	}
 }
 
-// TestWebSocketWritesAreSerialized reproduces audit #52: action
+// TestWebSocketWritesAreSerialized reproduces: action
 // submissions run on the game-loop goroutine while the ping handler replies
 // with pongs from the read pump goroutine. gorilla/websocket supports a
 // single writer; without serialization the two write paths race on the

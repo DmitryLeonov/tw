@@ -71,7 +71,7 @@ func TestTurnSignal_ConsistentPair(t *testing.T) {
 }
 
 // TestTurnSignal_PairIsAtomic: TurnSignal must return (turn, signal) from a
-// single consistent snapshot (audit #40). The engine closes the signal
+// single consistent snapshot. The engine closes the signal
 // channel when the current turn resolves, so once e.Turn() has passed T,
 // the signal that belonged to turn T must already be closed. With the two
 // locks taken separately (e.mu for turn, turnChangedMu for the channel), a

@@ -20,7 +20,7 @@ class FatalRejoinError(RuntimeError):
     designed way to leave a match whose server disappeared (§13.1.5, exit
     code 0), while a fatal verdict means the server refuses this client for
     the match. All three reference clients report it with exit code 1
-    (AGENTS §13.1.7, audit #206), so it travels out of run() as its own
+    (AGENTS §13.1.7), so it travels out of run() as its own
     exception instead of hiding in the clean-stop return."""
 
     def __init__(self, verdict: str) -> None:
@@ -33,7 +33,7 @@ class _Disconnected:
 
     Distinct from None, which means "no event arrived within the timeout
     but the connection is alive". A bare string sentinel could collide
-    with data (audit #57)."""
+    with data."""
 
     def __repr__(self) -> str:  # pragma: no cover - diagnostics only
         return "<disconnected>"
@@ -47,15 +47,17 @@ DISCONNECTED = _Disconnected()
 # GameLoop.cs) so that with the default max_retries=10 every client
 # exits ~20 s after the server disappears — none of them can survive
 # into the next server run. The retries used to run back-to-back and
-# the Python client died ~1 s after a server shutdown (audit #102).
+# the Python client died ~1 s after a server shutdown.
 RECONNECT_DELAY_SECONDS = 2.0
 
 # Join rejections the server will not lift for this match, so retrying is
 # pointless (AGENTS §13.2). "game stopped" is unreachable over HTTP today and
-# "registration is closed" is legacy, both matched for compatibility with
-# older servers (§13.2). "removed by the operator" is the reserved-name
-# verdict of a console removal — it stands until the match is restarted
-# (twserver/AGENTS §15.7, audit #238).
+# matched for compatibility with older servers (§13.2). "registration is
+# closed" is the other legacy marker — deliberately NOT matched here: §13.2
+# fixes the asymmetry (Go and C# match both legacy strings, Python only
+# "game stopped"), so this tuple is the whole Python set. "removed by the
+# operator" is the reserved-name verdict of a console removal — it stands
+# until the match is restarted (twserver/AGENTS §15.7).
 _FATAL_JOIN_MARKERS = (
     "game stopped",
     "match is full",
@@ -106,7 +108,7 @@ class GameLoop:
         # _note_progress). Instance state, not a local of run(): _recover
         # must be able to carry the count across call sites, otherwise a
         # connection that reconnects cleanly but never lets a turn resolve
-        # resets the budget on every iteration (audit #128).
+        # resets the budget on every iteration.
         self._reconnects = 0
         self._last_progress_turn: Optional[int] = None
 
@@ -116,7 +118,7 @@ class GameLoop:
         Parity with the Go client (loop.go resets on turn growth) and the
         C# client (resolves the turn): a reconnect that leaves the turn
         where it was is not evidence of a healthy connection, so it must
-        keep counting towards max_reconnects (AGENTS §13.1, audit #128).
+        keep counting towards max_reconnects (AGENTS §13.1).
         """
         if self._last_progress_turn is None or observation.turn > self._last_progress_turn:
             self._last_progress_turn = observation.turn
@@ -131,14 +133,14 @@ class GameLoop:
         returns when the reconnect budget is exhausted (the designed ~20 s
         stop after the server disappears, §13.1.5) and raises
         FatalRejoinError when a join is rejected fatally — the two have
-        different exit codes (§13.1.7, audit #206).
+        different exit codes (§13.1.7).
         """
         logger.info("Starting game loop")
 
         max_reconnects = self.max_retries
 
         # The connection is opened inside _play_game, through the same
-        # recovery path as every later dial (audit #204).
+        # recovery path as every later dial.
         try:
             while True:
                 observation = await self._play_game(max_reconnects)
@@ -175,8 +177,8 @@ class GameLoop:
         # connection as DISCONNECTED, and _recover/_reconnect retry it with
         # the shared budget and the 2 s backoff — or find game_over over HTTP
         # and move on to waiting for the next match (§13.4). Same ordering as
-        # connectOrReconnect in Go and ConnectOrRecoverAsync in C# (audit
-        # #204). A dial that is already up (the wait-for-next-game path
+        # connectOrReconnect in Go and ConnectOrRecoverAsync in C#
+        # A dial that is already up (the wait-for-next-game path
         # reconnected) is left alone.
         if self._ws is None:
             try:
@@ -226,8 +228,23 @@ class GameLoop:
             # the action queue until start). Do NOT wait for turn > 0 —
             # that would hand bots a free first turn (AGENTS §6).
             if observation.turn != submitted_turn:
-                # Decide action
-                action = self.strategy.decide(observation)
+                # Decide action. The strategy is student-edited code: an
+                # exception from it must not reach main (traceback, exit 1,
+                # and the server keeps the registration — a restart with the
+                # same name is a fatal 409 until the match is restarted).
+                # Route it through the same recovery path a connection
+                # failure takes, the verdict C# pins for a throwing
+                # strategy (#322).
+                try:
+                    action = self.strategy.decide(observation)
+                except Exception:
+                    logger.exception("Strategy failed — reconnecting")
+                    observation = await self._recover(max_reconnects)
+                    if observation is None:
+                        return None
+                    self._note_progress(observation)
+                    submitted_turn = -1
+                    continue
 
                 # Build and submit action message
                 msg = ActionMessage(type="ACTION", turn=observation.turn, actions=[action])
@@ -263,7 +280,7 @@ class GameLoop:
                 # Nothing new arrived while the connection stayed alive:
                 # the match is paused or waiting to start. Overwriting the
                 # observation with None made the loop condition raise
-                # AttributeError on it (audit #87), and re-submitting the
+                # AttributeError on it, and re-submitting the
                 # same turn is what submitted_turn now prevents.
                 continue
 
@@ -293,12 +310,12 @@ class GameLoop:
             token per §13.2; success means the next game window is open;
           - a fatal join rejection or an exhausted failure budget stops
             the client — a server process that disappears is still fatal
-            within max_retries×2 s ≈ 20 s (§13.1.5, audit #102).
+            within max_retries×2 s ≈ 20 s (§13.1.5).
 
         Returns True when the client may resume playing with the current
         token. Raises FatalRejoinError on a fatal join verdict (§13.2) —
         that is exit code 1, not the clean stop of the exhausted budget
-        (§13.1.7, audit #206).
+        (§13.1.7).
         """
         logger.info("Waiting for the server to start the next game")
         failures = 0
@@ -344,7 +361,7 @@ class GameLoop:
             return True
 
     async def _recover(self, max_reconnects: int) -> Optional[Observation]:
-        """Reconnect until a fresh Observation arrives (audit #87).
+        """Reconnect until a fresh Observation arrives.
 
         _reconnect returns the result of _wait_for_observation, which may
         be the DISCONNECTED sentinel when the fresh WebSocket died again
@@ -354,13 +371,13 @@ class GameLoop:
         counts against max_reconnects. The counter lives on the instance
         and is reset only by _note_progress, so attempts accumulate across
         call sites — a connection that keeps dying without turn progress
-        reaches the cap instead of churning forever (audit #128).
+        reaches the cap instead of churning forever.
         Returns the Observation, or None when the loop must stop.
         Raises FatalRejoinError straight through: a verdict the server will
-        not lift must not be swallowed by the retry loop (§13.2, audit #127).
+        not lift must not be swallowed by the retry loop (§13.2).
         """
         while True:
-            # §13.1.5 (audit #203): the backoff belongs to the attempt, not
+            # §13.1.5: the backoff belongs to the attempt, not
             # to how the previous attempt ended. Sleeping only after a
             # DISCONNECTED result let a flapping connection — the dial and
             # the state arrive, but the socket dies before the turn resolves
@@ -393,7 +410,7 @@ class GameLoop:
         (twserver/AGENTS §15), so when the state check succeeds the
         WebSocket is reconnected with the SAME token — an unconditional
         re-join would hit "player name ... already registered" and kill
-        the client after a single recoverable disconnect (audit #47).
+        the client after a single recoverable disconnect.
         Only when the token was invalidated (StopGame) does the client
         re-join for a fresh one.
         Returns the next Observation, the DISCONNECTED sentinel when the
@@ -426,13 +443,13 @@ class GameLoop:
                 # server will not accept this client again in this match.
                 # The verdict stops the whole loop, and run_game maps it to
                 # exit code 1 — a refusal by the server is a failure, not the
-                # designed clean stop of an exhausted budget (§13.1.7, #206).
+                # designed clean stop of an exhausted budget (§13.1.7).
                 if _is_fatal_join_verdict(exc):
                     logger.info("Cannot re-join: %s", exc)
                     raise FatalRejoinError(str(exc)) from exc
                 # Anything else (network error, timeout, transient 5xx)
                 # is retryable per §13.2: raising out of _reconnect let it
-                # escape run() and bypassed max_reconnects (audit #88).
+                # escape run() and bypassed max_reconnects.
                 # Return the sentinel so _recover counts the attempt and
                 # retries.
                 logger.warning("Re-join failed: %s", exc)
@@ -442,7 +459,7 @@ class GameLoop:
             self._ws = await self.api_client.connect()
         except Exception as exc:
             # Same rule as above: a failed WS handshake is recoverable and
-            # must count against max_reconnects, not crash run() (#88).
+            # must count against max_reconnects, not crash run().
             logger.warning("WebSocket connect failed: %s", exc)
             return DISCONNECTED
         if rejoined:
@@ -466,13 +483,13 @@ class GameLoop:
         turn's queue, TURN_RESOLVED announces the verdicts and the
         OBSERVATION that follows them, and ERROR is the verdict of one
         rejected action — the turn resolves on the server clock regardless,
-        so none of them ends the wait (audit #86).
+        so none of them ends the wait.
 
         If the event stream stays silent for EVENT_TIMEOUT_SECONDS, exactly
         one HTTP state slice is taken — the fallback of §6.1, not a polling
         loop. A slice that fails means the peer is gone even though the
         socket still looks alive, which is reported as DISCONNECTED so the
-        caller runs the §13.2 recovery (audit #198 — the old HTTP-polling
+        caller runs the §13.2 recovery (the old HTTP-polling
         clients logged such failures and kept polling, leaving the client a
         zombie on a half-open connection).
 
@@ -512,7 +529,13 @@ class GameLoop:
 
             logger.debug("Received event type=%s turn=%d", event.type, event.turn)
 
-            if event.type == "OBSERVATION" and event.observation is not None:
+            if event.type == "OBSERVATION":
+                if event.observation is None:
+                    # Parity with Go, which warns on this frame: an
+                    # OBSERVATION without a payload is a server anomaly,
+                    # and silently dropping it left no trace (#330).
+                    logger.warning("OBSERVATION event without a payload — ignored")
+                    continue
                 obs = event.observation
                 if obs.game_over or obs.turn > not_before:
                     return obs
@@ -528,21 +551,26 @@ class GameLoop:
                 # so this HTTP read is the only way to get the final snapshot.
                 # get_observation is a synchronous HTTP call — awaiting it
                 # raised TypeError, swallowed below, so the final state was
-                # lost (#53). A snapshot that cannot be read falls back to the
-                # §13.2 recovery, which finds game_over=true over HTTP and
-                # reaches the same wait-for-next-game state (§13.4).
+                # lost. A snapshot that cannot be read still has to be a
+                # finished match: _play_game reads a plain None as "the
+                # reconnect budget is spent" and exits the process instead of
+                # waiting for the next game (§13.4). The synthetic snapshot is
+                # what the Go client does in the same case (loop.go).
                 try:
                     obs = self.api_client.get_observation()
                     return obs
-                except Exception:
-                    return None
+                except Exception as exc:
+                    logger.warning(
+                        "final state could not be read after game over: %s", exc,
+                    )
+                    return Observation.final_snapshot()
 
             if event.type == "ERROR":
                 # A rejected action must NOT end the wait: the main loop
                 # treats a plain None as "nothing new, keep waiting" and
                 # would immediately re-decide and re-submit the same turn —
                 # a hot submit→ERROR loop until the server's per-player
-                # pending-action cap is hit (audit #86). The turn resolves
+                # pending-action cap is hit. The turn resolves
                 # on the server clock regardless, so keep waiting for the
                 # next TURN_RESOLVED + OBSERVATION.
                 logger.error("Server error: %s", event.message)
@@ -559,7 +587,7 @@ class GameLoop:
         Routed through the logger instead of print(): §11 requires the
         client output to reach both the console and the log file, and
         print() bypassed the dual writer — the final report was visible
-        only in the terminal, while Go and C# log the same block (#197).
+        only in the terminal, while Go and C# log the same block.
         """
         logger.info("=" * 50)
         logger.info("GAME OVER")
@@ -582,14 +610,30 @@ class GameLoop:
         logger.info("=" * 50)
 
     def _print_leaderboard(self) -> None:
-        """Log the current leaderboard from the HTTP API (see #197)."""
+        """Log the current leaderboard from the HTTP API (see)."""
         try:
             data = self.api_client.get_leaderboard()
             status = data.get("status", {})
-            leaderboard = data.get("leaderboard", [])
+            leaderboard = data.get("leaderboard")
+            if not isinstance(leaderboard, list):
+                # Parity with Go/C#: a response without a list (missing key
+                # or null) is a data problem and must be reported as one —
+                # an empty table printed silently blamed the scoreboard,
+                # and a null reaching the loop turned into a network error
+                # from the except below (#326).
+                logger.warning("Leaderboard response has no list")
+                leaderboard = []
             logger.info("Leaderboard:")
             for rank, player in enumerate(leaderboard, 1):
-                logger.info("  %s. %s: score=%s", rank, player['player_id'], player['score'])
+                # Go skips non-object entries and defaults a missing score;
+                # C# reads the fields with TryGetProperty. Unchecked indexing
+                # here turned a malformed payload into a KeyError swallowed
+                # by the except below — reported as "Could not fetch
+                # leaderboard", which points at the network, not the data.
+                if not isinstance(player, dict):
+                    continue
+                logger.info("  %s. %s: score=%s", rank,
+                            player.get("player_id", "?"), player.get("score", "?"))
             logger.info("Game status: %s", status)
         except Exception as exc:
             logger.warning("Could not fetch leaderboard: %s", exc)

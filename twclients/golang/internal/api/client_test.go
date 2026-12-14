@@ -13,7 +13,7 @@ import (
 	"twclient/internal/models"
 )
 
-// TestJoinParsesServerResponse (audit G9): §14 requires the join
+// TestJoinParsesServerResponse: §14 requires the join
 // handshake to be covered in every client — C# has JoinTests, the Go
 // client had none. Pins the 201 contract (player_id/token/
 // websocket_url) and that the client adopts the returned token for
@@ -59,6 +59,43 @@ func TestJoinParsesServerResponse(t *testing.T) {
 	}
 }
 
+// TestTrailingSlashInBaseURLIsNormalized (#323): "http://host:8080/" used
+// to concatenate into "//api/v1/join", which the server's mux answers with
+// a 301 that turns the POST into a bodyless GET — 405, exit 1. Python
+// rstrips "/" and C# TrimEnds('/') in their constructors; the Go client
+// must accept a viewer URL copy-pasted from the README. The handler only
+// serves the documented paths, so a doubled slash fails the calls.
+func TestTrailingSlashInBaseURLIsNormalized(t *testing.T) {
+	var joinPath, statePath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/join":
+			joinPath = r.URL.Path
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"player_id":"p01","token":"abc123","websocket_url":"/ws"}`)
+		case "/api/v1/state":
+			statePath = r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"turn":0,"game_over":false}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL+"/", "")
+	if _, err := c.Join(context.Background(), "Alice"); err != nil {
+		t.Fatalf("Join with a trailing-slash base URL: %v", err)
+	}
+	if _, err := c.GetObservation(context.Background()); err != nil {
+		t.Fatalf("GetObservation with a trailing-slash base URL: %v", err)
+	}
+	if joinPath != "/api/v1/join" || statePath != "/api/v1/state" {
+		t.Errorf("handler saw %q and %q, want the documented paths without a doubled slash",
+			joinPath, statePath)
+	}
+}
+
 // TestJoinRejectionCarriesServerBody: the game loop classifies fatal
 // join rejections by matching server strings inside the error text
 // (twclients/AGENTS §13.2), so the error must carry both the status
@@ -88,7 +125,7 @@ func TestJoinRejectionCarriesServerBody(t *testing.T) {
 func TestJoinAcceptsOnlyDocumentedSuccessCodes(t *testing.T) {
 	// api-spec §3 fixes the success set as 200/201. The client used to
 	// require 201 exactly, so a 200 (e.g. rewritten by a proxy) failed the
-	// handshake while Python accepted it (audit #196).
+	// handshake while Python accepted it.
 	for _, tc := range []struct {
 		status    int
 		wantError bool

@@ -43,13 +43,13 @@ type Server struct {
 	// shutdownHook is registered by the process owner (cmd/server) and run
 	// by the console "quit" after Server.Shutdown and before os.Exit: it
 	// drains the HTTP server and closes the log file, so a quit no longer
-	// cuts in-flight HTTP/SSE requests mid-response (audit #154).
+	// cuts in-flight HTTP/SSE requests mid-response.
 	shutdownHook func()
 }
 
 // SetShutdownHook registers a function the console "quit" runs after
 // Server.Shutdown and before the process exits. cmd/server uses it to call
-// http.Server.Shutdown (bounded drain) and close the log file (audit #154).
+// http.Server.Shutdown (bounded drain) and close the log file.
 func (s *Server) SetShutdownHook(h func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -111,22 +111,22 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 	// Both startup paths in main.go now always carry a results directory
 	// (LoadConfig / DefaultConfig), so the RoundManager default only remains
 	// as the floor for a hand-built config: results are never switched off
-	// by configuration (audit #103).
+	// by configuration.
 	if rd := cfg.ResultsDir; rd != "" {
 		rm.SetResultsDir(rd)
 	}
 
-	// Pre-build bot agents from config (but don't start them yet).
+	// Bot agents are rebuilt from config on every match start (see
+	// BotManager.SetAgentFactory), so no strategy state crosses matches.
+	// The startup call below only validates the bot settings early:
 	// LoadConfig already validated the config; a hand-built invalid one
 	// is logged and results in no bots rather than a silent surprise.
-	var agents []PlayerAgent
-	if list, err := BuildBotList(cfg); err != nil {
+	if _, err := BuildBotList(cfg); err != nil {
 		log.Printf("Bot setup failed, starting without bots: %v", err)
-	} else {
-		agents = list
 	}
 
-	bm := NewBotManager(e, rm, agents)
+	bm := NewBotManager(e, rm, nil)
+	bm.SetAgentFactory(func() ([]PlayerAgent, error) { return BuildBotList(cfg) })
 	rm.SetBotBookkeeping(bm)
 	if d, err := time.ParseDuration(cfg.BotDecisionTimeout); err == nil && d > 0 {
 		bm.SetDecisionTimeout(d)
@@ -151,7 +151,7 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 	// §15.5). Enter runs StopGame — clients are disconnected, tokens
 	// invalidated, registration reopens — and the server process keeps
 	// running in the waiting-for-start state, so the wording must not promise
-	// to stop the process (audit #167).
+	// to stop the process.
 	// The Console goroutine is the sole stdin owner, so this handler must NOT
 	// read stdin itself — a second bufio.Scanner on os.Stdin would steal
 	// bytes from the console loop and the Enter press would reach neither
@@ -182,10 +182,10 @@ func NewWithConfig(e *game.Engine, cfg *GameConfig) *Server {
 // POST /api/v1/stop could read the old cancel and then run rounds.Shutdown()
 // after StopGame's Restart — a live HTTP server with a dead event loop, and a
 // later StartGame would wait the full Ready() timeout and report success over
-// a dead loop (audit #149). Every wait below is bounded (bot loops and the
+// a dead loop. Every wait below is bounded (bot loops and the
 // run loop react to context cancellation), so the lock is held only briefly.
 //
-// The event loop goes down FIRST, before the bots (audit #202): a bot loop
+// The event loop goes down FIRST, before the bots: a bot loop
 // blocks in RoundManager.SubmitAction waiting for the shared inbound queue,
 // and while the match is paused that queue is not drained at all. With a
 // match larger than the queue (256 slots), the surplus bots are parked in
@@ -200,7 +200,7 @@ func (s *Server) Shutdown() {
 	cancel()
 	// Quitting through the console while a match is running is also a game
 	// stop, so it has to leave a results record before the process exits
-	// (audit #104). Shutdown() first brings the run loop down, so no
+	// Shutdown() first brings the run loop down, so no
 	// broadcastGameOver can race with this save.
 	s.rounds.Shutdown()
 	s.rounds.SaveResultsOnStop()
@@ -250,12 +250,14 @@ func (s *Server) StopGame() {
 	s.rounds.Stop()
 
 	// 3b. A match stopped before its natural end must leave the same results
-	// record as one that finished on its own (audit #104). Safe here: the run
+	// record as one that finished on its own. Safe here: the run
 	// loop is down, the engine has not been reset yet, and a match that ended
 	// naturally has already been saved by broadcastGameOver.
 	s.rounds.SaveResultsOnStop()
 
-	// 4. Reset engine state (single call — does NOT set stopped flag).
+	// 4. Reset engine state. Reset also clears the stopped flag and the
+	// reserved names — step 8 repeats the flag part to make the intent of
+	// this sequence explicit.
 	s.engine.Reset()
 
 	// 5. Clear players and recreate gameStarted channel.
@@ -280,7 +282,7 @@ func (s *Server) StopGame() {
 		s.viewer.StartMonitoring(ctx)
 		// The match is gone and registration is open again: tell the page it
 		// is back in the "Waiting" phase instead of leaving the finished
-		// match on screen until the next tick (audit #232).
+		// match on screen until the next tick.
 		s.viewer.NotifyChange()
 	}
 }
@@ -323,17 +325,16 @@ func (s *Server) ResumeHTTP(w http.ResponseWriter, r *http.Request) {
 // participant while the registration window is open: its connection is closed
 // and the registration itself is undone (slot, token and spawn cell released).
 // That is the same policy a WebSocket disconnect applies in that window
-// (twserver/AGENTS §15.7, audit #80) triggered from the outside, so no second
+// (twserver/AGENTS §15.7) triggered from the outside, so no second
 // removal mechanism appears: DropConnection and Engine.RemovePlayer are the
 // very calls the WS handler already makes.
 //
 // A match that has started is never touched: during a match a participant is
 // kept on purpose — territory, score and the chance to reconnect survive — so
 // removing one there would break the reconnect contract the clients rely on
-// (audit #237).
 //
 // The removal also reserves the participant's name for the rest of the match
-// (audit #238): a dropped client that reconnects and re-joins under the same
+// A dropped client that reconnects and re-joins under the same
 // name gets a fatal 409, so an accidentally launched copy cannot sneak back
 // in. The reservation is lifted by the full restart behind stop.
 func (s *Server) RemoveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -387,12 +388,12 @@ func (s *Server) RemoveHTTP(w http.ResponseWriter, r *http.Request) {
 	// The reserved-name variant: the operator's removal closes the name for
 	// the rest of the match, so the dropped client's reconnect re-join gets
 	// a fatal 409 instead of registering a fresh player under the same
-	// name (audit #238).
+	// name.
 	s.engine.RemovePlayerReserved(id)
 	s.mu.Unlock()
 
 	// The removal resolves no turn, so without this the client would stay on
-	// the viewer page until the next viewer_update_interval tick (audit #232).
+	// the viewer page until the next viewer_update_interval tick.
 	s.viewer.NotifyChange()
 
 	log.Printf("Player %s (%s) removed by the operator before the game started — registration removed", p.ID, p.Name)
@@ -407,7 +408,7 @@ func (s *Server) RemoveHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) Pause() {
 	s.rounds.Pause()
 	// Pause resolves no turn, so the monitoring loop would keep showing the
-	// old phase until the next updateInterval tick (audit #232).
+	// old phase until the next updateInterval tick.
 	s.viewer.NotifyChange()
 }
 
@@ -492,13 +493,13 @@ func (s *Server) gameHasStartedLocked() bool {
 //     finished. A finished match must be stopped first (console Enter or
 //     /api/v1/stop), which resets engine state, tokens and connections.
 //     Reopening registration on a finished match would advertise a "live"
-//     game that rejects every action with "game is over" (audit #32).
+//     game that rejects every action with "game is over".
 //
 // Also spawns bots to fill remaining player slots, and does so before
 // gameStarted is closed: the round loop wakes on that channel, signals
 // ready and arms the first turn, so a participant registered later can miss
-// turn 0 (audit #175). A pause left over from the registration window is
-// cleared here — pause is match-scoped (audit #176).
+// turn 0. A pause left over from the registration window is
+// cleared here — pause is match-scoped.
 //
 // Runs under s.mu so the check-and-close of gameStarted is atomic (two
 // racing callers must not both close it — double close panics) and bots
@@ -509,7 +510,7 @@ func (s *Server) StartGame() (bool, error) {
 	defer s.mu.Unlock()
 	// Whatever the outcome, the viewer's phase may have changed (waiting →
 	// playing, or the "already running" answer on a finished match), and no
-	// turn has been resolved to wake the monitoring loop (audit #232).
+	// turn has been resolved to wake the monitoring loop.
 	defer s.viewer.NotifyChange()
 
 	select {
@@ -524,7 +525,7 @@ func (s *Server) StartGame() (bool, error) {
 
 		// Pause is match-scoped: a pause pressed in the registration
 		// window must not be carried into the match that is starting
-		// (audit #176, see RoundManager.ClearPause).
+		// (see RoundManager.ClearPause).
 		s.rounds.ClearPause()
 
 		// Spawn bots to fill remaining player slots BEFORE the start
@@ -535,7 +536,6 @@ func (s *Server) StartGame() (bool, error) {
 		// (measured: at ready time only 2..11 of 21 bots were registered).
 		// Bots register through engine.Join/RoundManager.ConnectBot, which
 		// do not require the start signal, so this order costs nothing
-		// (audit #175).
 		if s.config != nil {
 			humanCount := s.botManager.HumanPlayerCount()
 			botCount := s.config.MaxPlayers - humanCount
@@ -547,10 +547,22 @@ func (s *Server) StartGame() (bool, error) {
 			}
 		}
 
+		// Final roster check under the same s.mu that fences the WS
+		// disconnect cleanup: canStartGame is answered outside this lock,
+		// so the last participant can drop (or every bot spawn can be
+		// skipped — reserved names from operator removals) between that
+		// answer and here. Starting an empty match would leave the turn
+		// loop spinning: ResolveExpiredTurn refuses to resolve with no
+		// players, game over never fires, and the expired turn timer is
+		// re-armed with a zero window — a busy loop until StopGame.
+		if len(s.engine.Players()) == 0 {
+			return false, errors.New("cannot start: no players registered")
+		}
+
 		close(s.gameStarted)
 
 		// Wait for round manager to enter the main loop (game is actually processing).
-		// Stoppable timer — see the note above (audit #153).
+		// Stoppable timer — see the note above.
 		readyTimer := time.NewTimer(5 * time.Second)
 		defer readyTimer.Stop()
 		select {
@@ -572,7 +584,7 @@ var upgrader = websocket.Upgrader{
 // Health reports that the server process is alive. The request method is
 // deliberately not checked: monitors and launcher scripts poll this endpoint
 // with whatever method they have at hand, and api-spec §2 documents that any
-// method on this path answers the same 200 (audit #120). The state-changing
+// method on this path answers the same 200. The state-changing
 // and read-only API endpoints do check their method (§4-§8).
 func (s *Server) Health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -586,23 +598,18 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 	// Registration window (twserver/AGENTS §15): new participants are
 	// admitted only before the match starts. Once StartGame closed
 	// gameStarted, /join stays closed until the match is stopped (a
-	// finished match must be stopped before a new one starts, audit #32),
+	// finished match must be stopped before a new one starts)
 	// which recreates the channel. Bots spawned by StartGame register
-	// through engine.Join directly and are not affected (audit #79).
-	if s.gameHasStarted() {
-		writeJSON(w, http.StatusConflict, map[string]string{
-			"error": "game already started — new players can join only before the start",
-		})
-		return
-	}
+	// through engine.Join directly and are not affected.
 	var req struct {
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)).Decode(&req); err != nil {
-		// A name over the §3 limit always exceeds the body cap, so the
-		// decode fails before the explicit check below can run. Report
-		// that case as a name-length problem, not as malformed input
-		// (audit #117: "invalid JSON" was misleading).
+		// A name over the §3 limit always exceeds the body cap: the cap
+		// equals MaxNameBytes and the JSON envelope alone is 11 bytes, so
+		// no decoded name can be over the limit. Report the oversized-body
+		// case as a name-length problem, not as malformed input
+		// ("invalid JSON" was misleading).
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{
@@ -614,23 +621,32 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	// api-spec §3: name is at most MaxNameBytes. Checked here for the
-	// plain 400 status; engine.Join enforces the same rule for every
-	// other path (built-in bots), so it cannot be bypassed.
-	if len(name) > game.MaxNameBytes {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("player name is too long (max %d bytes)", game.MaxNameBytes),
+	// api-spec §3: the name length limit needs no explicit check here —
+	// an oversized name already failed the body cap above, and engine.Join
+	// enforces the same rule for every path (built-in bots included).
+	// The started check and the registration run under one s.mu hold
+	// (the body is already decoded — s.mu is never held across network
+	// IO): StartGame counts humans and spawns bots under the same lock
+	// before closing gameStarted, so a player cannot slip into the
+	// roster halfway through the start.
+	s.mu.Lock()
+	if s.gameHasStartedLocked() {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "game already started — new players can join only before the start",
 		})
 		return
 	}
 	p, err := s.engine.Join(name)
 	if err != nil {
+		s.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
+	s.mu.Unlock()
 	// Registration of a participant belongs in the match trail the log has
 	// to restore (twserver/AGENTS §12). The name is safe to print: engine.Join
-	// rejects control characters (audit #119).
+	// rejects control characters.
 	log.Printf("Player %s (%s) registered", p.ID, p.Name)
 	writeJSON(w, http.StatusCreated, map[string]any{"player_id": p.ID, "token": p.Token, "websocket_url": "/ws"})
 }
@@ -743,7 +759,7 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 	// "too many pending actions" for a game that is simply over). The
 	// handshake is refused the way /join is refused after the start; the
 	// client learns the real state from the HTTP state check it performs
-	// on a failed handshake (twclients/AGENTS §13.2, audit #177).
+	// on a failed handshake (twclients/AGENTS §13.2).
 	if s.engine.IsGameOver() {
 		writeJSON(w, http.StatusConflict, map[string]string{
 			"error": "game is over — stop the match before reconnecting",
@@ -756,7 +772,7 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Registration is atomic with respect to StopGame (audit #110): the
+	// Registration is atomic with respect to StopGame: the
 	// stop clears tokens and wipes the client map under s.mu, so the token
 	// is re-checked and the connection registered under that same lock.
 	// Either the registration lands before the teardown — cleanupAll then
@@ -771,17 +787,31 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	s.engine.SetConnected(p.ID, true)
 
 	// Connect stamps the generation atomically with the registration:
 	// fetching it in a second call could capture a concurrent reconnect's
 	// generation and the deferred cleanup would evict the live connection
-	// (audit #38).
 	outbound, gen := s.rounds.Connect(p.ID)
+	if outbound == nil {
+		// The event loop exited between the game-over check above and the
+		// registration (natural end of the match races the handshake):
+		// there is no consumer for this connection's actions — drop it.
+		// The client learns the real state from the HTTP state check it
+		// performs on a failed connection (twclients/AGENTS §13.2).
+		// The connected flag is deliberately left untouched: this path
+		// returns before the deferred cleanup below, so a flag set here
+		// would stay true for the rest of the process — the viewer,
+		// /api/v1/status and the leaderboard would show a player who was
+		// never registered.
+		s.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	s.engine.SetConnected(p.ID, true)
 	s.mu.Unlock()
 
 	defer func() {
-		// Disconnect policy (audit #80):
+		// Disconnect policy:
 		//  - during the match: the player stays registered — territory,
 		//    score and the reconnect option survive (turns pass for them);
 		//  - before the match started: the registration is undone — slot,
@@ -802,7 +832,7 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 			// SetConnected(false) is fenced by the same generation check as
 			// Disconnect: after a reconnect the old handler's deferred
 			// cleanup must not mark the live connection's player
-			// disconnected (audit #150) — that stale "connected:false"
+			// disconnected — that stale "connected:false"
 			// stayed visible in the viewer, Observation.players and the
 			// leaderboard for the rest of the match.
 			if s.rounds.Disconnect(p.ID, gen) {
@@ -812,42 +842,12 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 	}()
 
-	writerDone := make(chan struct{})
-	go func() {
-		defer close(writerDone)
-		pingTicker := time.NewTicker(wsPingPeriod)
-		defer pingTicker.Stop()
-
-		for {
-			select {
-			case event, open := <-outbound:
-				if !open {
-					conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-					_ = conn.WriteMessage(websocket.CloseMessage, []byte{})
-					// The queue is drained and the close frame is out —
-					// release the socket now instead of leaving it until
-					// the reader's deadline (cleanupAll no longer closes
-					// it, audit #148). Idempotent with the deferred Close.
-					_ = conn.Close()
-					return
-				}
-				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				if err := conn.WriteJSON(event); err != nil {
-					return
-				}
-			case <-pingTicker.C:
-				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-					return
-				}
-			}
-		}
-	}()
+	go wsWriter(conn, outbound)
 
 	conn.SetReadLimit(64 * 1024)
 	// Arm the read deadline immediately: a client that connects and never
 	// sends a frame must not pin the reader goroutine until the first ping
-	// (25 s) — or forever, if that ping write stalls (audit #36).
+	// (25 s) — or forever, if that ping write stalls.
 	conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	// Reset read deadline on pong (keeps connection alive during inactivity).
 	conn.SetPongHandler(func(string) error {
@@ -860,6 +860,51 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.rounds.SubmitAction(p.ID, msg)
+	}
+}
+
+// wsWriterConn is the part of *websocket.Conn the outbound pump uses. The
+// narrow interface exists so the close-on-error behaviour of wsWriter is
+// testable without a live socket.
+type wsWriterConn interface {
+	SetWriteDeadline(t time.Time) error
+	WriteMessage(messageType int, data []byte) error
+	WriteJSON(v any) error
+	Close() error
+}
+
+// wsWriter drains one player's outbound queue into their socket.
+//
+// Every exit closes the socket. The queue-closed path used to do it
+// explicitly, but the two write-error paths only returned: a client whose
+// TCP buffer stalled stayed half-connected until the reader's pong deadline
+// (wsPongWait) expired, so for up to that long the player was still
+// registered with connected: true in the viewer, /api/v1/status and the
+// leaderboard while nothing reached them. The deferred Close is idempotent
+// with the handler's own deferred Close.
+func wsWriter(conn wsWriterConn, outbound <-chan game.Event) {
+	pingTicker := time.NewTicker(wsPingPeriod)
+	defer pingTicker.Stop()
+	defer conn.Close()
+
+	for {
+		select {
+		case event, open := <-outbound:
+			if !open {
+				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+				_ = conn.WriteMessage(websocket.CloseMessage, []byte{})
+				return
+			}
+			conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if err := conn.WriteJSON(event); err != nil {
+				return
+			}
+		case <-pingTicker.C:
+			conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
 	}
 }
 

@@ -9,7 +9,7 @@ namespace TerritoryWars;
 /// exit code 0 — run.sh stops clients with `kill` (SIGTERM). Before the
 /// fix only Console.CancelKeyPress (Ctrl+C) was handled, so SIGTERM hit
 /// the default disposition: the process died with status 143, without
-/// closing connections or flushing the log file (audit #139).
+/// closing connections or flushing the log file.
 /// </summary>
 public static class ShutdownSignals
 {

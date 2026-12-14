@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestRunCmd_CSharpBuildFailureSkipsClients (audit #169): run.sh prints the
+// TestRunCmd_CSharpBuildFailureSkipsClients: run.sh prints the
 // C# build output, disables RUN_CSHARP when the build fails and refuses to
 // launch a missing published DLL. run.cmd suppressed the build output
 // (">nul 2>&1"), only warned on failure without disabling RUN_CSHARP and

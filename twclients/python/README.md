@@ -65,7 +65,7 @@ The same scheme is implemented by the Go and C# reference clients
 
 - Python 3.12+
 - [uv](https://github.com/astral-sh/uv) — fast Python package installer
-- A running Territory Wars server (default: `http://localhost:8080`)
+- A running Territory Wars server (default: `http://127.0.0.1:8080`)
 
 ### Install Dependencies
 
@@ -104,10 +104,14 @@ uv run python main.py --config config.json --log-level DEBUG
 
 | Argument    | Description                        | Default              |
 |-------------|------------------------------------|----------------------|
-| `--server`  | Server URL (e.g. `http://localhost:8080`) | `http://localhost:8080` |
+| `--server`  | Server URL (e.g. `http://localhost:8080`) | `http://127.0.0.1:8080` |
 | `--name`    | Player name                       | `StudentBot`         |
-| `--config`  | Path to JSON config file          | (none)               |
-| `--log-level` | Logging level: DEBUG, INFO, WARN, WARNING, ERROR | `INFO` |
+| `--config`  | Path to JSON config file          | `config.json`        |
+| `--log-level` | Logging level: DEBUG, INFO, WARN, WARNING, ERROR (case-insensitive; an unknown value falls back to `INFO` with a warning) | `INFO` |
+
+`run.sh` / `run.cmd` run the client through `uv` and accept the same option
+set: `--name`, `--config`, `--log-level`; an unknown option is an error with
+the Usage line.
 
 ### Configuration File
 
@@ -115,7 +119,7 @@ The `config.json` file already contains an example configuration:
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "StudentBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -125,19 +129,26 @@ The `config.json` file already contains an example configuration:
 }
 ```
 
+The bundled `config.json` uses the explicit `127.0.0.1` instead of `localhost`:
+on some setups (e.g. WSL2 localhost forwarding) `localhost` resolves to `::1`
+first and the connection attempt hangs instead of falling back to IPv4. The
+built-in default is also `http://127.0.0.1:8080`.
+
 | Key | Default | Description |
 |-----|---------|-------------|
-| `server` | `http://localhost:8080` | Server base URL |
+| `server` | `http://127.0.0.1:8080` | Server base URL |
 | `player_name` | `StudentBot` | Player name for registration |
-| `http_timeout` | `10` | HTTP timeout in seconds |
+| `http_timeout` | `10` | HTTP request and WebSocket handshake timeout in seconds |
 | `log_level` | `INFO` | DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; unknown → INFO with a warning in the log) |
 | `strategy` | `simple` | Strategy name (see below) |
 | `max_retries` | `10` | Maximum WebSocket reconnects before the client exits |
 | `logs_dir` | `""` (no file) | Directory for `logs_dir/player_name.log` |
 
 A missing config file (for example a mistyped `--config` path) is not an
-error: the client keeps the defaults above and logs a warning naming the file
-(audit #187).
+error: the client keeps the defaults above and logs a warning naming the file.
+A file that is not valid JSON is handled the same way — warning and defaults.
+This differs from the Go and C# clients on purpose: there a broken config is a
+startup error with exit code 1.
 
 Output goes to stdout and, when `logs_dir` is set, to `logs_dir/<player_name>.log`.
 
@@ -267,8 +278,14 @@ await client.submit_action(msg)
 ### Connection Refused
 
 ```
-Connection error: Connection refused
+22:34:39 [INFO] client.api: Registering player: Tester
+22:34:39 [ERROR] territory_wars: Registration failed: [Errno 111] Connection refused
 ```
+
+Every line the client writes goes through `logging` in the format
+`HH:MM:SS [LEVEL] logger: message`, so the samples below carry that prefix.
+At the default `INFO` level `httpx` also logs each HTTP request it makes.
+The client exits with code 1.
 
 **Fix**: Ensure the server is running:
 ```bash
@@ -280,7 +297,10 @@ go build -o bin/twserver ./cmd/server/
 ### Token Unauthorized
 
 ```
-Unauthorized: token invalid or expired
+22:35:00 [WARNING] client.game_loop: Connection lost — attempting recovery
+22:35:00 [INFO] client.game_loop: State check failed (token invalidated?) observation failed with status 401: unauthorized
+22:35:00 [INFO] client.api: Registering player: PyTester
+22:35:00 [INFO] client.game_loop: Re-joined and reconnected to WebSocket
 ```
 
 **Fix**: Re-register with `POST /api/v1/join` to get a new token — the client
@@ -294,7 +314,7 @@ that still works is reused, a rejected one triggers a re-join.
 The client logs the server verdict on the `ERROR` event:
 
 ```
-ERROR Server error: not enough energy
+22:35:01 [ERROR] client.game_loop: Server error: not enough energy
 ```
 
 Rejection reasons come from the server:
@@ -310,7 +330,7 @@ A rejected action costs the turn; the loop does not resubmit it.
 ### Event Stream Goes Silent
 
 ```
-Event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait (turn 7)
+22:35:04 [INFO] client.game_loop: Event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait (turn 7)
 ```
 
 **Fix**: Nothing — this is the fallback of the protocol, not an error. After 10 s
@@ -323,7 +343,7 @@ If the snapshot request itself fails, the connection is half-open (the TCP
 socket looks alive but brings nothing):
 
 ```
-Event stream silent and state check failed: <error>
+22:35:06 [WARNING] client.game_loop: Event stream silent and state check failed: timed out
 ```
 
 **Fix**: Also nothing — the client treats it as a lost connection and runs the
@@ -333,7 +353,7 @@ one, then reconnect.
 ### Strategy Not Found
 
 ```
-Unknown strategy: foo
+22:35:28 [ERROR] territory_wars: Unknown strategy: foo. Available: ['simple', 'aggressive']
 ```
 
 **Fix**: Use `simple` or `aggressive`, or add your strategy to `build_strategy()`.

@@ -104,10 +104,14 @@ uv run python main.py --config config.json --log-level DEBUG
 
 | Аргумент | Описание | По умолчанию |
 |----------|----------|--------------|
-| `--server` | URL сервера (например, `http://localhost:8080`) | `http://localhost:8080` |
+| `--server` | URL сервера (например, `http://localhost:8080`) | `http://127.0.0.1:8080` |
 | `--name` | Имя игрока | `StudentBot` |
-| `--config` | Путь к JSON-файлу конфига | (нет) |
-| `--log-level` | Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR | `INFO` |
+| `--config` | Путь к JSON-файлу конфига | `config.json` |
+| `--log-level` | Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR (регистр не важен; недопустимое значение — откат на `INFO` с предупреждением) | `INFO` |
+
+`run.sh` / `run.cmd` запускают клиента через `uv` и принимают тот же набор
+опций: `--name`, `--config`, `--log-level`; неизвестная опция — ошибка с
+подсказкой Usage.
 
 ### Файл конфигурации
 
@@ -115,7 +119,7 @@ uv run python main.py --config config.json --log-level DEBUG
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "StudentBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -125,11 +129,16 @@ uv run python main.py --config config.json --log-level DEBUG
 }
 ```
 
+В поставляемом `config.json` указан явный `127.0.0.1` вместо `localhost`:
+в некоторых окружениях (например, WSL2 с пробросом localhost) `localhost`
+резолвится сначала в `::1`, и попытка соединения зависает вместо отката
+на IPv4. Встроенное значение по умолчанию — тоже `http://127.0.0.1:8080`.
+
 | Ключ | По умолчанию | Описание |
 |------|--------------|----------|
-| `server` | `http://localhost:8080` | Базовый URL сервера |
+| `server` | `http://127.0.0.1:8080` | Базовый URL сервера |
 | `player_name` | `StudentBot` | Имя игрока для регистрации |
-| `http_timeout` | `10` | Таймаут HTTP-запроса в секундах |
+| `http_timeout` | `10` | Таймаут HTTP-запросов и WS-handshake в секундах |
 | `log_level` | `INFO` | DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; неизвестное значение → INFO с предупреждением в логе) |
 | `strategy` | `simple` | Название стратегии (см. ниже) |
 | `max_retries` | `10` | Максимум переподключений WebSocket перед завершением |
@@ -137,7 +146,9 @@ uv run python main.py --config config.json --log-level DEBUG
 
 Отсутствующий файл конфигурации (например, из-за опечатки в `--config`) — не
 ошибка: клиент остаётся на значениях по умолчанию из таблицы и пишет в лог
-предупреждение с именем файла (audit #187).
+предупреждение с именем файла. Файл, который не является корректным JSON,
+обрабатывается так же — предупреждение и значения по умолчанию. Это осознанное
+отличие от Go и C# клиентов: там битый config — ошибка запуска с кодом выхода 1.
 
 Вывод идёт в stdout и, если задан `logs_dir`, в `logs_dir/<имя_игрока>.log`.
 
@@ -267,8 +278,14 @@ await client.submit_action(msg)
 ### Connection refused
 
 ```
-Connection error: Connection refused
+22:34:39 [INFO] client.api: Registering player: Tester
+22:34:39 [ERROR] territory_wars: Registration failed: [Errno 111] Connection refused
 ```
+
+Все строки клиент пишет через `logging` в формате
+`HH:MM:SS [LEVEL] logger: сообщение`, поэтому в примерах ниже префикс
+показан. На уровне `INFO` библиотека `httpx` дополнительно логирует каждый
+свой HTTP-запрос. Клиент завершается с кодом 1.
 
 **Решение:** Убедитесь, что сервер запущен:
 ```bash
@@ -280,7 +297,10 @@ go build -o bin/twserver ./cmd/server/
 ### Token Unauthorized
 
 ```
-Unauthorized: token invalid or expired
+22:35:00 [WARNING] client.game_loop: Connection lost — attempting recovery
+22:35:00 [INFO] client.game_loop: State check failed (token invalidated?) observation failed with status 401: unauthorized
+22:35:00 [INFO] client.api: Registering player: PyTester
+22:35:00 [INFO] client.game_loop: Re-joined and reconnected to WebSocket
 ```
 
 **Решение:** Получите новый токен через `POST /api/v1/join` — клиент делает это
@@ -294,7 +314,7 @@ HTTP: живой токен переиспользуется, отказавши
 Клиент пишет вердикт сервера из события `ERROR` в журнал:
 
 ```
-ERROR Server error: not enough energy
+22:35:01 [ERROR] client.game_loop: Server error: not enough energy
 ```
 
 Причины отклонения формулирует сервер:
@@ -310,7 +330,7 @@ ERROR Server error: not enough energy
 ### Молчание событийного потока
 
 ```
-Event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait (turn 7)
+22:35:04 [INFO] client.game_loop: Event stream silent, state unchanged — game may be paused or waiting to start, continuing to wait (turn 7)
 ```
 
 **Решение:** Ничего не нужно — это штатный запасной путь протокола, а не ошибка.
@@ -323,7 +343,7 @@ Event stream silent, state unchanged — game may be paused or waiting to start,
 ничего не приносит):
 
 ```
-Event stream silent and state check failed: <ошибка>
+22:35:06 [WARNING] client.game_loop: Event stream silent and state check failed: timed out
 ```
 
 **Решение:** Тоже ничего — клиент считает это потерей соединения и запускает
@@ -333,7 +353,7 @@ Event stream silent and state check failed: <ошибка>
 ### Strategy Not Found
 
 ```
-Unknown strategy: foo
+22:35:28 [ERROR] territory_wars: Unknown strategy: foo. Available: ['simple', 'aggressive']
 ```
 
 **Решение:** Используйте `simple` или `aggressive`, или добавьте свою стратегию в `build_strategy()`.

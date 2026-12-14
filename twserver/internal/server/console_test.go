@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -138,7 +140,7 @@ func TestConsole_EnterAfterGameOverStopsServer(t *testing.T) {
 	}
 }
 
-// TestConsole_GameOverWording (audit #167): the game-over messages promised
+// TestConsole_GameOverWording: the game-over messages promised
 // "Press Enter to stop the server" and logged "Server stopped. Waiting for
 // start." although the server process keeps running — Enter runs StopGame
 // and switches the server into the waiting-for-the-next-match state
@@ -246,7 +248,7 @@ func TestConsole_StdinClosedStopsGameOnGameOver(t *testing.T) {
 		t.Fatal("console did not mark stdin closed after EOF")
 	}
 
-	// Audit #167: the auto-stop branch must describe the game stop, not a
+	// The auto-stop branch must describe the game stop, not a
 	// server shutdown — the process keeps running in the waiting state.
 	logs := captureLog(t)
 
@@ -321,13 +323,13 @@ func TestConsole_EnterBeforeGameOverIsNoOp(t *testing.T) {
 	}
 }
 
-// TestConsole_ResultsPrintsRoundManagerTable (audit #83): the console
+// TestConsole_ResultsPrintsRoundManagerTable: the console
 // "results" command must reuse the RoundManager table (Territory/Score/Mark
 // columns and the shared file naming), not a second private implementation.
 // The fixture deliberately uses New() (config == nil): the old duplicate
 // dereferenced s.config.ResultsDir and panicked on this path.
 //
-// Since audit #181 the printed table is what the command owes the operator
+// Since the printed table is what the command owes the operator
 // during a match — the record file belongs to the finished match — so the
 // columns are checked in stdout, and the shared file naming is checked after
 // the stop.
@@ -349,7 +351,7 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 	}
 	// The match has to enter the game loop, otherwise its stop is not a
 	// record-worthy teardown (SaveResultsOnStop skips a match that never
-	// started, audit #111).
+	// started).
 	if started, err := srv.StartGame(); !started || err != nil {
 		t.Fatalf("start: started=%v err=%v", started, err)
 	}
@@ -408,7 +410,7 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 	}
 
 	// Stopping the match writes the record with the same columns and the
-	// shared file naming (audit #112: text record plus HTML snapshot).
+	// shared file naming (text record plus HTML snapshot).
 	srv.StopGame()
 	var content []byte
 	deadline := time.Now().Add(5 * time.Second)
@@ -417,7 +419,7 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 		if err == nil {
 			for _, e := range entries {
 				// Text record only: each save also writes a paired HTML
-				// snapshot (audit #112) which sorts first by name.
+				// snapshot which sorts first by name.
 				if !strings.HasSuffix(e.Name(), ".txt") {
 					continue
 				}
@@ -442,14 +444,14 @@ func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
 	}
 }
 
-// TestConsole_ResultsKeepsSingleRecordPerMatch (audit #151, reworked for
-// #181): the console "results" command used to call PrintResults directly,
+// TestConsole_ResultsKeepsSingleRecordPerMatch: the console "results" command
+// used to call PrintResults directly
 // outside the shared save contract — every keypress minted a new record file
 // for the same match, and a press racing the game over/stop save could
-// collide inside uniqueResultsPath (stat-then-truncate). The command must go
+// collide inside uniqueResultsPair (stat-then-truncate). The command must go
 // through recordResults: one record per match, whatever save path claims it
 // first. A record also describes a finished match, so presses made while the
-// match is running must leave the results directory alone (audit #181).
+// match is running must leave the results directory alone.
 func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -479,14 +481,14 @@ func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 	}
 
 	// The presses print the current table but write nothing: the match is
-	// still running (audit #181), and three presses must not mint three
-	// files (audit #151).
+	// still running, and three presses must not mint three
+	// files.
 	time.Sleep(500 * time.Millisecond)
 	if files := listResultsTexts(t, resultsDir); len(files) != 0 {
 		t.Errorf("3 mid-match results presses left %d record files, want 0: %v", len(files), files)
 	}
 
-	// Stopping the match produces its single record (audit #111), and a later
+	// Stopping the match produces its single record, and a later
 	// press must not add another one.
 	srv.StopGame()
 	time.Sleep(300 * time.Millisecond)
@@ -502,7 +504,7 @@ func TestConsole_ResultsKeepsSingleRecordPerMatch(t *testing.T) {
 	}
 }
 
-// TestConsole_QuitRunsShutdownHook (audit #154): quit used to be
+// TestConsole_QuitRunsShutdownHook: quit used to be
 // s.Shutdown() followed by os.Exit(0) — in-flight HTTP/SSE responses were
 // cut mid-write and the log file was never closed. The process owner
 // (cmd/server) registers a shutdown hook that must run after the game
@@ -554,7 +556,7 @@ func TestConsole_QuitRunsShutdownHook(t *testing.T) {
 	}
 }
 
-// TestConsole_CommandsListedBeforeEveryPrompt (audit #171): the command
+// TestConsole_CommandsListedBeforeEveryPrompt: the command
 // list must be re-printed before every input wait, not only once in the
 // startup banner — in the Windows Terminal server tab the game logs scroll
 // the banner away long before the operator types the next command.
@@ -622,5 +624,152 @@ func TestConsole_CommandsListedBeforeEveryPrompt(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "=== Territory Wars Console ===") {
 		t.Errorf("startup banner missing:\n%s", out.String())
+	}
+}
+
+// TestHeadlessShutdown_SignalsRunQuitSequence: with stdin closed the console
+// "quit" can never be typed, so SIGINT/SIGTERM must run the same shutdown
+// sequence (twserver/AGENTS §5.5, §15.9) — otherwise a headless server (the
+// way run.sh starts it) has no graceful stop at all. While stdin is still
+// open the signals must be dropped: the server survives harness
+// process-group kills. Driven through the channel seam instead of real
+// process signals.
+func TestHeadlessShutdown_SignalsRunQuitSequence(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   100,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+
+	oldExit := consoleExit
+	var codes []int
+	consoleExit = func(code int) { codes = append(codes, code) }
+	t.Cleanup(func() { consoleExit = oldExit })
+
+	hookRan := false
+	srv.SetShutdownHook(func() { hookRan = true })
+
+	ch := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	go func() {
+		srv.watchShutdownSignals(ch)
+		close(done)
+	}()
+
+	// Interactive phase: stdin alive — the signal is received and dropped.
+	ch <- syscall.SIGTERM
+	select {
+	case <-done:
+		t.Fatal("watcher ran the shutdown sequence while stdin was open")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if len(codes) != 0 {
+		t.Fatalf("exit called during the interactive phase: %v", codes)
+	}
+
+	// Headless phase: the console saw EOF — the next signal runs quit.
+	srv.markStdinClosed()
+	ch <- syscall.SIGINT
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no shutdown sequence after SIGINT with stdin closed")
+	}
+	if len(codes) != 1 || codes[0] != 0 {
+		t.Errorf("consoleExit calls: %v, want exactly [0]", codes)
+	}
+	if !hookRan {
+		t.Error("the process-owner shutdown hook did not run")
+	}
+}
+
+// TestConsole_ResultsAfterFailedSavePrintsTableOnce: when the record write
+// fails (here: a results dir that cannot be created), a console `results`
+// press must
+// still print the table exactly once. PrintResults puts the table on stdout
+// BEFORE any file IO, so the failed save must not make ShowResults print a
+// second copy after it — the operator used to see the identical table
+// back-to-back.
+func TestConsole_ResultsAfterFailedSavePrintsTableOnce(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	// A results dir whose parent is a regular file: MkdirAll fails with
+	// ENOTDIR for every user, including the root that test containers run
+	// as (a chmod-based read-only dir would not stop root).
+	blockedParent := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blockedParent, nil, 0o644); err != nil {
+		t.Fatalf("create blocker file: %v", err)
+	}
+	srv.rounds.SetResultsDir(filepath.Join(blockedParent, "results"))
+	defer srv.Shutdown()
+
+	logs := captureLog(t)
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	// The match ends on its own; the game-over save hits the read-only dir.
+	// The log line proves that save attempt completed and released the
+	// resultsSaved claim, so the console press below is deterministic.
+	if !waitEngineState(engine, func() bool { return engine.IsGameOver() }, 5*time.Second) {
+		t.Fatal("match did not finish")
+	}
+	if !waitForLog(logs, "failed to create results dir", 5*time.Second) {
+		t.Fatal("game-over save never hit the blocked results dir")
+	}
+
+	// Capture stdout only now: the game-over path already had its table.
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	os.Stdout = w
+	out := &syncBuf{}
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := r.Read(buf)
+			if n > 0 {
+				out.Write(buf[:n])
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		os.Stdout = old
+		w.Close()
+		<-copied
+		r.Close()
+	})
+
+	keys := startConsoleWithFakeStdin(t, srv)
+	if _, err := keys.Write([]byte("results\n")); err != nil {
+		t.Fatalf("write results: %v", err)
+	}
+	if !waitForLog(out, "=== Results by Name ===", 5*time.Second) {
+		t.Fatalf("results press printed no table:\n%s", out.String())
+	}
+	// Give a would-be second print a window to arrive.
+	time.Sleep(300 * time.Millisecond)
+	text := out.String()
+	if n := strings.Count(text, "=== Results by Name ==="); n != 1 {
+		t.Errorf("results press printed the table %d times, want exactly 1:\n%s", n, text)
 	}
 }

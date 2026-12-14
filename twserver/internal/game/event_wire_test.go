@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestEventTurnFieldWireShape (audit #118): api-spec §11 documents that the
+// TestEventTurnFieldWireShape: api-spec §11 documents that the
 // "turn" field is omitted for turn 0 and that a missing "turn" means turn 0 —
 // turn 0 is a real playable turn. The Event struct gets that shape from
 // omitempty; this test pins the wire format so the documented contract cannot

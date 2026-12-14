@@ -28,7 +28,7 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, func()) {
 	// Game over writes a results file; keep test artifacts out of the repo.
 	srv.rounds.SetResultsDir(t.TempDir())
 	// The match is NOT started here: registration closes when StartGame
-	// runs (audit #79), so tests join first and call mustStart() when they
+	// runs, so tests join first and call mustStart() when they
 	// need the round loop running.
 	ts := httptest.NewServer(testMux(srv))
 	cleanup := func() {
@@ -55,7 +55,7 @@ func testMux(srv *Server) *http.ServeMux {
 }
 
 // startGame starts the match through the local HTTP API. Registration is
-// closed once this succeeds (audit #79), so tests join before calling it.
+// closed once this succeeds, so tests join before calling it.
 func startGame(t *testing.T, ts *httptest.Server) {
 	t.Helper()
 	resp, err := http.Post(ts.URL+"/start", "application/json", nil)
@@ -281,7 +281,7 @@ func TestIntegration_TimeoutResolution(t *testing.T) {
 	// Drain initial events.
 	drainEvents(ch, 100*time.Millisecond)
 
-	// Start the match (registration closed behind us, audit #79).
+	// Start the match (registration closed behind us).
 	startGame(t, ts)
 
 	// Submit one action to start the turn.
@@ -318,7 +318,7 @@ func TestIntegration_Reconnect(t *testing.T) {
 	resp.Body.Close()
 
 	// Start the match first: a disconnect BEFORE the start removes the
-	// registration (audit #80), and this test needs the token to survive.
+	// registration, and this test needs the token to survive.
 	startGame(t, ts)
 
 	// First connection.
@@ -644,12 +644,12 @@ func TestIntegration_PostBodySizeLimit(t *testing.T) {
 	}
 }
 
-// --- Integration: registration window (audit #79) ---
+// --- Integration: registration window ---
 
 // TestIntegration_JoinClosedAfterStart: new participants are admitted only
 // before the match starts. While the match runs, /join must answer 409; the
 // window reopens after the match is stopped (a finished match must be
-// stopped first — audit #32), which recreates the registration state.
+// stopped first), which recreates the registration state.
 func TestIntegration_JoinClosedAfterStart(t *testing.T) {
 	_, ts, cleanup := newTestServer(t)
 	defer cleanup()
@@ -704,7 +704,7 @@ func TestIntegration_JoinClosedAfterStart(t *testing.T) {
 	}
 }
 
-// --- Integration: disconnect policy (audit #80) ---
+// --- Integration: disconnect policy ---
 
 // joinPlayer registers a participant through the HTTP API and returns its
 // id and token.
@@ -918,10 +918,59 @@ func TestIntegration_MixedMatchBotsAndClient(t *testing.T) {
 	waitForCond(t, 5*time.Second, func() bool { return len(bm.LogEntries()) > 0 }, "bot actions to be recorded")
 }
 
+// TestIntegration_HumanTookBotNameStartsRestOfRoster: a human who
+// registered a bot-rotation name through /join before the start must
+// displace only that one agent — /start still succeeds and the remaining
+// bots play (before the fix the collision rolled the whole
+// roster back and the match ran with no bots at all).
+func TestIntegration_HumanTookBotNameStartsRestOfRoster(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 4,
+		MaxTurns:   50, // long enough that the match cannot end mid-test
+		TurnDelay:  200 * time.Millisecond,
+		Width:      20,
+		Height:     20,
+	})
+	cfg := &GameConfig{
+		MaxPlayers:  4,
+		MaxTurns:    50,
+		BotsEnabled: true,
+		ResultsDir:  t.TempDir(),
+	}
+	srv := NewWithConfig(engine, cfg)
+	ts := httptest.NewServer(testMux(srv))
+	defer func() {
+		srv.Shutdown()
+		ts.Close()
+	}()
+
+	// The name is from the BuildBotList rotation front.
+	joinPlayer(t, ts, "Bot-aggressive-1")
+
+	startGame(t, ts) // must be 200 despite the collision
+
+	bm := srv.GetBotManager()
+	waitForCond(t, 5*time.Second, func() bool { return len(bm.BotIDs()) == 2 }, "two remaining bots to register")
+
+	names := leaderboardNames(t, ts)
+	if len(names) != 3 {
+		t.Fatalf("leaderboard has %d players (%v), want 3", len(names), names)
+	}
+	want := map[string]bool{"Bot-aggressive-1": true, "Bot-defensive-2": true, "Bot-expansion-3": true}
+	for _, n := range names {
+		if !want[n] {
+			t.Errorf("unexpected leaderboard name %q, want %v", n, want)
+		}
+	}
+
+	// The surviving bots actually play through the shared round loop.
+	waitForCond(t, 5*time.Second, func() bool { return len(bm.LogEntries()) > 0 }, "bot actions to be recorded")
+}
+
 // TestIntegration_StopStartCycle: StopGame invalidates tokens and resets
 // the match; the same player name can rejoin with a fresh token and the
-// next StartGame runs a working round loop from turn 0 (audit #78;
-// guards the #27/#32 lifecycle fixes).
+// next StartGame runs a working round loop from turn 0 (
+// guards the lifecycle fixes).
 func TestIntegration_StopStartCycle(t *testing.T) {
 	srv, ts, cleanup := newTestServer(t)
 	defer cleanup()
@@ -971,7 +1020,7 @@ func TestIntegration_StopStartCycle(t *testing.T) {
 	waitForCond(t, 5*time.Second, func() bool { return srv.engine.Turn() >= 1 }, "turns to advance after restart")
 }
 
-// TestIntegration_GameOverDeliveredOverWebSocket (audit #148): when the
+// TestIntegration_GameOverDeliveredOverWebSocket: when the
 // match ends naturally the server must deliver GAME_OVER over the
 // WebSocket and end the connection with a close frame. cleanupAll used to
 // close the socket right after closing the outbound queue — the writer
@@ -1023,7 +1072,7 @@ func TestIntegration_GameOverDeliveredOverWebSocket(t *testing.T) {
 	}
 }
 
-// TestWS_RejectedAfterNaturalGameOver (audit #177): a match that ends
+// TestWS_RejectedAfterNaturalGameOver: a match that ends
 // naturally keeps its players and tokens alive until the operator stops it
 // (StopGame is what invalidates them), but its event loop has already
 // returned. A reconnect in that window used to be accepted: the client got

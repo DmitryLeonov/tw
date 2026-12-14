@@ -1,4 +1,4 @@
-"""Ctrl+C must be the documented graceful stop path (audit #137).
+"""Ctrl+C must be the documented graceful stop path.
 
 twclients/AGENTS §13.1.7 pins «Interrupted by user» + exit code 0 as the
 Python reference behaviour. Before the fix that path was unreachable for
@@ -8,7 +8,7 @@ asyncio/runners.py re-raises KeyboardInterrupt itself. main() did not
 catch it, so the process died with a traceback and a non-zero status —
 the handler inside run_game never fired.
 
-The same file pins the rest of the §13.1.7 exit-code contract (audit #206):
+The same file pins the rest of the §13.1.7 exit-code contract:
 SIGINT/SIGTERM and an exhausted reconnect budget stop with 0, a fatal re-join
 verdict (§13.2) stops with 1 — the same codes the Go and C# clients produce.
 """
@@ -75,7 +75,7 @@ def test_ctrl_c_during_sync_call_exits_zero(monkeypatch):
 
 
 def test_fatal_rejoin_exits_one(monkeypatch, caplog):
-    """AGENTS §13.1.7/§13.2 (audit #206): a re-join the server will not lift is
+    """AGENTS §13.1.7/§13.2: a re-join the server will not lift is
     a failure, so it must leave with code 1 — the Go client returns
     errFatalJoin and the C# client reports GameOutcome.Fatal. It was reported
     as the clean stop of an exhausted budget before, which §13.1.5 pins to 0."""
@@ -109,7 +109,7 @@ def test_fatal_rejoin_exits_one(monkeypatch, caplog):
 def test_exhausted_reconnect_budget_exits_zero(monkeypatch):
     """The other side of §13.1.5/§13.1.7: running out of reconnects while the
     server process is gone is the designed stop and gives 0 in all three
-    clients (audit #138 pinned the Go half)."""
+    clients (pinned the Go half)."""
 
     monkeypatch.setattr(
         GameApiClient,
@@ -134,7 +134,7 @@ def test_exhausted_reconnect_budget_exits_zero(monkeypatch):
 
 def test_sigterm_exits_zero(monkeypatch):
     """SIGTERM (the launcher's `kill`) must take the same exit-0 path as
-    Ctrl+C (AGENTS §13.1.7, audit #139). main() registers a handler that
+    Ctrl+C (AGENTS §13.1.7). main() registers a handler that
     raises KeyboardInterrupt; the fake asyncio.run delivers the signal
     while the loop is running, and the handler unwinds through it.
 

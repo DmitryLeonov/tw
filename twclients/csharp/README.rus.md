@@ -94,7 +94,7 @@ dotnet publish --configuration Release
 ### Запуск
 
 ```bash
-# Использовать конфиг по умолчанию (StudentBot на localhost:8080)
+# Использовать конфиг по умолчанию (StudentBot на 127.0.0.1:8080)
 dotnet run
 
 # Переопределить URL сервера и имя игрока
@@ -109,7 +109,7 @@ dotnet run -- --strategy Simple
 
 `run.sh` / `run.cmd` запускают опубликованный DLL (собрать его — `build.sh` /
 `build.cmd`) и принимают один и тот же набор опций: `--name`, `--config`,
-`--strategy`; неизвестная опция — ошибка с подсказкой Usage (audit #193).
+`--strategy`; неизвестная опция — ошибка с подсказкой Usage.
 
 ### Запуск всех клиентов (Go + Python + C#)
 
@@ -169,7 +169,7 @@ dotnet run -- --config config.json
 
 | Аргумент | Описание | По умолчанию |
 |----------|----------|--------------|
-| `--server` | URL HTTP-сервера игры | `http://localhost:8080` |
+| `--server` | URL HTTP-сервера игры | `http://127.0.0.1:8080` |
 | `--name` | Имя игрока для регистрации | `StudentBot` |
 | `--config` | Путь к JSON-файлу конфигурации | `config.json` |
 | `--strategy` | Используемая реализация стратегии | `Simple` |
@@ -180,25 +180,32 @@ dotnet run -- --config config.json
 
 | Ключ | Тип | Описание | По умолчанию |
 |------|-----|----------|--------------|
-| `ServerUrl` | string | Базовый URL игрового сервера | `http://localhost:8080` |
+| `ServerUrl` | string | Базовый URL игрового сервера | `http://127.0.0.1:8080` |
 | `PlayerName` | string | Отображаемое имя вашего бота | `StudentBot` |
 | `HttpTimeoutSeconds` | int | Таймаут HTTP-запроса в секундах | `10` |
 | `MaxRetries` | int | Максимум переподключений WebSocket перед завершением | `10` |
 | `LogsDir` | string | Каталог для `LogsDir/PlayerName.log`; пусто — только консоль | `""` |
 | `Strategy` | string | Используемая стратегия (`Simple`) | `Simple` |
 
+В поставляемом `config.json` значение `ServerUrl` — `http://127.0.0.1:8080`,
+а не `http://localhost:8080`: в некоторых окружениях (например, WSL2 с пробросом
+localhost) `localhost` резолвится сначала в `::1`, и попытка соединения зависает
+вместо отката на IPv4. Встроенное значение по умолчанию — тоже
+`http://127.0.0.1:8080`.
+
 Примечание: уровня логирования в C#-клиенте нет — все сообщения пишутся в консоль и в файл журнала.
 
 Файл конфигурации необязателен: если путь из `--config` не существует, клиент
 остаётся на значениях по умолчанию из таблицы и пишет строку `[CONFIG] Warning`
-в журнал (audit #187).
+в журнал. Файл, который не является корректным JSON, — ошибка запуска:
+`[CONFIG] Error loading config: ...` в stderr и код выхода 1, как в Go-клиенте.
 
 Относительный путь из `--config` разрешается относительно текущего каталога —
 того же, что у Go и Python-клиентов. Путь разрешается один раз, поэтому
 применённые настройки и предупреждение о ненайденном файле всегда описывают один
 и тот же файл: раньше JSON-источник искал файл рядом с исполняемым (куда проект
 копирует свою версию `config.json`), а предупреждение — в текущем каталоге, и
-относительный путь применялся молча (audit #231).
+относительный путь применялся молча.
 
 ### Переменные окружения
 
@@ -206,7 +213,7 @@ dotnet run -- --config config.json
 Префикс `Microsoft.Extensions.Configuration` — `TERRITORYWARS_` (одно подчёркивание):
 
 ```bash
-export TERRITORYWARS_SERVERURL="http://localhost:8080"
+export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"
 export TERRITORYWARS_PLAYERNAME="EnvBot"
 ```
 
@@ -379,6 +386,7 @@ twclients/csharp/
 ├── Program.cs                    # Точка входа
 ├── Logger.cs                     # Двойной вывод: консоль + файл журнала
 ├── Config.cs                     # Разрешение настроек (CLI > config/env > defaults)
+├── Wire.cs                       # Два общих JsonSerializerOptions: отправка и приём
 ├── ShutdownSignals.cs            # SIGTERM → та же отмена, что и Ctrl+C
 ├── Api/
 │   ├── GameApiClient.cs          # HTTP-клиент: join / state / leaderboard
@@ -408,6 +416,9 @@ twclients/csharp/
     ├── WebSocketConnectionTests.cs # Дедлайн WS-handshake, endpoint из join (xUnit)
     ├── ActionSerializationTests.cs  # Wire-формат ACTION (xUnit)
     ├── ModelSerializationTests.cs   # Разбор ответов сервера моделями (xUnit)
+    ├── CliArgumentTests.cs          # Неизвестная опция/без значения: usage + exit 1 (xUnit)
+    ├── LoggerTests.cs               # Логгер, деградация недоступного logs_dir (xUnit)
+    ├── ClientProcess.cs             # Хелпер запуска бинарника клиента процессом
     ├── SignalTests.cs            # Корректное завершение по SIGTERM (xUnit)
     ├── ProjectHygieneTests.cs    # В csproj нет неиспользуемых пакетов (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Тестовый проект

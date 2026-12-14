@@ -16,7 +16,7 @@ REM a brand-new wt window ("wt -w new"): that console tab (with the menu) is
 REM created first (tab 0), the server and every client open in further tabs of
 REM the same window, and the SERVER tab (tab 1) is the active one after
 REM startup — the operator sees the game-over prompt there and can press Enter
-REM without switching tabs (audit #168 decision; the Enter-wait behavior
+REM without switching tabs (decision; the Enter-wait behavior
 REM itself is intentional). Inside a terminal tab "wt -w 0" always
 REM addresses the window hosting that tab, which is more reliable than window
 REM names (microsoft/terminal#17799: name lookup can miss and open stray
@@ -53,20 +53,33 @@ set RUN_CSHARP=true
 set RUN_FORCE_START=false
 set RUN_BROWSER=true
 
-REM Parse flags (skip if no arguments)
+REM Parse flags (skip if no arguments). Unknown flags are refused with a
+REM usage line: silently ignoring a typo like --no-bot would start the full
+REM configuration the operator did not ask for (parity with run.sh,
+REM twclients/AGENTS §17.1). FLAG_KNOWN is reset per loop
+REM iteration; delayed expansion is enabled above.
 if "%*" neq "" (
     for %%a in (%*) do (
-        if "%%a"=="--no-go" set RUN_GO=false
-        if "%%a"=="--no-python" set RUN_PYTHON=false
-        if "%%a"=="--no-csharp" set RUN_CSHARP=false
-        if "%%a"=="--no-bots" set RUN_BOTS=false
-        if "%%a"=="--force-start" set RUN_FORCE_START=true
-        if "%%a"=="--no-browser" set RUN_BROWSER=false
+        set "FLAG_KNOWN=false"
+        REM No space before "&": the value would otherwise carry a trailing
+        REM space and break the =="true" comparisons below.
+        if "%%a"=="--no-go"        (set RUN_GO=false&set "FLAG_KNOWN=true")
+        if "%%a"=="--no-python"    (set RUN_PYTHON=false&set "FLAG_KNOWN=true")
+        if "%%a"=="--no-csharp"    (set RUN_CSHARP=false&set "FLAG_KNOWN=true")
+        if "%%a"=="--no-bots"      (set RUN_BOTS=false&set "FLAG_KNOWN=true")
+        if "%%a"=="--force-start"  (set RUN_FORCE_START=true&set "FLAG_KNOWN=true")
+        if "%%a"=="--no-browser"   (set RUN_BROWSER=false&set "FLAG_KNOWN=true")
+        REM Internal: --in-wt marks the instance reopened inside the wt console tab.
+        if "%%a"=="--in-wt"        (set RUN_IN_WT=true&set "FLAG_KNOWN=true")
+        if "!FLAG_KNOWN!"=="false" (
+            echo Unknown option: %%a
+            REM Closing parens are escaped: an unescaped ")" would end the
+            REM enclosing if/for block here.
+            echo Usage: run.cmd [--no-go^] [--no-python^] [--no-csharp^] [--no-bots^] [--force-start^] [--no-browser^]
+            exit /b 1
+        )
     )
 )
-
-REM Internal: --in-wt marks the instance reopened inside the wt console tab.
-for %%a in (%*) do if "%%a"=="--in-wt" set RUN_IN_WT=true
 
 REM Windows Terminal detection: when wt exists the script reopens itself in
 REM its tab (see relaunch below); otherwise each process gets its own window.
@@ -82,7 +95,8 @@ if "!USE_WT!"=="false" if exist "%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe" (
 if "!USE_WT!"=="false" echo NOTE: Windows Terminal wt not found - processes will open in separate console windows.
 
 REM Refuse to run if a server from a previous session is still listening:
-REM the Go server ignores SIGINT/SIGTERM, so closing its window's Ctrl+C won't stop it.
+REM its own console window is interactive, so the server ignores Ctrl+C and
+REM SIGINT by design (twserver/AGENTS §5.5) - taskkill is the way out.
 curl -s -m 2 http://localhost:8080/health >nul 2>&1 && (
     echo ERROR: a server is already listening on :8080 [likely from a previous run].
     echo Stop it first:  taskkill /f /im twserver.exe
@@ -96,7 +110,9 @@ REM window, so all its later "wt -w 0" calls address exactly this window.
 if not defined RUN_IN_WT (
     if "!USE_WT!"=="true" (
         echo Reopening in a Windows Terminal window...
-        "%WT%" -w new new-tab --title "TW Console" -d "%SCRIPT_DIR%" cmd /k call "%~f0" --in-wt
+        REM %* must be carried over: dropping it silently lost every user
+        REM flag (--no-bots, --force-start, ...) in the reopened instance
+        "%WT%" -w new new-tab --title "TW Console" -d "%SCRIPT_DIR%" cmd /k call "%~f0" --in-wt %*
         exit /b 0
     )
 )
@@ -127,7 +143,7 @@ if "%RUN_CSHARP%"=="true" (
     )
 )
 
-REM Launch guard (audit #169, parity with run.sh): never start a stale or
+REM Launch guard (parity with run.sh): never start a stale or
 REM missing published DLL - without it the C# clients are skipped even if
 REM the build step above somehow passed.
 if "%RUN_CSHARP%"=="true" if not exist "%CLIENTS_DIR%\csharp\bin\Release\net10.0\publish\TerritoryWars.Client.dll" (
@@ -142,22 +158,25 @@ if "%RUN_BOTS%"=="true" (
     echo Server started [bots enabled]
 ) else (
     REM Config next to the server's own config.json: relative paths inside it
-    REM (results_dir, default "results") resolve against the config file's
-    REM directory, so results land in %SERVER_DIR%\results for both paths.
+    REM (results_dir, default "results"; logs_dir) resolve against the config
+    REM file's directory, so results land in %SERVER_DIR%\results for both
+    REM paths. logs_dir is required: without it the server logs only to
+    REM stdout, which is redirected away, and the startup-fail hint below
+    REM would point at a log that never exists.
     set "SERVER_CONFIG=%SERVER_DIR%\server_nobots.json"
-    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots_enabled": false } > "!SERVER_CONFIG!"
+    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "logs_dir": "logs", "bots_enabled": false } > "!SERVER_CONFIG!"
     echo Server started [no bots -- clients play]
 )
 if "!USE_WT!"=="true" (
     REM Server tab becomes the active tab: -w 0 is the window hosting this
     REM console tab, the server tab is created as tab 1, and focus-tab -t 1
-    REM keeps it active (audit #168 decision).
+    REM keeps it active.
     "%WT%" -w 0 new-tab --title "TW Server" --startingDirectory "%SERVER_DIR%" cmd /c bin\twserver.exe -config "!SERVER_CONFIG!" ; focus-tab -t 1
 ) else (
     start "TW Server" /D "%SERVER_DIR%" "%SERVER_BIN%" -config "!SERVER_CONFIG!"
 )
 
-REM Server liveness guard (parity with run.sh, audit #194): the detached
+REM Server liveness guard (parity with run.sh): the detached
 REM start hides an immediate startup failure, so the operator would sit in
 REM the menu waiting for a server that is already gone. cmd cannot own the
 REM PID of a start/wt child, so the guard matches the image name - coarse on
@@ -169,7 +188,7 @@ tasklist /FI "IMAGENAME eq twserver.exe" 2>nul | find /i "twserver.exe" >nul || 
 )
 
 REM Wait for server. 10 attempts x 1s is the same 10s budget as run.sh
-REM (20 x sleep 0.5), audit #194.
+REM (20 x sleep 0.5).
 echo Waiting for server to be ready...
 for /l %%i in (1,1,10) do (
     curl -s -m 2 http://localhost:8080/health >nul 2>&1 && goto :server_ready
@@ -184,9 +203,20 @@ REM Open the viewer in the default browser once the server answers.
 if "%RUN_BROWSER%"=="true" start "" http://localhost:8080
 
 :start_clients
+REM uv guard (parity with run.sh): without uv every Python
+REM client window or tab dies instantly, so skip them with a message
+REM instead of pretending they started. Runs before the wt branch because
+REM both launch paths use uv.
+if "%RUN_PYTHON%"=="true" (
+    where uv >nul 2>&1 || (
+        echo === Skipping Python clients [uv not found] ===
+        set RUN_PYTHON=false
+    )
+)
+
 REM In wt mode all client tabs are created in ONE wt call ending with
 REM "focus-tab -t 1": client tabs appear in the background and the server
-REM tab (tab 1, created above) stays active (audit #168 decision).
+REM tab (tab 1, created above) stays active (decision).
 if "!USE_WT!"=="true" goto :start_clients_wt
 
 REM Start Go clients
@@ -264,9 +294,13 @@ REM item 1, exactly like run.sh.
 echo.
 echo === All processes started ===
 echo Server:        started
-echo Go clients:    %NUM_GO% instances
-echo Python clients: %NUM_PYTHON% instances
-echo C# clients:    %NUM_CSHARP% instances
+REM Only report what actually started: --no-* flags, the uv guard and the
+REM C# build failure all set RUN_* to false, and unconditional lines here
+REM promised instances that never launched (parity with run.sh
+REM which prints one line per non-empty PID list).
+if "%RUN_GO%"=="true"     (echo Go clients:    %NUM_GO% instances)
+if "%RUN_PYTHON%"=="true" (echo Python clients: %NUM_PYTHON% instances)
+if "%RUN_CSHARP%"=="true" (echo C# clients:    %NUM_CSHARP% instances)
 if "%RUN_BOTS%"=="true" (echo Bots:          server fills the remaining slots) else (echo Bots:          disabled --no-bots)
 echo.
 echo Viewer: http://localhost:8080/viewer
@@ -323,7 +357,7 @@ goto :console_loop
 :cmd_state
 REM /api/v1/state needs a player Bearer token; the viewer snapshot is
 REM the auth-free read-only view of the same board. Pretty-printed like
-REM run.sh (audit #194): json.tool when a Python launcher is available,
+REM run.sh: json.tool when a Python launcher is available
 REM raw JSON otherwise - the same fallback run.sh has for python3.
 curl -s -m 10 !SERVER_URL!/api/v1/viewer/state | py -3 -m json.tool 2>nul || curl -s -m 10 !SERVER_URL!/api/v1/viewer/state
 goto :console_loop
@@ -335,8 +369,9 @@ goto :console_loop
 :cmd_quit
 echo Stopping all processes...
 curl -s -m 5 -X POST http://localhost:8080/api/v1/stop >nul 2>&1
-REM Kill the server and all clients we launched. The server ignores SIGTERM
-REM by design and in wt mode we do not own their PIDs, so match command lines.
+REM Kill the server and all clients we launched. Windows has no graceful
+REM signal for the server (its console window is interactive) and in wt mode
+REM we do not own their PIDs, so match command lines.
 REM Patterns contain regex escapes so this PowerShell line cannot match itself.
 powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'bin\\twserver\.exe|twclient\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 echo All processes stopped.

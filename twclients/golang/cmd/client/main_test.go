@@ -64,7 +64,7 @@ func writeConfig(t *testing.T, strategy string) string {
 	return path
 }
 
-// TestRunExitsZeroOnCancellation (audit #129): Ctrl+C is the documented
+// TestRunExitsZeroOnCancellation: Ctrl+C is the documented
 // way to stop the client (signalContext), and Run reports it as
 // context.Canceled. The old main logged it as "game loop error" and
 // os.Exit(1)-ed, while the Python client prints "Interrupted by user"
@@ -109,7 +109,7 @@ func TestRunExitsOneOnJoinFailure(t *testing.T) {
 	}
 }
 
-// TestRunExitsOneOnFatalRejoin (audit #206): a re-join the server will never
+// TestRunExitsOneOnFatalRejoin: a re-join the server will never
 // accept ("already registered", §13.2) is a real failure, not the graceful
 // stop of §13.1.5/§13.4 — all three clients must report it with exit code 1.
 // The mock drops the WebSocket right after the handshake, so the loop reaches
@@ -173,14 +173,34 @@ func TestRunExitsOneOnFatalRejoin(t *testing.T) {
 	}
 }
 
-// TestRunExitsOneOnUnknownStrategy (audit #94 parity): a configuration
+// TestRunExitsOneOnUnknownStrategy (parity): a configuration
 // error exits 1 even though the join succeeded.
+// TestRunExitsOneOnUnknownStrategy (#324): an unknown strategy name is a
+// configuration error — exit 1 — and it must be caught before the join:
+// registration cannot be rolled back, so joining first would burn the
+// player name and every later run would hit a fatal 409 "already
+// registered" until the match is restarted (C# validates first too). The
+// mock counts join calls; none may happen.
 func TestRunExitsOneOnUnknownStrategy(t *testing.T) {
-	srv := mockGameServer(t, http.StatusCreated)
+	var joins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/join":
+			joins.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"player_id":"p1","token":"t1","websocket_url":"/ws"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
 
 	code := run(context.Background(), []string{"--config", writeConfig(t, "bogus"), "--server", srv.URL})
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1 for an unknown strategy", code)
+	}
+	if got := joins.Load(); got != 0 {
+		t.Errorf("join calls = %d, want 0: strategy validation must precede registration (#324)", got)
 	}
 }
 
@@ -196,7 +216,7 @@ func TestRunExitsOneOnMalformedConfig(t *testing.T) {
 	}
 }
 
-// TestRunMissingConfigUsesDefaultsAndSaysSo (audit #187): config.Load falls
+// TestRunMissingConfigUsesDefaultsAndSaysSo: config.Load falls
 // back to the defaults for an absent file (as the C# client does), but said
 // nothing — an operator who typed --config wron.json silently got the
 // default server, name and timeouts. The client must keep running and say
@@ -229,7 +249,7 @@ func TestRunMissingConfigUsesDefaultsAndSaysSo(t *testing.T) {
 	}
 }
 
-// TestSetupLoggerLevelParity (audit #147, AGENTS §11): the shared log_level
+// TestSetupLoggerLevelParity (AGENTS §11): the shared log_level
 // key must accept the same values in Go and Python — DEBUG, INFO, WARN,
 // WARNING, ERROR. The old setupLogger knew only DEBUG/WARN/ERROR, so the
 // Python value "WARNING" silently became INFO; unknown values now also say
@@ -280,5 +300,47 @@ func TestSetupLoggerLevelParity(t *testing.T) {
 				t.Errorf("log_level %q: unknown value must warn in the log instead of silently using INFO:\n%s", tc.level, text)
 			}
 		})
+	}
+}
+
+// TestSetupLoggerUnwritableLogPath (AGENTS §12.1): an unreachable log path
+// must degrade to console-only — a warning on stderr and a working logger —
+// not abort the client. Python and C# copy this wording and behaviour; the
+// failure path had no pin anywhere.
+func TestSetupLoggerUnwritableLogPath(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(blocked, "bot.log") // parent is a regular file
+
+	// setupLogger warns through os.Stderr (fmt.Fprintf reads the variable
+	// at call time), so a temp file captures the warnings.
+	stderrFile, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	os.Stderr = stderrFile
+	logger := setupLogger("INFO", logFile)
+	os.Stderr = oldStderr
+	defer stderrFile.Close()
+
+	if logger == nil {
+		t.Fatal("setupLogger must return a working logger even without the file handler")
+	}
+	warning, err := os.ReadFile(stderrFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"cannot create log directory", "cannot open log file"} {
+		if !strings.Contains(string(warning), want) {
+			t.Errorf("stderr must contain %q, got %q", want, string(warning))
+		}
+	}
+	// Stat under a regular file answers ENOTDIR, not ENOENT — any error
+	// means there is no log file there.
+	if _, err := os.Stat(logFile); err == nil {
+		t.Error("no log file may be created under a non-directory parent")
 	}
 }

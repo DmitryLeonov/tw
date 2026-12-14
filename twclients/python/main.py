@@ -17,7 +17,7 @@ import logging
 import signal
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Sequence
 
 from client.api import GameApiClient
 from client.game_loop import FatalRejoinError, GameLoop
@@ -33,7 +33,7 @@ def _sigterm_as_keyboard_interrupt(signum, frame):
     twclients/AGENTS §13.1.7 pins SIGTERM as a documented stop with exit
     code 0 (run.sh stops clients with `kill` = SIGTERM). The default
     disposition killed the process with status 143 and no cleanup
-    (audit #139). Raising KeyboardInterrupt here unwinds the running
+    Raising KeyboardInterrupt here unwinds the running
     coroutine; main() catches it and exits 0 like for Ctrl+C.
     """
     raise KeyboardInterrupt
@@ -47,17 +47,30 @@ def load_config(path: str) -> Dict[str, Any]:
     DefaultConfig() and C# adds the JSON source with optional: true.
     Python raised FileNotFoundError, so a mistyped --config path killed the
     process with a traceback before the log file was even opened
-    (audit #187).
+
     """
     config_path = Path(path)
     if not config_path.exists():
         logger.warning("config file %s not found — using defaults", path)
         return {}
-    with open(config_path, "r") as f:
-        return json.load(f) or {}
+    # Битый или не-объектный JSON ронял процесс с трейсбеком
+    # (JSONDecodeError у обрезанного файла, TypeError у `[1, 2, 3]` в
+    # config.update). Go при ошибке разбора печатает «Error loading config»
+    # и выходит с кодом 1, C# делает то же; Python осознанно продолжает на
+    # значениях по умолчанию с предупреждением — ниже этот фолбэк.
+    try:
+        with open(config_path, "r") as f:
+            file_config = json.load(f)
+    except (OSError, ValueError, TypeError):
+        logger.warning("config file %s is not valid JSON — using defaults", path)
+        return {}
+    if not isinstance(file_config, dict):
+        logger.warning("config file %s must contain a JSON object — using defaults", path)
+        return {}
+    return file_config or {}
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
         description="Territory Wars Python Client",
@@ -84,21 +97,29 @@ examples:
     parser.add_argument(
         "--config",
         type=str,
-        default=None,
-        help="Path to JSON config file.",
+        # Go и C# без флага читают ./config.json (дефолт флага
+        # `--config` у Go, optional-источник JSON у C#). У Python дефолта не
+        # было, и тот же каталог с config.json давал в двух клиентах настройки
+        # из файла, а в третьем — значения по умолчанию (§11.4).
+        default="config.json",
+        help="Path to JSON config file (default: config.json).",
     )
     parser.add_argument(
         "--log-level",
         type=str,
         default=None,
-        choices=["DEBUG", "INFO", "WARN", "WARNING", "ERROR"],
-        help="Logging level. Overrides config.",
+        # Choices= отклонял «debug» с кодом выхода 2 ещё до
+        # setup_logging, тогда как Go принимает любой регистр, а §11 для
+        # недопустимого значения закрепляет откат на INFO с предупреждением —
+        # именно его и реализует setup_logging. Ограничение остаётся только
+        # в help.
+        help="Logging level: DEBUG, INFO, WARN, WARNING, ERROR. Overrides config.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def _positive_number(key: str, value: Any, default: float, integer: bool = False) -> float:
-    """Keep only usable numbers from the config file (§11.4, audit #211).
+    """Keep only usable numbers from the config file (§11.4).
 
     Go's config.Load replaces `<= 0` with the default and C#'s ConfigLoader
     uses ParsePositiveInt, so a malformed or non-positive number falls back
@@ -121,7 +142,7 @@ def _positive_number(key: str, value: Any, default: float, integer: bool = False
 def build_config(args: argparse.Namespace) -> Dict[str, Any]:
     """Merge CLI args with config file defaults."""
     defaults: Dict[str, Any] = {
-        "server": "http://localhost:8080",
+        "server": "http://127.0.0.1:8080",
         "player_name": "StudentBot",
         "http_timeout": 10,
         "log_level": "INFO",
@@ -134,6 +155,15 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
     if args.config:
         file_config = load_config(args.config)
         config.update(file_config)
+
+    # Empty strings from the file fall back to the defaults: Go's
+    # config.Load "applies defaults for empty fields" and C# matches since
+    # the same fix — a bare "strategy": "" used to exit 1 and a bare
+    # "player_name": "" registered an empty name (409), while Go just
+    # played simple (#325).
+    for key, default_value in defaults.items():
+        if isinstance(default_value, str) and config.get(key) == "":
+            config[key] = default_value
 
     if args.server:
         config["server"] = args.server
@@ -154,7 +184,7 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 # Accepted log_level values — the shared log_level key must mean the same
-# thing in the Go and Python clients (twclients/AGENTS §11, audit #147).
+# thing in the Go and Python clients (twclients/AGENTS §11).
 # WARN is accepted as an alias of WARNING (the Go/slog name); anything
 # else falls back to INFO with a warning instead of the old getattr()
 # lookup that silently accepted CRITICAL/NOTSET and silently swallowed
@@ -176,10 +206,15 @@ def setup_logging(level: str, log_file: str = "") -> None:
     # basicConfig must run BEFORE adding the file handler: it is a no-op
     # when the root logger already has handlers, so calling it afterwards
     # left stdout logging unconfigured (no console output at all).
+    # stream=sys.stdout: the default stream is stderr, while AGENTS §12
+    # requires all three clients to duplicate their output to stdout plus
+    # the log file — Go writes through io.MultiWriter(os.Stdout, file), C#
+    # through Console.WriteLine.
     logging.basicConfig(
         level=numeric_level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
+        stream=sys.stdout,
     )
 
     if normalized not in _LOG_LEVELS:
@@ -189,19 +224,48 @@ def setup_logging(level: str, log_file: str = "") -> None:
 
     if log_file:
         from pathlib import Path
-        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_file)
-        file_handler.setLevel(numeric_level)
-        file_handler.setFormatter(logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-            datefmt="%H:%M:%S",
-        ))
-        # Also add file handler to root logger
-        logging.getLogger().addHandler(file_handler)
+        # An unreachable log path must not kill the client: the Go client
+        # warns and keeps running console-only (AGENTS §12.1). mkdir and
+        # FileHandler used to raise before the first log line — a traceback
+        # for what is really a degraded logging setup.
+        # Written straight to stderr rather than through the logger: the
+        # logger now writes to stdout (§12), and these warnings are the
+        # documented exception — Go prints them with
+        # fmt.Fprintf(os.Stderr, "Warning: cannot ...").
+        def warn(message: str, *args: object) -> None:
+            print(f"Warning: {message % args}", file=sys.stderr)
+
+        try:
+            Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            warn("cannot create log directory %s: %s", Path(log_file).parent, exc)
+        try:
+            file_handler = logging.FileHandler(log_file)
+        except OSError as exc:
+            warn("cannot open log file %s: %s", log_file, exc)
+        else:
+            file_handler.setLevel(numeric_level)
+            file_handler.setFormatter(logging.Formatter(
+                "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                datefmt="%H:%M:%S",
+            ))
+            # Also add file handler to root logger
+            logging.getLogger().addHandler(file_handler)
 
 
 async def run_game(server_url: str, player_name: str, http_timeout: float, strategy_name: str, max_retries: int = 10) -> int:
     """Register and run the async game loop."""
+    # Build strategy BEFORE registering. An unknown name is a configuration
+    # error — exit 1 — and it must be caught before the join: registration
+    # cannot be rolled back, so joining first would burn the player name
+    # and every later run would hit a fatal 409 "already registered" until
+    # the match is restarted (C# validates first too, #324).
+    try:
+        strategy = build_strategy(strategy_name)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return 1
+
     # Register
     try:
         join: JoinResponse = GameApiClient.register(
@@ -214,7 +278,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
         return 1
 
     # Create API client (the join response carries the WebSocket path —
-    # the client must use it, not a hardcoded one, audit #88).
+    # the client must use it, not a hardcoded one).
     api_client = GameApiClient(
         base_url=server_url,
         token=join.token,
@@ -223,20 +287,11 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
         websocket_url=join.websocket_url,
     )
 
-    # Build strategy — the API client exists already, so it must be
-    # closed on this error path too (audit #88).
-    try:
-        strategy = build_strategy(strategy_name)
-    except ValueError as exc:
-        logger.error("%s", exc)
-        await api_client.close()
-        return 1
-
     # Run game loop. The KeyboardInterrupt branch only fires when the
     # signal lands while a synchronous call is running (the HTTP client is
     # sync — §19.9); when it lands during an await, asyncio.run cancels the
     # task instead and re-raises the signal itself — main() catches that
-    # half (audit #137).
+    # half.
     loop = GameLoop(api_client=api_client, strategy=strategy, max_retries=max_retries)
     try:
         await loop.run()
@@ -245,7 +300,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
     except FatalRejoinError as exc:
         # §13.2: the server refused a re-join with a verdict it will not lift.
         # Exit code 1, like the Go client's errFatalJoin and the C#
-        # GameOutcome.Fatal (§13.1.7, audit #206). Logged without a traceback:
+        # GameOutcome.Fatal (§13.1.7). Logged without a traceback:
         # the server's own message is the diagnosis.
         logger.error("Join rejected by the server, stopping: %s", exc)
         return 1
@@ -276,11 +331,11 @@ def main() -> int:
     strategy_name = config.get("strategy", "simple")
     max_retries = config.get("max_retries", 10)
 
-    # SIGTERM parity (twclients/AGENTS §13.1.7, audit #139): see
+    # SIGTERM parity (twclients/AGENTS §13.1.7): see
     # _sigterm_as_keyboard_interrupt.
     signal.signal(signal.SIGTERM, _sigterm_as_keyboard_interrupt)
 
-    # Ctrl+C parity (twclients/AGENTS §13.1.7, audit #137): when the signal
+    # Ctrl+C parity (twclients/AGENTS §13.1.7): when the signal
     # lands during an await, asyncio.run cancels the coroutine — the loop
     # body sees CancelledError, not KeyboardInterrupt — and runners.py then
     # re-raises KeyboardInterrupt itself. Without this handler the process

@@ -10,7 +10,6 @@ import (
 // to the shape the server actually emits (twserver types.go: nested
 // "action" object + "turn"). The old model used a flat "action_type"
 // tag that matched no server field, so the action was never populated
-// (audit #55).
 func TestResultJSONMatchesServerContract(t *testing.T) {
 	data := `{"turn":3,"player_id":"p01","action":{"type":"attack","target":{"x":5,"y":6}},"accepted":false,"reason":"not enough energy"}`
 
@@ -63,7 +62,7 @@ func TestEventResultsDeserialization(t *testing.T) {
 // payload the server actually emits (twserver internal/game/types.go):
 // snake_case keys and tolerance for the server-only convenience fields
 // expand_targets/attack_targets/fortify_targets, which no client models
-// (audit note X2 — clients deliberately ignore them). Closes audit G9:
+// (clients deliberately ignore them). Closes:
 // twclients/AGENTS §14 requires JSON deserialization coverage in every
 // client, and the Go models had none.
 func TestObservationMatchesServerContract(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// TestConcurrentStopAndShutdownSaveResultsOnce (audit #111): SaveResultsOnStop
+// TestConcurrentStopAndShutdownSaveResultsOnce: SaveResultsOnStop
 // checked resultsSaved and set it in two separate rm.mu critical sections with
 // PrintResults (real file IO) in between, so a POST /api/v1/stop racing with a
 // console quit (Server.Shutdown) both saw "not saved yet" and wrote the same
@@ -52,7 +52,7 @@ func TestConcurrentStopAndShutdownSaveResultsOnce(t *testing.T) {
 	}
 }
 
-// TestStopSaveRetriesAfterWriteFailure (audit #111): the "this match is
+// TestStopSaveRetriesAfterWriteFailure: the "this match is
 // already saved" claim is only kept when the record actually reached the
 // disk. The old code raised the flag without looking at the result of the
 // write, so a failed write dropped the match from results/ permanently.
@@ -92,7 +92,7 @@ func TestStopSaveRetriesAfterWriteFailure(t *testing.T) {
 	}
 }
 
-// TestResultsCommandMidMatchLeavesRecordToEnd (audit #181): the console
+// TestResultsCommandMidMatchLeavesRecordToEnd: the console
 // "results" command shares the save path with the game over/stop saves, and
 // the "this match is already recorded" flag is match-scoped. Pressing
 // "results" while the match was still running wrote a partial table and

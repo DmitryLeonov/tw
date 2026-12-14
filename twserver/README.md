@@ -26,7 +26,7 @@ Environment variables override config.json values:
 `TURN_DELAY_SECONDS` overrides `turn_delay` from `config.json` (it is an integer
 number of seconds; values ≤ 0 or unparsable fall back to the 15 s default). The
 variable used to be called `TURN_TIMEOUT_SECONDS` and that name is not read any
-more — `turn_delay` is the turn period, not a wait ceiling (audit #200). Without
+more — `turn_delay` is the turn period, not a wait ceiling. Without
 a config file the default is 15 seconds. A turn lasts exactly `turn_delay`: the
 server resolves it when that window expires, not when the last player submits an
 action, so a match lasts `max_turns × turn_delay` whatever the clients do.
@@ -154,7 +154,12 @@ match is fully restarted (`stop`): re-registering under it gets a fatal `409`.
 
 When `bots_enabled` is true, `POST /api/v1/start` registers bots to fill the free
 slots (`max_players − registered clients`). Bots are created with rotating
-strategies and unique seeds (base=42). Bots never start on server startup.
+strategies and unique seeds (base=42). Bots never start on server startup —
+the agent list is rebuilt on every match start, so each match begins with
+fresh RNG streams. Board size is clamped by the engine: `width`/`height`
+outside 10…100 are corrected to the bound (the full board travels over
+WebSocket as one frame, and 100×100 keeps that frame inside every client's
+read limit).
 
 ```json
 {
@@ -198,7 +203,8 @@ WebSocket handler ──► SubmitAction(actionCh) ──► run() event loop
 
 **Event-loop architecture:** One `run()` goroutine serialises all action processing and
 round resolution. All WS handlers write actions into one bounded inbound queue
-(capacity 256) instead of calling the engine directly; every action is stamped with
+(capacity at least 256, sized to the roster: maxPending × max_players) instead
+of calling the engine directly; every action is stamped with
 the player's connection generation and stale-generation actions are dropped. A
 per-player cap on unprocessed actions keeps one flooding client from delaying
 everyone else. This prevents data races and eliminates double-resolution bugs.
@@ -237,7 +243,11 @@ reconnect and receive the current observation.
 
 ### Graceful shutdown
 
-The server ignores `SIGINT` and `SIGTERM` to survive harness process-group kills.
+While the console is interactive, the server ignores `SIGINT` and `SIGTERM`
+to survive harness process-group kills. Once the console has seen stdin EOF
+(a headless start: `nohup`, stdin from `/dev/null`), the same two signals
+run the console `quit` sequence — stop the game and record the results,
+drain HTTP, close the log file, exit. `SIGQUIT`/`SIGKILL` remain hard kills.
 
 ## Testing
 

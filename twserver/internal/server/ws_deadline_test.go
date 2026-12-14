@@ -14,7 +14,7 @@ import (
 // and then stays silent must be closed by the server via the read deadline.
 // Previously the read deadline was only armed from the pong handler, so the
 // first ping (25 s) had to land first — and if that ping write stalled (no
-// write deadline), the reader/writer goroutines lived forever (audit #36).
+// write deadline), the reader/writer goroutines lived forever.
 func TestWS_SilentClientDropped(t *testing.T) {
 	// Shorten the liveness windows for the test.
 	oldPong, oldPing := wsPongWait, wsPingPeriod

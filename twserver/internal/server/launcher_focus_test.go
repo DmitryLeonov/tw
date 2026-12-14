@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestRunCmd_WTServerTabActiveOnStartup (audit #168 decision): in wt mode
+// TestRunCmd_WTServerTabActiveOnStartup (decision): in wt mode
 // run.cmd creates the console tab (tab 0), then the server tab, then the
 // client tabs. After startup the ACTIVE tab must be the server tab (tab 1)
 // so the operator sees the game-over prompt and can press Enter without
@@ -75,10 +75,10 @@ func TestRunCmd_WTServerTabActiveOnStartup(t *testing.T) {
 
 // TestRunCmd_EveryLineIsCmdSyntax: a comment continuation line that lost its
 // REM prefix is parsed by cmd as a command. Two such lines were shipped:
-// inside the server-tab block "keeps it active (audit #168 decision)." made
-// cmd abort with ". was unexpected at this time." (regression of #168), and
-// "item 1, exactly like run.sh." printed "item is not recognized..." (#170,
-// present since bfdca23d). Every non-empty run.cmd line must start with a
+// inside the server-tab block "keeps it active." made
+// cmd abort with ". was unexpected at this time." (a regression), and
+// "item 1, exactly like run.sh." printed "item is not recognized..."
+// (present since bfdca23d). Every non-empty run.cmd line must start with a
 // recognized cmd construct, a label, a block parenthesis, or a quoted
 // executable.
 func TestRunCmd_EveryLineIsCmdSyntax(t *testing.T) {

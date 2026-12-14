@@ -1,12 +1,66 @@
 package server
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"twserver/internal/game"
 )
+
+// TestActionQueue_CapacityCoversFairnessBound: the shared inbound queue must
+// be able to hold every participant's full per-player fairness cap at once.
+// With the old hardcoded 256 and a legal max_players=40 (8×40=320 > 256),
+// the 257th submission parked its sender while the loop was not draining the
+// queue — a paused match or the pre-start window — and a WS reader parked in
+// SubmitAction stops refreshing its pong deadline and gets dropped mid-match.
+func TestActionQueue_CapacityCoversFairnessBound(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 40,
+		MaxTurns:   100,
+		TurnDelay:  time.Second,
+		Width:      40,
+		Height:     40,
+	})
+	rm := NewRoundManager(engine, make(chan struct{}))
+	defer rm.Stop()
+
+	if want := defaultMaxPendingActions * 40; cap(rm.actionCh) < want {
+		t.Fatalf("actionCh capacity %d, want at least %d (max_players × per-player cap)", cap(rm.actionCh), want)
+	}
+
+	ids := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		p, err := engine.Join(fmt.Sprintf("P%02d", i))
+		if err != nil {
+			t.Fatalf("join %d: %v", i, err)
+		}
+		rm.Connect(p.ID)
+		ids = append(ids, p.ID)
+	}
+
+	// gameStarted is never closed, so the loop never drains the queue —
+	// the same consumer-less state a pause produces. Every player submits
+	// exactly its fairness cap; none may block.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, id := range ids {
+			for j := 0; j < defaultMaxPendingActions; j++ {
+				rm.SubmitAction(id, game.ActionMessage{
+					Type:    "ACTION",
+					Actions: []game.Action{{Type: "pass"}},
+				})
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("submissions blocked: the queue cannot hold the fairness bound of the roster")
+	}
+}
 
 func newTestRoundManager(t *testing.T) (*RoundManager, *game.Engine) {
 	t.Helper()
@@ -108,11 +162,11 @@ func TestDisconnect_StaleGenerationIgnored(t *testing.T) {
 	}
 }
 
-// TestDisconnect_ReturnsWhetherGenerationWasCurrent (audit #150): the
+// TestDisconnect_ReturnsWhetherGenerationWasCurrent: the
 // bool return lets the WS handler fence its deferred SetConnected(false)
 // on the same generation check as Disconnect — true only while the
 // caller still owns the player's connection, false once a reconnect has
-// superseded it. Audit #165 refined the already-closed sub-case: an
+// superseded it. refined the already-closed sub-case: an
 // entry closed by the server (cleanupAll, enqueue overflow) still
 // belongs to its own handler, so Disconnect keeps returning true for it
 // and the handler clears the connected flag.
@@ -137,7 +191,7 @@ func TestDisconnect_ReturnsWhetherGenerationWasCurrent(t *testing.T) {
 	}
 }
 
-// TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent (audit #165):
+// TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent:
 // both server-initiated teardown paths — cleanupAll (natural game over,
 // StopGame, run() exit) and the outbound-queue overflow disconnect
 // (twserver/AGENTS §16.6) — close the entry before the WS handler's
@@ -164,14 +218,14 @@ func TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent(t *testing.T) {
 		t.Error("Disconnect after an overflow disconnect must return true (audit #165)")
 	}
 
-	// The #150 fence must survive both: a reconnect supersedes the handler.
+	// The fence must survive both: a reconnect supersedes the handler.
 	_, gen3 := rm.Connect("p03")
 	if rm.Disconnect("p03", gen3-1) {
 		t.Error("Disconnect for a superseded generation must stay false after a teardown (audit #150)")
 	}
 }
 
-// TestConnect_GenerationIsAtomicWithRegistration (audit #38): the WS
+// TestConnect_GenerationIsAtomicWithRegistration: the WS
 // handler used to read the generation back in a second call after Connect.
 // A concurrent reconnect between the two calls handed the old handler the
 // NEW connection's generation, and its deferred Disconnect then evicted
@@ -210,7 +264,7 @@ func TestConnect_GenerationIsAtomicWithRegistration(t *testing.T) {
 	_ = outbound1
 }
 
-// TestDropConnection_FencesHandlerCleanup (audit #237): the operator's
+// TestDropConnection_FencesHandlerCleanup: the operator's
 // removal endpoint closes a connection without holding the generation the
 // WS handler captured at Connect, so it fences rm.gen instead. The handler's
 // deferred cleanup must then find no entry — DisconnectAndForget and
@@ -248,7 +302,7 @@ func TestDropConnection_FencesHandlerCleanup(t *testing.T) {
 	if rm.DisconnectAndForget("p01", gen) {
 		t.Error("DisconnectAndForget after DropConnection must stay false")
 	}
-	// Disconnect keeps its audit #165 semantics: a server-deleted entry is
+	// Disconnect keeps its semantics: a server-deleted entry is
 	// still owned by its generation (the handler may clear the engine
 	// connected flag), only a superseded handler gets false.
 	if !rm.Disconnect("p01", gen) {
@@ -307,7 +361,7 @@ func TestSubmitAction_SendsEvent(t *testing.T) {
 func TestSubmitAction_GameOver(t *testing.T) {
 	// The turn resolves when its deadline expires, not when both players
 	// have submitted, so TurnDelay stays far below the collectors' idle
-	// window below (audit #200).
+	// window below.
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
 		MaxTurns:   1,
@@ -595,7 +649,7 @@ func TestShutdown_StopsEventLoop(t *testing.T) {
 
 // TestEnqueue_FullQueue: when a client's outbound queue is full, enqueue
 // must disconnect it — close the channel, stop delivering, and fence the
-// generation so a reconnect cannot inherit this connection's slot (audit #35).
+// generation so a reconnect cannot inherit this connection's slot.
 func TestEnqueue_FullQueue(t *testing.T) {
 	// Open gameStarted channel: the run loop stays parked before the main
 	// loop, so no turn events interfere while the queue is filled.
@@ -714,10 +768,10 @@ func TestRun_DropsStaleGenerationAction(t *testing.T) {
 	engine.Join("Alice") // player p01 in the engine
 
 	// First connection becomes stale after the second register.
-	_, staleGen := rm.register("p01", false)
+	_, staleGen, _ := rm.register("p01", false)
 	// register returns the outbound channel and its generation; the
 	// second call supersedes the first.
-	current, curGen := rm.register("p01", false)
+	current, curGen, _ := rm.register("p01", false)
 	if curGen <= staleGen {
 		t.Fatalf("expected generation to increase, got %d -> %d", staleGen, curGen)
 	}
@@ -833,7 +887,7 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 	rm.SetResultsDir(t.TempDir())
 	defer rm.Shutdown()
 
-	outbound, _ := rm.register("p01", false)
+	outbound, _, _ := rm.register("p01", false)
 
 	const overflow = 5
 	for i := 0; i < defaultMaxPendingActions+overflow; i++ {
@@ -856,7 +910,7 @@ func TestSubmitAction_PerPlayerPendingCap(t *testing.T) {
 	}
 }
 
-// --- Pause / Resume turn clock (audit #34) ---
+// --- Pause / Resume turn clock ---
 
 // TestPause_FreezesTurnClock: while paused the pending turn deadline must not
 // fire and must not be carried over into the resumed game — after Resume the
@@ -908,7 +962,7 @@ func TestPause_FreezesTurnClock(t *testing.T) {
 
 // TestPause_QueuedActionsStayValid: an action submitted while paused is
 // processed against the turn that was current when the pause began — the
-// frozen clock keeps that turn open (audit #34).
+// frozen clock keeps that turn open.
 func TestPause_QueuedActionsStayValid(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -938,7 +992,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 	// The queued action must be accepted for turn 0, not rejected as stale.
 	// After Resume the turn still has its deadline to serve, so
 	// TURN_RESOLVED follows ACTION_ACCEPTED once that window expires; the
-	// wait below is bounded well above TurnDelay (audit #200).
+	// wait below is bounded well above TurnDelay.
 	sawAccepted := false
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
@@ -962,7 +1016,7 @@ func TestPause_QueuedActionsStayValid(t *testing.T) {
 
 // TestPause_HeartbeatKeepsClientsAlive: connected clients must keep receiving
 // STILL_ALIVE while the match is paused, otherwise they disconnect on their
-// own liveness timeout (audit #34).
+// own liveness timeout.
 func TestPause_HeartbeatKeepsClientsAlive(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,
@@ -997,7 +1051,7 @@ func TestPause_HeartbeatKeepsClientsAlive(t *testing.T) {
 	t.Fatal("no STILL_ALIVE heartbeat was sent while paused")
 }
 
-// --- Generation fence on disconnect (audit #35) ---
+// --- Generation fence on disconnect ---
 
 // TestDisconnect_GenerationFence: an action that entered actionCh from a
 // connection which then died must never be attributed to the player's next
@@ -1072,7 +1126,7 @@ func TestDisconnect_GenerationFence(t *testing.T) {
 	}
 }
 
-// --- Turn resolution driven by the run loop (audit #78) ---
+// --- Turn resolution driven by the run loop ---
 
 // waitForCond polls cond until it holds or the deadline expires.
 func waitForCond(t *testing.T, d time.Duration, cond func() bool, what string) {
@@ -1230,8 +1284,8 @@ resolveEvents:
 }
 
 // TestMatchStarted_MatchPaused: the read-only lifecycle flags the viewer
-// classifies its Status from (audit #232). They must follow the event loop,
-// not the registration window, and pause must stay match-scoped (audit #82).
+// classifies its Status from. They must follow the event loop
+// not the registration window, and pause must stay match-scoped.
 func TestMatchStarted_MatchPaused(t *testing.T) {
 	engine := game.NewEngine(game.Config{
 		MaxPlayers: 2,

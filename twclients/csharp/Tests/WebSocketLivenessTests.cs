@@ -21,15 +21,19 @@ namespace TerritoryWarsClient.Tests;
 /// <summary>
 /// Liveness and transport rules of the state channel (twclients/AGENTS §6.1,
 /// §13.3): the WebSocket carries the game state, so the client must notice a
-/// dead peer by itself instead of waiting for a frame that never comes
-/// (audit #198), must not lose a healthy idle connection, must not grow
+/// dead peer by itself instead of waiting for a frame that never comes,
+/// must not lose a healthy idle connection, must not grow
 /// memory when the loop stops consuming, and must release the socket it
-/// replaces (audit #126) without ever hanging on teardown (audit #51).
+/// replaces without ever hanging on teardown.
 ///
 /// This is the C# counterpart of the Go client's internal/api/ws_liveness_test.go
 /// and ws_write_test.go; the protocol rules are identical, only the transport
 /// plumbing differs (§15).
 /// </summary>
+// Shares the process-wide Logger with LoggerTests and GameLoopTests: the
+// dispose pin below reads the log file, and a concurrent Logger.Init would
+// swap the writer out from under it.
+[Collection("LoggerState")]
 public class WebSocketLivenessTests
 {
     private static readonly TimeSpan TestPingInterval = TimeSpan.FromMilliseconds(20);
@@ -120,7 +124,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// Keepalive parity of the three bindings (AGENTS §13.3, audit #198): the
+    /// Keepalive parity of the three bindings (AGENTS §13.3): the
     /// Python binding is configured with websockets(ping_interval=20,
     /// ping_timeout=10), the Go binding pings every 20 s and puts a read
     /// deadline of ping+pong on every receive, and the C# binding sets
@@ -154,7 +158,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// The C# half of audit #198. Measured against a real server in a network
+    /// The C# half of the keepalive parity check. Measured against a real server in a network
     /// namespace with the server→client direction DROPped: the old client
     /// never noticed — its HTTP polling loop logged the failing state reads and
     /// kept polling, so it stayed a zombie that was still registered but never
@@ -198,7 +202,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// The other half of audit #198: a deadline alone would kill a healthy
+    /// The other half of: a deadline alone would kill a healthy
     /// connection that simply has nothing to send, so the deadline has to be
     /// reset by peer activity. The real server broadcasts STILL_ALIVE every 3 s
     /// in every wait state — the registration window, a pause and the game
@@ -249,12 +253,13 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// The pump must decode server frames with the same wire options the writer
-    /// uses. The server's JSON spells most keys in lower case (turn, score,
-    /// energy), which the models only match through the camelCase naming policy:
-    /// deserializing without it binds the [JsonPropertyName] fields and silently
-    /// leaves every number at 0 — a client that sees turn 0 forever and never
-    /// plays again (§4 — identical treatment of one Observation in all clients).
+    /// The pump must decode server frames with the production receive options
+    /// (Wire.ReceiveOptions). The server's JSON spells most keys in lower case
+    /// (turn, score, energy), which the un-attributed model properties only
+    /// match through case-insensitive matching: deserializing without it binds
+    /// the [JsonPropertyName] fields and silently leaves every number at 0 —
+    /// a client that sees turn 0 forever and never plays again (§4 — identical
+    /// treatment of one Observation in all clients).
     /// </summary>
     [Fact]
     public async Task ReadPump_DecodesNumbersWithTheWireOptions()
@@ -350,7 +355,7 @@ public class WebSocketLivenessTests
             Assert.True(ReferenceEquals(arrived, actionArrived.Task),
                 "the mock never received the action — the socket was unusable after the drop");
             var frame = await actionArrived.Task;
-            // The wire format the loop is expected to produce (§15, audit #143):
+            // The wire format the loop is expected to produce (§15):
             // camelCase, and pass without a target key.
             Assert.Contains("\"type\":\"pass\"", frame);
             Assert.DoesNotContain("target", frame);
@@ -362,7 +367,7 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// Audit #126: ConnectWebSocketAsync overwrote the socket field with the
+    /// ConnectWebSocketAsync overwrote the socket field with the
     /// new connection, so the ClientWebSocket of the previous one stayed open
     /// until the finalizer ran — one leaked TCP descriptor per reconnect. The
     /// mock server counts the connections it has seen torn down at the TCP
@@ -396,7 +401,55 @@ public class WebSocketLivenessTests
     }
 
     /// <summary>
-    /// Audit #51/#57: Dispose runs on the application-exit path, where waiting
+    /// The test above could not see the CloseAsync defect — the
+    /// loop's real exit sequence is CloseAsync (GameLoop.RunOnConnectionAsync
+    /// finally) followed by ConnectWebSocketAsync on the next reconnect, and
+    /// CloseAsync used to consume the disposal flag, so both its own Dispose()
+    /// and the teardown above early-returned: the pump survived to its read
+    /// deadline and the abandoned socket stayed open until the finalizer.
+    /// Against the pool mock (counts TCP teardowns, never answers a close
+    /// frame) the sequence must show: CloseAsync completes the event channel
+    /// (pump cancelled) and the mock observes the previous socket gone.
+    /// </summary>
+    [Fact]
+    public async Task CloseAsync_ReleasesSocketOfPreviousConnection()
+    {
+        var (baseUrl, listener, closedConnections) = StartMockWebSocketPool();
+        try
+        {
+            using var api = new GameApiClient(baseUrl, "tok", 5, "TestBot");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var first = await api.ConnectWebSocketAsync(cts.Token);
+            await first.CloseAsync();                   // the loop's finally path
+            await api.ConnectWebSocketAsync(cts.Token); // reconnect: #2
+
+            // CloseAsync must have cancelled the pump: its channel completes.
+            // Before the fix the pump lived on to its 30 s read deadline.
+            var completed = await Task.WhenAny(
+                first.Events.Completion, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.True(ReferenceEquals(completed, first.Events.Completion),
+                "CloseAsync left the read pump running (audit #248)");
+
+            // And the socket must be gone at the TCP level: the mock never
+            // answers the close frame, so only the abort/dispose behind
+            // Dispose() can produce the FIN/RST the mock counts.
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (closedConnections() < 1 && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+
+            Assert.True(closedConnections() >= 1,
+                "CloseAsync left the previous socket open — its Dispose was " +
+                "disabled by the consumed flag (audit #248)");
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Dispose runs on the application-exit path, where waiting
     /// for a peer that never answers the close frame used to hang the client
     /// forever. The exit path aborts instead of performing the handshake.
     /// </summary>
@@ -423,6 +476,181 @@ public class WebSocketLivenessTests
         {
             listener.Stop();
         }
+    }
+
+    /// <summary>
+    /// Dispose() during an active receive must not be recorded as a connection
+    /// failure (audit #300). Dispose used to cancel the pump and abort the
+    /// socket without waiting for the pump: the pending ReceiveAsync then
+    /// completed with WebSocketException instead of OperationCanceledException,
+    /// the peer-silent filter in ReadPumpAsync no longer matched (the
+    /// cancellation was already set), and the pump stored a failure and logged
+    /// "[WS] Connection lost" — a normal stop and every planned reconnect
+    /// reported a connection failure in the log. The fix makes Dispose wait
+    /// for the pump before tearing the socket down, so the observable contract
+    /// is: when Dispose returns, the pump has already exited (its channel is
+    /// completed) and no failure was recorded.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_DuringActiveReceive_ExitsQuietly()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (baseUrl, listener) = StartWebSocketMock(async ws =>
+        {
+            // Silent peer: the pump stays parked in ReceiveAsync.
+            _ = ws;
+            await hold.Task;
+        });
+
+        try
+        {
+            var socket = await DialAsync(baseUrl);
+            // Long keepalive pair: the read deadline (sum of the two) is 10 s,
+            // so the only thing that can end this pump is Dispose itself.
+            var conn = new WebSocketConnection(socket,
+                TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200)); // let the pump enter the receive
+
+            conn.Dispose();
+
+            // The wait belongs to Dispose: after it returns the pump is gone,
+            // not still unwinding somewhere on the thread pool.
+            Assert.True(conn.Events.Completion.IsCompleted,
+                "Dispose returned while the read pump was still running — it does not "
+                + "wait for the pump before aborting the socket (audit #300)");
+
+            // And the pump exited through the cancellation path: had the abort
+            // raced it, the catch in ReadPumpAsync would have stored a failure
+            // and logged the connection loss.
+            Assert.Null(conn.Failure);
+        }
+        finally
+        {
+            hold.TrySetResult();
+            listener.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Companion of Dispose_DuringActiveReceive_ExitsQuietly for the case that
+    /// bounded wait cannot cover: the drain window expires while the pump is
+    /// still running — a flood of events, or a log write that blocks. Dispose
+    /// then aborts the socket and walks away, and the pump's own exit must stay
+    /// quiet. The old code released the pump's cancellation token under the
+    /// live pump, so its next CreateLinkedTokenSource threw
+    /// ObjectDisposedException into ReadPumpAsync's unconditional catch:
+    /// SetFailure plus "[WS] Connection lost" — exactly the false connection
+    /// failure the #300 fix existed to suppress. The token and the write lock
+    /// are now released only when the drain confirmed the pump is gone.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_WhilePumpOutlivesDrain_ExitsQuietly()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tw-ws-dispose-pin", Guid.NewGuid().ToString("N"));
+        var logFile = Path.Combine(dir, "ws.log");
+        TerritoryWars.Logger.Init(logFile);
+
+        var stopMock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (baseUrl, listener) = StartWebSocketMock(async ws =>
+        {
+            // Nobody reads the channel, so every frame past the 64th takes the
+            // drop-oldest logging path: the pump spends its time inside the
+            // loop body — between receives, which is where a released token
+            // used to bite.
+            for (int i = 0; !stopMock.Task.IsCompleted; i++)
+            {
+                var frame = Encoding.UTF8.GetBytes($$"""{"type":"OBSERVATION","turn":{{i}}}""");
+                await ws.SendAsync(frame, WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(TimeSpan.FromMilliseconds(2));
+            }
+        });
+
+        try
+        {
+            var socket = await DialAsync(baseUrl);
+            var conn = new WebSocketConnection(socket,
+                TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5),
+                pumpDrainTimeout: TimeSpan.Zero);
+
+            // The flood is running: the pump is looping, not parked.
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+
+            conn.Dispose();
+
+            // The channel is bounded (DropOldest) and nobody consumed the flood,
+            // so its reader is still full: Completion only fires once the pump
+            // finished AND the buffer is empty. Drain first, then wait for the
+            // pump's exit.
+            while (conn.Events.TryRead(out _)) { }
+
+            // The aborted socket ends the pump on its own; Dispose did not
+            // wait for it, so give it a moment to finish and then look at what
+            // the exit left behind.
+            await Task.WhenAny(conn.Events.Completion, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.True(conn.Events.Completion.IsCompleted,
+                "the read pump never finished after Dispose aborted its socket");
+
+            Assert.Null(conn.Failure);
+
+            string logged = string.Empty;
+            if (File.Exists(logFile))
+            {
+                try { logged = File.ReadAllText(logFile); } catch (IOException) { }
+            }
+            Assert.DoesNotContain("Connection lost", logged);
+        }
+        finally
+        {
+            stopMock.TrySetResult();
+            listener.Stop();
+            TerritoryWars.Logger.Dispose();
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>
+    /// Deterministic companion of the pin above. The ObjectDisposedException
+    /// window is narrow — after the cancellation the pump normally leaves at
+    /// its loop check before it can re-link the token — so the behavioral pin
+    /// documents the contract but cannot be made to fail on the old code on
+    /// demand. What must not regress is the shape of the teardown itself: the
+    /// pump's cancellation token and the write lock are released only inside
+    /// the drained guard, and the pump's unconditional catch re-checks the
+    /// cancellation before it may call a teardown a lost connection.
+    /// </summary>
+    [Fact]
+    public void Dispose_ReleasesPumpResourcesOnlyUnderTheDrainedGuard()
+    {
+        var source = File.ReadAllText(FindSourceFile("Api/WebSocketConnection.cs"));
+
+        var start = source.IndexOf("public void Dispose()", StringComparison.Ordinal);
+        Assert.True(start >= 0, "Dispose() not found in WebSocketConnection.cs");
+        int open = source.IndexOf('{', start);
+        int depth = 0, end = open;
+        for (int i = open; i < source.Length; i++)
+        {
+            if (source[i] == '{') depth++;
+            else if (source[i] == '}' && --depth == 0) { end = i; break; }
+        }
+        string body = source.Substring(open, end - open + 1);
+
+        int guard = body.IndexOf("if (drained)", StringComparison.Ordinal);
+        Assert.True(guard >= 0,
+            "Dispose() waits for the pump with a bounded timeout but no longer " +
+            "records whether that wait confirmed the pump is gone (audit #307)");
+        string guardBlock = body.Substring(guard);
+        Assert.Contains("_pumpCts.Dispose();", guardBlock);
+        Assert.Contains("_writeLock.Dispose();", guardBlock);
+
+        // Outside the guard the releases must be gone: unconditional ones are
+        // what made the live pump's next CreateLinkedTokenSource throw.
+        string beforeGuard = body.Substring(0, guard);
+        Assert.DoesNotContain("_pumpCts.Dispose();", beforeGuard);
+        Assert.DoesNotContain("_writeLock.Dispose();", beforeGuard);
+
+        // The pump's final catch must keep a cancelled teardown quiet.
+        Assert.Contains("if (ct.IsCancellationRequested) return;", source);
     }
 
     /// <summary>
@@ -484,7 +712,7 @@ public class WebSocketLivenessTests
     /// neither the message queue nor the action-verdict machinery nor the
     /// manual token adoption of the previous C# design is reachable. A second
     /// path for actions or for state is exactly the divergence that made half
-    /// of the audit findings language-specific.
+    /// of the client defects language-specific.
     /// </summary>
     [Fact]
     public void GameApiClient_ExposesNoActionSubmitterNoQueueNoTokenAdoption()

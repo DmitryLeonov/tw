@@ -134,12 +134,24 @@ go build -o bin/twclient ./cmd/client/
 ```
 ./bin/twclient --help
 
-Flags:
-  --config string    Путь к JSON-файлу конфига (default "config.json")
-  --log-level string Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR
-  --name string      Имя игрока
-  --server string    URL игрового сервера (например, http://localhost:8080)
+Usage of client:
+  -config string
+    	Путь к JSON-файлу конфига (default "config.json")
+  -log-level string
+    	Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR
+  -name string
+    	Имя игрока
+  -server string
+    	URL игрового сервера (например, http://localhost:8080)
 ```
+
+Текст печатает стандартный пакет `flag`, поэтому в нём одиночные дефисы;
+пакет одинаково принимает `-name` и `--name`, в примерах выше использована
+форма с двойным дефисом.
+
+`run.sh` / `run.cmd` запускают собранный бинарник (собрать — `build.sh` /
+`build.cmd`) и принимают тот же набор опций: `--name`, `--config`, `--log-level`;
+неизвестная опция — ошибка с подсказкой Usage.
 
 ### Использование файла конфига
 
@@ -147,7 +159,7 @@ Flags:
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "MyAwesomeBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -157,13 +169,18 @@ Flags:
 }
 ```
 
+В поставляемом `config.json` указан явный `127.0.0.1` вместо `localhost`:
+в некоторых окружениях (например, WSL2 с пробросом localhost) `localhost`
+резолвится сначала в `::1`, и попытка соединения зависает вместо отката
+на IPv4. Встроенное значение по умолчанию — тоже `http://127.0.0.1:8080`.
+
 ## Конфигурация
 
 ### Параметры config.json
 
 | Поле | Тип | По умолчанию | Описание |
 |------|-----|--------------|----------|
-| `server` | string | `http://localhost:8080` | URL игрового сервера |
+| `server` | string | `http://127.0.0.1:8080` | URL игрового сервера |
 | `player_name` | string | `StudentBot` | Отображаемое имя игрока |
 | `http_timeout` | int | `10` | Таймаут HTTP-запроса и WebSocket-хендшейка в секундах |
 | `log_level` | string | `INFO` | Уровень логирования: DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; неизвестное значение → INFO с предупреждением в логе) |
@@ -172,7 +189,7 @@ Flags:
 | `max_retries` | int | `10` | Максимум переподключений WebSocket перед завершением клиента |
 
 Отсутствующий файл конфигурации — не ошибка: клиент стартует со значений по
-умолчанию из таблицы и пишет в лог предупреждение с указанием пути (audit #187).
+умолчанию из таблицы и пишет в лог предупреждение с указанием пути.
 
 ### Приоритет CLI-флагов
 
@@ -308,8 +325,13 @@ func createStrategy(strategyName string, logger *slog.Logger) (strategy.Strategy
 ### Connection refused
 
 ```
-Error: join request failed: Post "http://localhost:8080/api/v1/join": dial tcp 127.0.0.1:8080: connect: connection refused
+level=INFO  msg="registering player" name=Tester http_timeout=10s
+level=ERROR msg="failed to join game" error="join request failed: Post \"http://localhost:8080/api/v1/join\": dial tcp 127.0.0.1:8080: connect: connection refused"
 ```
+
+Каждая строка клиента — запись текстового обработчика `log/slog`, поэтому в
+настоящем логе перед ней стоит ещё и метка `time=…`; в примерах ниже она
+опущена. Клиент завершается с кодом 1.
 
 **Решение:** Убедитесь, что сервер запущен:
 
@@ -322,7 +344,9 @@ go build -o bin/twserver ./cmd/server/
 ### Unauthorized Error
 
 ```
-Error: observation failed with status 401: unauthorized
+level=WARN msg="connection lost, will reconnect" error="websocket: close 1005 (no status)"
+level=INFO msg="state check failed, re-joining game with fresh token" error="unauthorized: check your token"
+level=INFO msg="re-joined game" player_id=p02
 ```
 
 **Решение:** Токен был инвалидирован (сервер делает это при `StopGame`). Клиент
@@ -336,7 +360,7 @@ Error: observation failed with status 401: unauthorized
 ### Stale Turn Error
 
 ```
-stale turn: current turn is 5
+level=ERROR msg="server rejected action" message="stale turn: current turn is 5" turn=4
 ```
 
 **Решение:** Сервер отклонил действие, потому что ход уже сменился. Действия
@@ -355,7 +379,7 @@ level=ERROR msg="invalid configuration" error="unknown strategy \"my-strat\" (av
 **Решение:** Проверьте поле `strategy` в `config.json`. Сейчас поддерживается:
 `simple`. Клиент не откатывается на другую стратегию — он пишет ошибку и
 завершается с кодом 1, потому что молчаливая игра чужим алгоритмом скрывает
-ошибку конфигурации (audit #94). Зарегистрируйте стратегию в `createStrategy`
+ошибку конфигурации. Зарегистрируйте стратегию в `createStrategy`
 (см. «Добавление своей стратегии»).
 
 ### High Memory Usage

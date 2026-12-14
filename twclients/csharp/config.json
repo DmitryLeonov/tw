@@ -1,5 +1,5 @@
 {
-  "ServerUrl": "http://localhost:8080",
+  "ServerUrl": "http://127.0.0.1:8080",
   "PlayerName": "StudentBot",
   "HttpTimeoutSeconds": 10,
   "Strategy": "Simple",

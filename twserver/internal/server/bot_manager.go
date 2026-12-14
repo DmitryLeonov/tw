@@ -24,13 +24,20 @@ type BotManager struct {
 	wg           sync.WaitGroup
 	botIDs       map[string]bool
 	botNames     map[string]string // playerID -> agent name (for outcome logging)
-	agents       []PlayerAgent     // pre-built agent list from config
+	agents       []PlayerAgent     // current roster (rebuilt per start when agentFactory is set)
+	// agentFactory rebuilds the roster from configuration on every
+	// StartBotsOnDemand call, so no strategy state (RNG streams) survives
+	// a match. Without it the manager keeps the list it was built with.
+	agentFactory func() ([]PlayerAgent, error)
 	// decisionTimeout bounds each bot Decide call (0 -> default).
 	decisionTimeout time.Duration
 }
 
-// NewBotManager creates a new BotManager with a pre-built list of agents.
-// Bots are NOT started here — they are started on demand via StartBotsOnDemand.
+// NewBotManager creates a new BotManager with an initial list of agents.
+// Bots are NOT started here — they are started on demand via
+// StartBotsOnDemand. Production wires a factory (SetAgentFactory) so each
+// match starts with freshly built agents; the static list stays for
+// hand-built managers in tests.
 func NewBotManager(engine *game.Engine, rm *RoundManager, agents []PlayerAgent) *BotManager {
 	ctx, cancel := context.WithCancel(context.Background())
 	bm := &BotManager{
@@ -48,6 +55,17 @@ func NewBotManager(engine *game.Engine, rm *RoundManager, agents []PlayerAgent) 
 	// rejected reflects reality (twserver/AGENTS §9).
 	rm.SetActionOutcome(bm.recordOutcome)
 	return bm
+}
+
+// SetAgentFactory installs a factory that rebuilds the agent list from
+// configuration on every StartBotsOnDemand call. The production server
+// uses it so every match begins with fresh agents — a rebuilt list carries
+// the same names, strategies and seeds, but each agent's RNG stream starts
+// from the configured seed again (no state crosses matches).
+func (bm *BotManager) SetAgentFactory(f func() ([]PlayerAgent, error)) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	bm.agentFactory = f
 }
 
 // Shutdown stops all bots and waits for their loops to finish.
@@ -101,7 +119,7 @@ func (bm *BotManager) SetDecisionTimeout(d time.Duration) {
 
 // ResetContext creates a fresh context for bots after Shutdown. The bot
 // action history belongs to a match, so it starts empty with the new
-// context (audit #45).
+// context.
 func (bm *BotManager) ResetContext() {
 	ctx, cancel := context.WithCancel(context.Background())
 	bm.mu.Lock()
@@ -111,21 +129,43 @@ func (bm *BotManager) ResetContext() {
 	bm.logger.Reset()
 }
 
-// StartBotsOnDemand registers `count` bots from the pre-built agent list.
-// Bots start playing immediately.
+// StartBotsOnDemand registers `count` bots from the current agent list.
+// Bots start playing immediately. When an agent factory is installed
+// (production), the roster is rebuilt from config here — on every call —
+// so each match starts with fresh agents and fresh RNG streams.
 // StartBotsOnDemand registers and starts up to count built-in bots.
 //
-// The operation is all-or-nothing: if a bot cannot be registered (name
-// collision, match full), everything this call did is undone — the started
-// decision loops are stopped and waited for, the engine players and their
-// cells are removed, and the RoundManager bookkeeping is dropped. A
-// half-registered bot would occupy a slot and leave the engine waiting for
-// an action that never arrives (twserver/AGENTS §3.1, §7).
+// A name already held by another player (a human who legitimately took a
+// name from the bot rotation, or an operator reservation) only skips that
+// one agent — the rest of the roster still starts.
+//
+// For every other registration failure the operation is all-or-nothing:
+// everything this call did is undone — the started decision loops are
+// stopped and waited for, the engine players and their cells are removed,
+// and the RoundManager bookkeeping is dropped. A half-registered bot would
+// occupy a slot and leave the engine waiting for an action that never
+// arrives (twserver/AGENTS §3.1, §7).
 func (bm *BotManager) StartBotsOnDemand(count int) error {
+	// Unlocked explicitly rather than deferred: the rollback path has to
+	// wait for bot goroutines, and bm.mu must not be held while it does
+	// (see the rollback below).
 	bm.mu.Lock()
-	defer bm.mu.Unlock()
+
+	// Fresh roster per match: rebuild before selecting agents, so a
+	// strategy's state never leaks from one match into the next. A
+	// factory failure leaves the previous roster untouched and aborts
+	// the start (the caller logs it and the match runs without bots).
+	if bm.agentFactory != nil {
+		list, err := bm.agentFactory()
+		if err != nil {
+			bm.mu.Unlock()
+			return fmt.Errorf("bot setup failed: %w", err)
+		}
+		bm.agents = list
+	}
 
 	if count <= 0 || len(bm.agents) == 0 {
+		bm.mu.Unlock()
 		return nil
 	}
 	// Never slice past the available agents: an oversized request starts
@@ -145,6 +185,16 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 	for i := 0; i < count; i++ {
 		agent := bm.agents[i]
 
+		// A human may have registered this exact name before the match
+		// started — /join does not forbid names from the bot rotation.
+		// Such a collision skips just this agent; the rest of the roster
+		// still starts. The pre-check is race-free: both
+		// /join and StartGame hold the server mutex.
+		if bm.engine.NameTaken(agent.Name()) {
+			log.Printf("Bot %s skipped: name already taken", agent.Name())
+			continue
+		}
+
 		player, err := bm.engine.Join(agent.Name())
 		if err != nil {
 			startErr = fmt.Errorf("failed to register bot %s: %w", agent.Name(), err)
@@ -152,7 +202,6 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 		}
 		// Bots are participants too, so the log has to show their
 		// registration the same way it shows a REST join (AGENTS §12,
-		// audit #119).
 		log.Printf("Player %s (%s) registered (bot)", player.ID, agent.Name())
 
 		bm.roundManager.ConnectBot(player.ID)
@@ -177,16 +226,23 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 	}
 
 	if startErr == nil {
+		bm.mu.Unlock()
 		return nil
 	}
 
 	// Rollback: stop the loops of this call, then remove their engine and
-	// RoundManager state. wg.Wait is safe under bm.mu — bot goroutines
-	// never take bm.mu.
+	// RoundManager state. Same order as Shutdown: cancel, release bm.mu,
+	// wg.Wait, relock, tear state down. bm.mu is not held while waiting —
+	// a bot goroutine can be inside RoundManager.SubmitAction, and the
+	// event loop reaches bm.mu through the outcome handler
+	// (rm.SetActionOutcome -> recordOutcome), so holding it across the
+	// wait would stall the match for as long as that send blocks.
 	for _, b := range started {
 		b.cancel()
 	}
+	bm.mu.Unlock()
 	bm.wg.Wait()
+	bm.mu.Lock()
 	for _, b := range started {
 		bm.roundManager.Forget(b.playerID)
 		bm.engine.RemovePlayer(b.playerID)
@@ -194,6 +250,7 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 		delete(bm.botNames, b.playerID)
 	}
 	bm.bots = bm.bots[:firstNew]
+	bm.mu.Unlock()
 
 	return startErr
 }

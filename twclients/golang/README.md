@@ -137,12 +137,24 @@ go build -o bin/twclient ./cmd/client/
 ```
 ./bin/twclient --help
 
-Flags:
-  --config string    Path to config JSON file (default "config.json")
-  --log-level string Log level: DEBUG, INFO, WARN, WARNING, ERROR
-  --name string      Player name
-  --server string    Game server URL (e.g. http://localhost:8080)
+Usage of client:
+  -config string
+    	Path to config JSON file (default "config.json")
+  -log-level string
+    	Log level: DEBUG, INFO, WARN, WARNING, ERROR
+  -name string
+    	Player name
+  -server string
+    	Game server URL (e.g. http://localhost:8080)
 ```
+
+The usage text comes from the standard `flag` package, so it lists the
+single-dash form; the package accepts `-name` and `--name` alike, and the
+examples above use the double-dash form.
+
+`run.sh` / `run.cmd` launch the built binary (build it with `build.sh` /
+`build.cmd`) and accept the same option set: `--name`, `--config`, `--log-level`;
+an unknown option is an error with the Usage line.
 
 ### Using the Config File
 
@@ -150,7 +162,7 @@ Edit `config.json`:
 
 ```json
 {
-  "server": "http://localhost:8080",
+  "server": "http://127.0.0.1:8080",
   "player_name": "MyAwesomeBot",
   "http_timeout": 10,
   "log_level": "INFO",
@@ -160,13 +172,18 @@ Edit `config.json`:
 }
 ```
 
+The bundled `config.json` uses the explicit `127.0.0.1` instead of `localhost`:
+on some setups (e.g. WSL2 localhost forwarding) `localhost` resolves to `::1`
+first and the connection attempt hangs instead of falling back to IPv4. The
+built-in default is also `http://127.0.0.1:8080`.
+
 ## Configuration
 
 ### config.json Options
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `server` | string | `http://localhost:8080` | Game server URL |
+| `server` | string | `http://127.0.0.1:8080` | Game server URL |
 | `player_name` | string | `StudentBot` | Display name for your player |
 | `http_timeout` | int | `10` | HTTP request and WebSocket handshake timeout, in seconds |
 | `log_level` | string | `INFO` | Log level: DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; unknown → INFO with a warning in the log) |
@@ -175,7 +192,9 @@ Edit `config.json`:
 | `max_retries` | int | `10` | Maximum WebSocket reconnects before the client exits |
 
 A missing config file is not an error: the client starts with the defaults
-above and logs a warning naming the path (audit #187).
+above and logs a warning naming the path. A file that is not valid JSON is a
+startup error: `Error loading config: ...` goes to stderr and the client exits
+with code 1.
 
 ### CLI Flag Precedence
 
@@ -310,8 +329,13 @@ not play an algorithm the configuration did not ask for.
 ### Connection Refused
 
 ```
-Error: join request failed: Post "http://localhost:8080/api/v1/join": dial tcp 127.0.0.1:8080: connect: connection refused
+level=INFO  msg="registering player" name=Tester http_timeout=10s
+level=ERROR msg="failed to join game" error="join request failed: Post \"http://localhost:8080/api/v1/join\": dial tcp 127.0.0.1:8080: connect: connection refused"
 ```
+
+Every line the client writes is a `log/slog` text record, so in a real log each
+one also carries a leading `time=…` stamp; the samples below leave it out. The
+client exits with code 1.
 
 **Fix**: Make sure the game server is running:
 
@@ -324,7 +348,9 @@ go build -o bin/twserver ./cmd/server/
 ### Unauthorized Error
 
 ```
-Error: observation failed with status 401: unauthorized
+level=WARN msg="connection lost, will reconnect" error="websocket: close 1005 (no status)"
+level=INFO msg="state check failed, re-joining game with fresh token" error="unauthorized: check your token"
+level=INFO msg="re-joined game" player_id=p02
 ```
 
 **Fix**: Your token was invalidated (the server does that on `StopGame`). The
@@ -338,7 +364,7 @@ opposite case: a designed stop with code 0.
 ### Stale Turn Error
 
 ```
-stale turn: current turn is 5
+level=ERROR msg="server rejected action" message="stale turn: current turn is 5" turn=4
 ```
 
 **Fix**: The server rejected your action because the turn had already advanced.
@@ -357,7 +383,7 @@ level=ERROR msg="invalid configuration" error="unknown strategy \"my-strat\" (av
 **Fix**: Check the `strategy` field of `config.json`. Currently supported: `simple`
 only. The client does not fall back to another strategy — it logs the error and
 exits with code 1, because silently playing an algorithm the student did not
-write hides the mistake (audit #94). Register the strategy in `createStrategy`
+write hides the mistake. Register the strategy in `createStrategy`
 (see “Adding a Custom Strategy”).
 
 ### High Memory Usage

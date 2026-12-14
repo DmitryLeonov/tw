@@ -81,7 +81,7 @@ public class WebSocketConnectionTests
     }
 
     /// <summary>
-    /// Audit #142: the server names its WebSocket endpoint in the join
+    /// The server names its WebSocket endpoint in the join
     /// response (api-spec §3) and Go/Python dial that path. The C# client
     /// ignored the field and hardcoded "/ws", so against a server on a
     /// different endpoint it registered and then never connected — and the
@@ -108,7 +108,7 @@ public class WebSocketConnectionTests
     }
 
     /// <summary>
-    /// Audit #142: the endpoint is also taken at construction — the initial
+    /// The endpoint is also taken at construction — the initial
     /// join is done in Program.cs, before the client exists. An empty
     /// websocket_url in the join response overwrites it and falls back to
     /// "/ws", exactly as Go (c.wsURL + the empty check in the dial) and
@@ -172,7 +172,7 @@ public class WebSocketConnectionTests
     }
 
     /// <summary>
-    /// Audit #141: the WS handshake must be bounded by http_timeout. The
+    /// The WS handshake must be bounded by http_timeout. The
     /// caller's CancellationToken has no deadline, so against a stalled
     /// upgrade the client waited forever and the game loop never reached its
     /// reconnect/backoff path. Go sets Dialer.HandshakeTimeout, Python relies

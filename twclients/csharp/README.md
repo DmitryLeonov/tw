@@ -96,7 +96,7 @@ Output: `bin/Release/net10.0/publish/TerritoryWars.Client.dll`
 ### Run
 
 ```bash
-# Using default config (StudentBot on localhost:8080)
+# Using default config (StudentBot on 127.0.0.1:8080)
 dotnet run
 
 # Override server URL and player name
@@ -111,7 +111,7 @@ dotnet run -- --strategy Simple
 
 `run.sh` / `run.cmd` launch the published DLL (build it with `build.sh` /
 `build.cmd`) and accept the same option set: `--name`, `--config`, `--strategy`;
-an unknown option is an error with the Usage line (audit #193).
+an unknown option is an error with the Usage line.
 
 ### Run All Clients (Go + Python + C#)
 
@@ -171,7 +171,7 @@ dotnet run -- --config config.json
 
 | Argument     | Description                        | Default           |
 |-------------|------------------------------------|-------------------|
-| `--server`  | Game server HTTP URL               | `http://localhost:8080` |
+| `--server`  | Game server HTTP URL               | `http://127.0.0.1:8080` |
 | `--name`    | Player name for registration       | `StudentBot`      |
 | `--config`  | Path to JSON config file           | `config.json`     |
 | `--strategy`| Strategy implementation to use     | `Simple`          |
@@ -182,25 +182,31 @@ dotnet run -- --config config.json
 
 | Key                  | Type    | Description                          | Default             |
 |----------------------|---------|--------------------------------------|---------------------|
-| `ServerUrl`          | string  | Game server base URL                 | `http://localhost:8080` |
+| `ServerUrl`          | string  | Game server base URL                 | `http://127.0.0.1:8080` |
 | `PlayerName`         | string  | Display name for your bot            | `StudentBot`        |
 | `HttpTimeoutSeconds` | int     | HTTP request timeout in seconds      | `10`                |
 | `MaxRetries`         | int     | Maximum WebSocket reconnects before the client exits | `10` |
 | `LogsDir`            | string  | Directory for `LogsDir/PlayerName.log`; empty means console only | `""` |
 | `Strategy`           | string  | Strategy to use (`Simple`)           | `Simple`            |
 
+The `ServerUrl` in the bundled `config.json` is `http://127.0.0.1:8080`, not
+`http://localhost:8080`: on some setups (e.g. WSL2 localhost forwarding)
+`localhost` resolves to `::1` first and the connection attempt hangs instead
+of falling back to IPv4. The built-in default is also `http://127.0.0.1:8080`.
+
 Note: the C# client has no log level setting — every message is written to the console and to the log file.
 
 The config file is optional: if the path given by `--config` does not exist, the
-client keeps the defaults above and writes a `[CONFIG] Warning` line to the log
-(audit #187).
+client keeps the defaults above and writes a `[CONFIG] Warning` line to the log.
+A file that is not valid JSON is a startup error: `[CONFIG] Error loading
+config: ...` goes to stderr and the client exits with code 1, as in the Go client.
 
 A relative `--config` path is resolved against the current directory — the same
 anchor the Go and Python clients use. The path is resolved once, so the settings
 and the warning about a missing file always describe the same file: previously
 the JSON provider looked next to the executable (where the project keeps a copy
 of `config.json`) while the warning looked in the current directory, and a
-relative path was applied silently (audit #231).
+relative path was applied silently.
 
 ### Environment Variables
 
@@ -208,7 +214,7 @@ Configuration values can also be overridden via environment variables. The
 `Microsoft.Extensions.Configuration` prefix is `TERRITORYWARS_` (one underscore):
 
 ```bash
-export TERRITORYWARS_SERVERURL="http://localhost:8080"
+export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"
 export TERRITORYWARS_PLAYERNAME="EnvBot"
 ```
 
@@ -381,6 +387,7 @@ twclients/csharp/
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file
 ├── Config.cs                     # Settings resolution (CLI > config/env > defaults)
+├── Wire.cs                       # Two shared JsonSerializerOptions: send and receive
 ├── ShutdownSignals.cs            # SIGTERM routes to the same cancellation as Ctrl+C
 ├── Api/
 │   ├── GameApiClient.cs          # HTTP client: join / state / leaderboard
@@ -410,6 +417,9 @@ twclients/csharp/
     ├── WebSocketConnectionTests.cs # WS handshake deadline, endpoint (xUnit)
     ├── ActionSerializationTests.cs  # ACTION wire format (xUnit)
     ├── ModelSerializationTests.cs   # Server payloads decode into models (xUnit)
+    ├── CliArgumentTests.cs          # Unknown/missing CLI option: usage + exit 1 (xUnit)
+    ├── LoggerTests.cs               # Logger, unwritable logs_dir degradation (xUnit)
+    ├── ClientProcess.cs             # Helper that runs the client binary as a process
     ├── SignalTests.cs            # SIGTERM graceful shutdown (xUnit)
     ├── ProjectHygieneTests.cs    # csproj carries no unused package references (xUnit)
     └── TerritoryWars.Client.Tests.csproj  # Test project
