@@ -205,11 +205,17 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
         file_config = load_config(args.config, warnings)
         config.update(file_config)
 
-    if args.server:
+    # A whitespace-only CLI value counts as "flag not given" before the
+    # merge: C# routes CLI values through WithFallback/IsNullOrWhiteSpace
+    # (pinned by Load_EmptyCliArgsFallBackToFileThenDefaults) and Go trims
+    # the flag emptiness test, so both fall back to the config FILE value;
+    # merging "   " here then let _string_value drop the whole chain to the
+    # default, silently discarding a valid file value (§11.4).
+    if args.server and args.server.strip():
         config["server"] = args.server
-    if args.name:
+    if args.name and args.name.strip():
         config["player_name"] = args.name
-    if args.log_level:
+    if args.log_level and args.log_level.strip():
         config["log_level"] = args.log_level
 
     # String keys are validated after the merge so the CLI cannot smuggle a

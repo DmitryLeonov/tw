@@ -226,6 +226,22 @@ def test_build_config_whitespace_string_falls_back(tmp_path):
     assert config["server"] == "http://127.0.0.1:8080"
 
 
+def test_build_config_whitespace_cli_flags_fall_back_to_file(tmp_path):
+    """A whitespace-only CLI flag counts as not given and must not discard
+    the config file value: C# pins this with
+    Load_EmptyCliArgsFallBackToFileThenDefaults and Go trims the flag
+    emptiness test; merging "   " here used to overwrite the file value and
+    _string_value then dropped the chain to the default — three clients, two
+    final values for one command line (§11.4)."""
+    path = tmp_path / "config.json"
+    path.write_text('{"player_name": "FileBot", "server": "http://file:8080"}')
+    config = client_main.build_config(_args(
+        config=str(path), name="   ", server="   ", log_level="  "))
+
+    assert config["player_name"] == "FileBot"
+    assert config["server"] == "http://file:8080"
+
+
 # ---: набор log_level разбирает setup_logging, не argparse ---
 
 def _setup_logging_at_root(level: str) -> int:
