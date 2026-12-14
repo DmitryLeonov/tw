@@ -220,7 +220,10 @@ localhost) `localhost` резолвится сначала в `::1`, и попы
 ### Переменные окружения
 
 Значения конфигурации также можно переопределить переменными окружения.
-Префикс `Microsoft.Extensions.Configuration` — `TERRITORYWARS_` (одно подчёркивание):
+Префикс `Microsoft.Extensions.Configuration` — `TERRITORYWARS_` (одно подчёркивание).
+Переменные окружения побеждают `config.json`, но уступают CLI-флагам (AGENTS §11.4);
+это переопределение существует только в C#-клиенте — Go и Python переменные
+окружения не читают:
 
 ```bash
 export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"

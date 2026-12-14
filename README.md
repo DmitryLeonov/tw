@@ -65,7 +65,7 @@ go build -o bin/twserver ./cmd/server/
 # Start clients in separate terminals
 cd ../twclients/golang && go build -o bin/twclient ./cmd/client/ && ./bin/twclient --name GoClient --config config.json
 cd ../twclients/python && uv run python main.py --name PythonClient --config config.json
-cd ../twclients/csharp && dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name CSharpClient --config config.json --strategy simple
+cd ../twclients/csharp && dotnet publish -c Release && dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name CSharpClient --config config.json --strategy simple
 ```
 
 ## Architecture
@@ -222,6 +222,7 @@ done
 
 # C#
 cd twclients/csharp
+dotnet publish -c Release
 for i in 1 2 3 4 5; do
   dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "CSharpClient$i" --strategy simple &
 done

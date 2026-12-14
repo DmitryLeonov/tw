@@ -220,7 +220,10 @@ relative path was applied silently.
 ### Environment Variables
 
 Configuration values can also be overridden via environment variables. The
-`Microsoft.Extensions.Configuration` prefix is `TERRITORYWARS_` (one underscore):
+`Microsoft.Extensions.Configuration` prefix is `TERRITORYWARS_` (one underscore).
+Environment variables beat `config.json` but lose to CLI flags (AGENTS §11.4);
+this override exists only in the C# client — Go and Python read no environment
+variables at all:
 
 ```bash
 export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"

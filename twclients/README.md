@@ -204,6 +204,7 @@ done
 
 # C#
 cd twclients/csharp
+dotnet publish -c Release
 for i in 1 2 3 4 5; do
   dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "CSharpClient$i" --strategy simple &
 done
