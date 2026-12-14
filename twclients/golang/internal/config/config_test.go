@@ -97,6 +97,32 @@ func TestLoadTypeMismatchedNumberFallsBackToDefault(t *testing.T) {
 	}
 }
 
+// TestLoadFractionalNumberFallsBackToDefault: the numeric keys are decoded
+// into int, and encoding/json rejects every float form for an int target —
+// 2.5 and 10.0 alike — so the key keeps its default, the same verdict the
+// C# client reaches through int.TryParse. Truncating 2.5 to 2 or reading
+// 10.0 as 10 here would give one client a different number than the
+// others read from the same file (§11.4).
+func TestLoadFractionalNumberFallsBackToDefault(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"http_timeout": 2.5, "max_retries": 10.0}`), 0o644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("a fractional value must not fail the load: %v", err)
+	}
+	if cfg.HTTPTimeout != 10 || cfg.MaxRetries != 10 {
+		t.Errorf("expected the defaults for the float-form numbers, got http_timeout=%d max_retries=%d",
+			cfg.HTTPTimeout, cfg.MaxRetries)
+	}
+	if len(cfg.Warnings) != 2 {
+		t.Errorf("expected one warning per unusable key, got %d: %v", len(cfg.Warnings), cfg.Warnings)
+	}
+}
+
 // TestLoadTypeMismatchedStringKeepsDefault covers the non-numeric keys: the
 // fallback is per key, not per file, and a clean file stays warning-free.
 func TestLoadTypeMismatchedStringKeepsDefault(t *testing.T) {

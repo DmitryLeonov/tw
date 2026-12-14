@@ -128,8 +128,21 @@ def _positive_number(key: str, value: Any, default: float, integer: bool = False
     straight to httpx/websockets and the comparison in _recover, so
     `"http_timeout": "10"` died deep inside a request with a TypeError instead
     of starting on the defaults.
+
+    Numeric keys are integers in every binding: Go decodes them into int
+    (encoding/json rejects both 2.5 and 10.0), C# reads them through
+    int.TryParse (which rejects "2.5" and "10.0" too). So any float form —
+    fractional or integral — keeps the default and warns; truncating it
+    would give Python a 2.5 s deadline while Go and C# ran the same file
+    on the 10 s default (§15). An integer-valued string ("10") stays
+    usable, as it does through C#'s string-typed configuration stack.
     """
     try:
+        if integer and isinstance(value, float):
+            # A JSON float never reaches int() as a usable integer here:
+            # 2.5 would truncate and 10.0 would smuggle a non-int literal
+            # past a rule Go applies to the same file.
+            raise ValueError("float value for an integer key")
         parsed = int(value) if integer else float(value)
     except (TypeError, ValueError):
         parsed = None
@@ -174,10 +187,11 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
         config["log_level"] = args.log_level
 
     # Numbers are validated after the merge so the CLI cannot smuggle a bad
-    # value in either (§11.4). max_retries stays an int: it is compared with
-    # the reconnect counter.
-    config["http_timeout"] = _positive_number("http_timeout", config["http_timeout"],
-                                              defaults["http_timeout"])
+    # value in either (§11.4). Both numeric keys are integers: Go decodes
+    # them into int, C# through int.TryParse, so fractional values are not
+    # usable in any client.
+    config["http_timeout"] = int(_positive_number("http_timeout", config["http_timeout"],
+                                                  defaults["http_timeout"], integer=True))
     config["max_retries"] = int(_positive_number("max_retries", config["max_retries"],
                                                  defaults["max_retries"], integer=True))
 

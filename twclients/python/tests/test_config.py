@@ -95,13 +95,43 @@ def test_build_config_rejects_non_positive_numbers(tmp_path):
 
 def test_build_config_keeps_valid_numbers(tmp_path):
     path = tmp_path / "config.json"
-    path.write_text('{"http_timeout": 2.5, "max_retries": 4}')
+    path.write_text('{"http_timeout": 5, "max_retries": 4}')
     config = client_main.build_config(_args(config=str(path)))
 
-    assert config["http_timeout"] == 2.5
+    assert config["http_timeout"] == 5
     assert config["max_retries"] == 4
+    assert isinstance(config["http_timeout"], int), (
+        "Go decodes the key into int, C# through int.TryParse")
     assert isinstance(config["max_retries"], int), (
         "max_retries is compared with the reconnect counter")
+
+
+def test_build_config_rejects_fractional_numbers(tmp_path):
+    """Numeric keys are integers in every binding, so a float form is not
+    usable: Go decodes the key into int and rejects 2.5 and 10.0 alike,
+    C#'s int.TryParse rejects both strings. Truncating or accepting them
+    here would give Python a different timeout than the other clients read
+    from the same file (§11.4)."""
+    path = tmp_path / "config.json"
+    path.write_text('{"http_timeout": 2.5, "max_retries": 10.0}')
+    config = client_main.build_config(_args(config=str(path)))
+
+    assert config["http_timeout"] == 10
+    assert config["max_retries"] == 10
+
+
+def test_build_config_accepts_integer_valued_strings(tmp_path):
+    """"10" stays usable: C# reads every JSON number through its
+    string-typed configuration stack, and Python matched that before; only
+    the float form is refused."""
+    path = tmp_path / "config.json"
+    path.write_text('{"http_timeout": "5", "max_retries": "4"}')
+    config = client_main.build_config(_args(config=str(path)))
+
+    assert config["http_timeout"] == 5
+    assert config["max_retries"] == 4
+    assert isinstance(config["http_timeout"], int)
+    assert isinstance(config["max_retries"], int)
 
 
 def test_build_config_reads_existing_file(tmp_path):

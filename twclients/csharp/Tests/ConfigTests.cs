@@ -167,6 +167,27 @@ public class ConfigTests
     }
 
     [Fact]
+    public void Load_FractionalNumbersFallBackToDefaults()
+    {
+        // The numeric keys are integers in every binding: Go decodes them
+        // into int (encoding/json rejects 2.5 and 10.0 alike), Python
+        // refuses every float form, so the string-typed JSON stack must
+        // refuse them here too — int.TryParse does.
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["HttpTimeoutSeconds"] = "2.5",
+                ["MaxRetries"] = "10.0",
+            })
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration);
+
+        Assert.Equal(10, cfg.HttpTimeoutSeconds);
+        Assert.Equal(10, cfg.MaxRetries);
+    }
+
+    [Fact]
     public void Load_ReadsTerritoryWarsEnvVarPrefix()
     {
         // The env provider strips the prefix and matches the remaining key
