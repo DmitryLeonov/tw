@@ -102,7 +102,7 @@ twclients/csharp/
 ├── Program.cs                   # Точка входа
 ├── TerritoryWars.Client.csproj
 ├── Logger.cs                    # Dual writer (Console + file)
-├── Config.cs                    # Разрешение настроек (CLI > config.json/env > defaults)
+├── Config.cs                    # Разрешение настроек (CLI > env > config.json > defaults)
 ├── Wire.cs                      # Два общих JsonSerializerOptions: отправка и приём
 ├── ShutdownSignals.cs           # SIGTERM → тот же CancellationTokenSource, что Ctrl+C
 ├── Api/GameApiClient.cs         # HTTP API (join / state / leaderboard)
@@ -514,7 +514,12 @@ Env-переменные: `TERRITORYWARS_*` (префикс).
 
 ### 11.4 Приоритет конфигурации
 
-**Правило:** CLI-флаги > config.json > значения по умолчанию.
+**Правило:** CLI-флаги > env `TERRITORYWARS_*` (только C#) > config.json >
+значения по умолчанию. Env-переопределение читает один C#-клиент
+(`ConfigLoader.LoadSources` добавляет `AddEnvironmentVariables(prefix:
+"TERRITORYWARS_")` после JSON-источника, поэтому env побеждает config.json —
+пин `Load_ReadsTerritoryWarsEnvVarPrefix`); Go и Python переменных окружения
+не читают вовсе.
 
 **Правило:** путь из `--config` разрешается относительно **текущего
 каталога** во всех трёх клиентах — у Go (`os.Open`) и Python (`open`) он так
@@ -533,7 +538,17 @@ Env-переменные: `TERRITORYWARS_*` (префикс).
 предупреждение), но битый JSON — ошибка запуска: Go и C# печатают
 «Error loading config: ...» в stderr и завершаются с кодом 1. Python
 предупреждает и продолжает на значениях по умолчанию — осознанное отличие:
-фолбэк встроен в `load_config`, а не в точку вызова.
+фолбэк встроен в `load_config`, а не в точку вызова. Пустое значение
+`--config` (`--config ""`) во всех трёх клиентах равно непереданному пути:
+стек строится без файлов, клиент стартует на дефолтах с предупреждением о
+ненайденном файле (`ConfigFileFound=false`), а не падает и не молчит: C#
+раньше получал исключение `AddJsonFile("")` и код выхода 1, Python из-за
+guard'а `if config_path:` молча пропускал чтение. Каталог вместо файла тоже
+не молчаливая подмена: Python проверяет `is_file()` и предупреждает, как Go
+и C# (пины `LoadSources_EmptyConfigPathIsTreatedAsMissing`,
+`ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`,
+`test_build_config_empty_config_path_warns_and_uses_defaults`,
+`test_load_config_directory_path_is_reported`).
 
 **Правило:** значение ключа не своего типа (числовой ключ со строкой, как
 `"http_timeout": "ten"`, или строковый ключ с числом, как `"strategy": 5`)
@@ -849,13 +864,28 @@ cd twclients/python && uv run pytest tests/ -v
   (`test_build_config_whitespace_cli_flags_fall_back_to_file`, §11.4);
   предупреждения `build_config` доходят до логгера: `main()` проигрывает
   собранный список после `setup_logging`
-  (`test_main_flushes_config_warnings_to_the_log`, §11.4/§12).
+  (`test_main_flushes_config_warnings_to_the_log`, §11.4/§12);
+  пустое значение `--config` (`--config ""`) — тот же путь, что у
+  ненайденного файла: предупреждение и значения по умолчанию, а не тихий
+  стек без файла (`test_build_config_empty_config_path_warns_and_uses_defaults`
+  — раньше guard `if config_path:` молча пропускал чтение); каталог вместо
+  файла не остаётся молчаливой подменой дефолтами — `load_config` проверяет
+  `is_file()` и сообщает о проблеме чтения (`test_load_config_directory_path_is_reported`,
+  паритет с Go/C#); ошибка разбора argparse (неизвестная опция) — код выхода 1
+  с usage, а не 2: `--log-level` уже выведен из argparse ради фолбэка §11,
+  и коды выхода usage-ошибок выровнены с Go/C#
+  (`test_parse_args_usage_error_exits_one`, §13.1.7).
 - `test_models.py` — serialization/deserialization (Point, Cell, PublicPlayer, Observation, Action, ActionMessage, JoinResponse, Event),
   хелпер `Observation.final_snapshot` — синтетический снимок с `game_over=true`
   для случая нечитаемого финального состояния (§6.1 п.7);
   у модели нет не-тороидального хелпера смежности — карта заворачивается
   движком, и такой хелпер молча даёт неверных соседей на границе.
-- `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback).
+- `test_strategy.py` — SimpleStrategy (empty cells, attack, expand, fortify, pass, defensive fallback);
+  source-hygiene-пин `test_aggressive_does_not_duplicate_simple_target_scanners`:
+  `AggressiveStrategy` не несёт копию сканеров `SimpleStrategy` — общие
+  `_find_attack_target`/`_find_expand_target`/`_neighbors` живут одной
+  реализацией на уровне модуля, классовые хелперы остаются точками
+  расширения и делегируют им (корень AGENTS §2 п.3).
 - `test_main_interrupt.py` — коды выхода `main()` при Ctrl+C и SIGTERM
   (§13.1.7), фатальном вердикте `join` (код 1 —
   `FatalRejoinError`, §13.2) и при исчерпании бюджета реконнектов (код 0) —
@@ -928,11 +958,19 @@ cd twclients/python && uv run pytest tests/ -v
   (`[CONFIG] Player: AnchorBot`, без предупреждения), а `ClientProcess_MalformedConfig_ExitsOneWithNotice`
   запускает клиент с битым config.json: предупреждение о ненайденном файле не
   распространяется на непарсящийся JSON — клиент печатает
-  `[CONFIG] Error loading config: ...` и выходит с кодом 1, как Go.
+  `[CONFIG] Error loading config: ...` и выходит с кодом 1, как Go;
+  пустой путь `--config ""` не роняет `AddJsonFile("")` — `LoadSources`
+  сворачивает его в «файл не найден», клиент стартует на дефолтах с
+  предупреждением (`LoadSources_EmptyConfigPathIsTreatedAsMissing` и
+  `ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`, реальный запуск
+  против HttpListener-заглушки, §11.4).
 - `Tests/CliArgumentTests.cs` — разбор командной строки самим бинарником:
   неизвестная опция и опция без значения — сообщение, usage и код выхода 1
   (раньше парсер молча их игнорировал, usage не печатался; Go — exit 1 с usage
-  flag, Python — exit 2 с usage argparse).
+  flag, Python — тоже exit 1 с usage: `_UsageExitOneParser` выровнял коды,
+  argparse-двойка осталась только внутри argparse, §13.1.7). Пустой
+  `--config ""` — предупреждение и старт на дефолтах
+  (`ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`, §11.4).
 - `Tests/LoggerTests.cs` — недоступный путь лога: `Logger.Init` не бросает,
   предупреждение в stderr, клиент работает только через консоль (§12);
   запись в файл идёт только через защищённый helper (source-hygiene: ни одного
@@ -1225,8 +1263,11 @@ pretty-print пунктов меню (`state`/`leaderboard`) и наличие �
 
 Если установлен Windows Terminal (`wt`), `run.cmd` перезапускает себя в новом
 окне `wt` (`-w new`), а сервер и клиенты открываются в фоновых вкладках этого
-же окна (`wt -w 0 new-tab ...`). Без `wt` каждый процесс запускается через
-`start "Name" /I cmd.exe /c "cd /d dir && command"` в отдельном окне консоли.
+же окна (`wt -w 0 new-tab ...`). Без `wt` сервер запускается напрямую —
+`start "TW Server" /D "<каталог сервера>" bin\twserver.exe -config ...`
+(своего stdin он не теряет: окно сервера интерактивно), а каждый клиент —
+через `start "Name" /I cmd.exe /c "cd /d dir && command"` в отдельном окне
+консоли (`/I` нужен, чтобы `Ctrl+C` не уходил окну лаунчера).
 
 **Правило:** Все три клиента используют одинаковый паттерн запуска на Windows.
 
@@ -1260,6 +1301,17 @@ Enter именно в ней (решение пользователя).
 `--strategy` у C# / `--log-level` у Go и Python), неизвестная опция — ошибка
 с подсказкой Usage. Пин: `TestClientLaunchers_FlagsMatchUsage` проходит по
 всем трём каталогам клиентов.
+
+**Правило:** Родной флаг лаунчера — pass-through, а не источник значения:
+`LOGLEVEL`/`STRATEGY` в скриптах пусты по умолчанию, и флаг добавляется к
+командной строке клиента только когда оператор его передал
+(`ARGS+=` в `run.sh`, `EXTRA` в `run.cmd`). Засеянный дефолт (`--log-level INFO`,
+`--strategy simple`) был CLI-флагом, которого оператор не просил, а по §11.4
+CLI побеждает config.json — правка `log_level`/`Strategy` в файле через
+`./run.sh` не применялась, при этом корневой `run.sh` передаёт клиентам только
+`--name`/`--config`, и там файл работал. Пин:
+`TestClientLaunchers_NativeFlagIsPassThroughNotDefault` (bash-половина гоняет
+реальный `run.sh` с echo-стабом клиента, cmd-половина статическая).
 
 **Принятые ограничения запуска (решения пользователя):**
 
