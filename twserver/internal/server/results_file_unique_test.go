@@ -5,7 +5,49 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"twserver/internal/game"
 )
+
+// TestPrintResults_RollsBackPairOnTextWriteFailure: when the claimed text
+// file cannot be written, both claimed names must disappear — the rollback
+// uniqueResultsPair documents (twserver/AGENTS §15.8). A zero-byte txt left
+// behind would sit next to the retried -2 pair as an empty fake record of
+// the same second.
+func TestPrintResults_RollsBackPairOnTextWriteFailure(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   10,
+		TurnDelay:  time.Second,
+		Width:      10,
+		Height:     10,
+	})
+	rm := NewRoundManager(engine, make(chan struct{}))
+	defer rm.Stop()
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	dir := t.TempDir()
+	rm.SetResultsDir(dir)
+	// Force the failure after the pair is claimed: closing the file makes
+	// the write fail with "file already closed".
+	rm.faultBeforeTextWrite = func(f *os.File) { _ = f.Close() }
+	if err := rm.PrintResults(); err == nil {
+		t.Fatal("expected the injected post-claim write failure")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read results dir: %v", err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("claimed pair not rolled back, leftovers: %v", names)
+	}
+}
 
 // resultsStem is the pair identity: the text table and the HTML snapshot of
 // one match must share everything but the extension (AGENTS §15.8).

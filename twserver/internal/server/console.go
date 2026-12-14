@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 )
 
 // Console runs an interactive command loop reading from stdin.
@@ -109,5 +111,38 @@ func (s *Server) Console() {
 		default:
 			fmt.Printf("Unknown command: %s (try: start, stop, pause, resume, results, quit)\n", line)
 		}
+	}
+}
+
+// WatchHeadlessShutdown is the headless replacement for the console "quit"
+// command (twserver/AGENTS §15.9). With stdin closed (nohup, /dev/null) no
+// command can ever be typed, so the process would have no graceful stop:
+// SIGQUIT/SIGKILL skip the shutdown sequence and leave a running match
+// without its record. The watcher receives SIGINT/SIGTERM for the whole
+// process lifetime — while the console is interactive the signals are
+// dropped (the server must survive harness process-group kills, §5.5), and
+// from the moment the console has given up on stdin they run the quit
+// sequence instead.
+func (s *Server) WatchHeadlessShutdown() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	s.watchShutdownSignals(ch)
+}
+
+// watchShutdownSignals consumes signals until the channel closes and runs
+// the quit sequence (Server.Shutdown, the process-owner hook, exit) as soon
+// as stdin is known to be closed. Split out so tests can drive it with a
+// channel instead of real process signals.
+func (s *Server) watchShutdownSignals(ch <-chan os.Signal) {
+	for sig := range ch {
+		if !s.stdinIsClosed() {
+			continue // interactive console: ignore, survive harness kills
+		}
+		log.Printf("Received %s with console stdin closed — shutting down.", sig)
+		fmt.Println("Shutting down...")
+		s.Shutdown()
+		s.runShutdownHook()
+		consoleExit(0)
+		return // consoleExit returns only in tests; production never gets here
 	}
 }

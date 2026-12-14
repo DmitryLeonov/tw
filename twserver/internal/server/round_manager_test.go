@@ -1,12 +1,66 @@
 package server
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"twserver/internal/game"
 )
+
+// TestActionQueue_CapacityCoversFairnessBound: the shared inbound queue must
+// be able to hold every participant's full per-player fairness cap at once.
+// With the old hardcoded 256 and a legal max_players=40 (8×40=320 > 256),
+// the 257th submission parked its sender while the loop was not draining the
+// queue — a paused match or the pre-start window — and a WS reader parked in
+// SubmitAction stops refreshing its pong deadline and gets dropped mid-match.
+func TestActionQueue_CapacityCoversFairnessBound(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 40,
+		MaxTurns:   100,
+		TurnDelay:  time.Second,
+		Width:      40,
+		Height:     40,
+	})
+	rm := NewRoundManager(engine, make(chan struct{}))
+	defer rm.Stop()
+
+	if want := defaultMaxPendingActions * 40; cap(rm.actionCh) < want {
+		t.Fatalf("actionCh capacity %d, want at least %d (max_players × per-player cap)", cap(rm.actionCh), want)
+	}
+
+	ids := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		p, err := engine.Join(fmt.Sprintf("P%02d", i))
+		if err != nil {
+			t.Fatalf("join %d: %v", i, err)
+		}
+		rm.Connect(p.ID)
+		ids = append(ids, p.ID)
+	}
+
+	// gameStarted is never closed, so the loop never drains the queue —
+	// the same consumer-less state a pause produces. Every player submits
+	// exactly its fairness cap; none may block.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, id := range ids {
+			for j := 0; j < defaultMaxPendingActions; j++ {
+				rm.SubmitAction(id, game.ActionMessage{
+					Type:    "ACTION",
+					Actions: []game.Action{{Type: "pass"}},
+				})
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("submissions blocked: the queue cannot hold the fairness bound of the roster")
+	}
+}
 
 func newTestRoundManager(t *testing.T) (*RoundManager, *game.Engine) {
 	t.Helper()

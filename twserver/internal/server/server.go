@@ -605,9 +605,10 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)).Decode(&req); err != nil {
-		// A name over the §3 limit always exceeds the body cap, so the
-		// decode fails before the explicit check below can run. Report
-		// that case as a name-length problem, not as malformed input
+		// A name over the §3 limit always exceeds the body cap: the cap
+		// equals MaxNameBytes and the JSON envelope alone is 11 bytes, so
+		// no decoded name can be over the limit. Report the oversized-body
+		// case as a name-length problem, not as malformed input
 		// ("invalid JSON" was misleading).
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -620,15 +621,9 @@ func (s *Server) Join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	// api-spec §3: name is at most MaxNameBytes. Checked here for the
-	// plain 400 status; engine.Join enforces the same rule for every
-	// other path (built-in bots), so it cannot be bypassed.
-	if len(name) > game.MaxNameBytes {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("player name is too long (max %d bytes)", game.MaxNameBytes),
-		})
-		return
-	}
+	// api-spec §3: the name length limit needs no explicit check here —
+	// an oversized name already failed the body cap above, and engine.Join
+	// enforces the same rule for every path (built-in bots included).
 	// The started check and the registration run under one s.mu hold
 	// (the body is already decoded — s.mu is never held across network
 	// IO): StartGame counts humans and spawns bots under the same lock

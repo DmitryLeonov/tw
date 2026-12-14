@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -622,5 +624,152 @@ func TestConsole_CommandsListedBeforeEveryPrompt(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "=== Territory Wars Console ===") {
 		t.Errorf("startup banner missing:\n%s", out.String())
+	}
+}
+
+// TestHeadlessShutdown_SignalsRunQuitSequence: with stdin closed the console
+// "quit" can never be typed, so SIGINT/SIGTERM must run the same shutdown
+// sequence (twserver/AGENTS §5.5, §15.9) — otherwise a headless server (the
+// way run.sh starts it) has no graceful stop at all. While stdin is still
+// open the signals must be dropped: the server survives harness
+// process-group kills. Driven through the channel seam instead of real
+// process signals.
+func TestHeadlessShutdown_SignalsRunQuitSequence(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   100,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	srv.rounds.SetResultsDir(t.TempDir())
+
+	oldExit := consoleExit
+	var codes []int
+	consoleExit = func(code int) { codes = append(codes, code) }
+	t.Cleanup(func() { consoleExit = oldExit })
+
+	hookRan := false
+	srv.SetShutdownHook(func() { hookRan = true })
+
+	ch := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	go func() {
+		srv.watchShutdownSignals(ch)
+		close(done)
+	}()
+
+	// Interactive phase: stdin alive — the signal is received and dropped.
+	ch <- syscall.SIGTERM
+	select {
+	case <-done:
+		t.Fatal("watcher ran the shutdown sequence while stdin was open")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if len(codes) != 0 {
+		t.Fatalf("exit called during the interactive phase: %v", codes)
+	}
+
+	// Headless phase: the console saw EOF — the next signal runs quit.
+	srv.markStdinClosed()
+	ch <- syscall.SIGINT
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no shutdown sequence after SIGINT with stdin closed")
+	}
+	if len(codes) != 1 || codes[0] != 0 {
+		t.Errorf("consoleExit calls: %v, want exactly [0]", codes)
+	}
+	if !hookRan {
+		t.Error("the process-owner shutdown hook did not run")
+	}
+}
+
+// TestConsole_ResultsAfterFailedSavePrintsTableOnce: when the record write
+// fails (here: a results dir that cannot be created), a console `results`
+// press must
+// still print the table exactly once. PrintResults puts the table on stdout
+// BEFORE any file IO, so the failed save must not make ShowResults print a
+// second copy after it — the operator used to see the identical table
+// back-to-back.
+func TestConsole_ResultsAfterFailedSavePrintsTableOnce(t *testing.T) {
+	engine := game.NewEngine(game.Config{
+		MaxPlayers: 2,
+		MaxTurns:   1,
+		TurnDelay:  50 * time.Millisecond,
+		Width:      10,
+		Height:     10,
+	})
+	srv := New(engine)
+	// A results dir whose parent is a regular file: MkdirAll fails with
+	// ENOTDIR for every user, including the root that test containers run
+	// as (a chmod-based read-only dir would not stop root).
+	blockedParent := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blockedParent, nil, 0o644); err != nil {
+		t.Fatalf("create blocker file: %v", err)
+	}
+	srv.rounds.SetResultsDir(filepath.Join(blockedParent, "results"))
+	defer srv.Shutdown()
+
+	logs := captureLog(t)
+	if _, err := engine.Join("P1"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if started, err := srv.StartGame(); !started || err != nil {
+		t.Fatalf("start: started=%v err=%v", started, err)
+	}
+	// The match ends on its own; the game-over save hits the read-only dir.
+	// The log line proves that save attempt completed and released the
+	// resultsSaved claim, so the console press below is deterministic.
+	if !waitEngineState(engine, func() bool { return engine.IsGameOver() }, 5*time.Second) {
+		t.Fatal("match did not finish")
+	}
+	if !waitForLog(logs, "failed to create results dir", 5*time.Second) {
+		t.Fatal("game-over save never hit the blocked results dir")
+	}
+
+	// Capture stdout only now: the game-over path already had its table.
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	os.Stdout = w
+	out := &syncBuf{}
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := r.Read(buf)
+			if n > 0 {
+				out.Write(buf[:n])
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		os.Stdout = old
+		w.Close()
+		<-copied
+		r.Close()
+	})
+
+	keys := startConsoleWithFakeStdin(t, srv)
+	if _, err := keys.Write([]byte("results\n")); err != nil {
+		t.Fatalf("write results: %v", err)
+	}
+	if !waitForLog(out, "=== Results by Name ===", 5*time.Second) {
+		t.Fatalf("results press printed no table:\n%s", out.String())
+	}
+	// Give a would-be second print a window to arrive.
+	time.Sleep(300 * time.Millisecond)
+	text := out.String()
+	if n := strings.Count(text, "=== Results by Name ==="); n != 1 {
+		t.Errorf("results press printed the table %d times, want exactly 1:\n%s", n, text)
 	}
 }

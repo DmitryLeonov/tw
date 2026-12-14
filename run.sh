@@ -127,9 +127,11 @@ if [ "$RUN_BOTS" = true ]; then
 else
   # No bots: start server without bots so external clients can join first.
   # The generated config lives next to the server's own config.json: relative
-  # paths inside it (results_dir, default "results") resolve against the
-  # config file's directory, so match records land in twserver/results for
-  # both launcher paths instead of the temp directory.
+  # paths inside it (results_dir, default "results"; logs_dir) resolve against
+  # the config file's directory, so match records land in twserver/results for
+  # both launcher paths instead of the temp directory. logs_dir is required:
+  # without it the server logs only to stdout, which nohup sends to /dev/null,
+  # and the startup-fail hint below would point at a log that never exists.
   cat > "$SERVER_DIR/server_nobots.json" <<EOF
 {
   "port": 8080,
@@ -138,6 +140,7 @@ else
   "width": 40,
   "height": 40,
   "turn_delay": "1s",
+  "logs_dir": "logs",
   "bots_enabled": false
 }
 EOF

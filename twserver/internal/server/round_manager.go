@@ -133,6 +133,12 @@ type RoundManager struct {
 	// timer appends its result to turnTimerStops under rm.mu.
 	recordTurnTimer bool
 	turnTimerStops  []bool
+
+	// Test instrumentation: faultBeforeTextWrite, when set before a save,
+	// receives the freshly claimed text file right before its content is
+	// written. Tests use it to force a post-claim write failure (closing
+	// the file yields "file already closed") and observe the pair rollback.
+	faultBeforeTextWrite func(textFile *os.File)
 }
 
 type playerAction struct {
@@ -151,12 +157,28 @@ type playerAction struct {
 // first rejection per connection generation is logged.
 const defaultMaxPendingActions = 8
 
+// actionQueueCapacity sizes the shared inbound queue so the per-player
+// fairness cap can never park a sender: every participant must be able to
+// hold its full cap (maxPending per player) without the queue filling up.
+// The old hardcoded 256 was unrelated to both constants — with
+// max_players ≥ 33 the sum of the caps exceeded the queue, and one burst
+// (or any action submitted while the match is paused: the event loop does
+// not drain the queue during a pause) wedged a WS reader inside
+// SubmitAction until its pong deadline dropped the connection. 256 stays
+// as the floor for small rosters.
+func actionQueueCapacity(maxPending, maxPlayers int) int {
+	if n := maxPending * maxPlayers; n > 256 {
+		return n
+	}
+	return 256
+}
+
 func NewRoundManager(engine *game.Engine, gameStarted chan struct{}) *RoundManager {
 	ctx, cancel := context.WithCancel(context.Background())
 	rm := &RoundManager{
 		engine:      engine,
 		clients:     make(map[string]*clientState),
-		actionCh:    make(chan playerAction, 256),
+		actionCh:    make(chan playerAction, actionQueueCapacity(defaultMaxPendingActions, engine.Config().MaxPlayers)),
 		ctx:         ctx,
 		cancel:      cancel,
 		gameStarted: gameStarted,
@@ -898,12 +920,19 @@ func (rm *RoundManager) PrintResults() error {
 	}
 	textPath := textFile.Name()
 	htmlPath := htmlFile.Name()
+	if rm.faultBeforeTextWrite != nil {
+		rm.faultBeforeTextWrite(textFile)
+	}
 	if _, err := textFile.WriteString(text); err != nil {
 		_ = textFile.Close()
 		_ = htmlFile.Close()
-		// The text record did not make it: drop the claimed html so the
-		// directory does not hold an empty page next to a broken record.
+		// The text record did not make it: roll back the whole claimed
+		// pair, the same rollback uniqueResultsPair documents — both names
+		// were created by this call (O_EXCL), so removing them deletes only
+		// our own claim. Leaving a zero-byte txt behind would pair it with
+		// nothing while the retried save takes the next suffix.
 		_ = os.Remove(htmlPath)
+		_ = os.Remove(textPath)
 		log.Printf("Warning: failed to save results to %s: %v", textPath, err)
 		return fmt.Errorf("write %s: %w", textPath, err)
 	}
@@ -948,7 +977,9 @@ func (rm *RoundManager) PrintResults() error {
 // saveMu, so repeated presses no longer mint a file per keypress and
 // cannot race the game over/stop saves inside uniqueResultsPair.
 // When the match was already recorded (by this command or
-// the game over/stop path) only the table is printed again.
+// the game over/stop path) only the table is printed again — and a save
+// that FAILED also prints only once: PrintResults puts the table on stdout
+// before any file IO, so the fallback print below must not repeat it.
 //
 // Only a finished match is recorded: resultsSaved is
 // match-scoped, so a `results` press during the match used to claim the
@@ -956,8 +987,10 @@ func (rm *RoundManager) PrintResults() error {
 // written — the results directory then held one file saying
 // "Game over: no". The table itself stays available at any time.
 func (rm *RoundManager) ShowResults() {
-	if rm.engine.IsGameOver() && rm.recordResults() {
-		return // claimed the save: PrintResults already printed the table
+	if rm.engine.IsGameOver() {
+		if recorded, printed := rm.recordResults(); recorded || printed {
+			return // the table already reached stdout through PrintResults
+		}
 	}
 	if text, ok := rm.resultsText(); ok {
 		fmt.Print(text)
@@ -974,8 +1007,11 @@ func (rm *RoundManager) ShowResults() {
 // behind the first one's IO; if the write fails the claim is released again
 // and the match can still be recorded by a later stop.
 //
-// Returns true when this call was the one that recorded the match.
-func (rm *RoundManager) recordResults() bool {
+// Returns (recorded, printed): recorded is true when this call was the one
+// that recorded the match; printed reports that PrintResults already sent
+// the table to stdout — it prints before any file IO, so a failed record
+// must not make a console caller print the table a second time.
+func (rm *RoundManager) recordResults() (recorded, printed bool) {
 	rm.saveMu.Lock()
 	defer rm.saveMu.Unlock()
 
@@ -987,15 +1023,17 @@ func (rm *RoundManager) recordResults() bool {
 	rm.mu.Unlock()
 
 	if !claimed {
-		return false
+		return false, false
 	}
+	// PrintResults prints the table before the first file call, so once it
+	// is entered the stdout copy is already out.
 	if err := rm.PrintResults(); err != nil {
 		rm.mu.Lock()
 		rm.resultsSaved = false
 		rm.mu.Unlock()
-		return false
+		return false, true
 	}
-	return true
+	return true, true
 }
 
 func (rm *RoundManager) cleanupAll() {
@@ -1154,7 +1192,10 @@ func (rm *RoundManager) SaveResultsOnStop() bool {
 	}
 	// One critical section for check + write + flag: StopGame
 	// and Shutdown may run concurrently, and the write is file IO.
-	return rm.recordResults()
+	// The stdout copy is the console's concern (ShowResults), not the
+	// stop path's: only the record matters here.
+	recorded, _ := rm.recordResults()
+	return recorded
 }
 
 // Restart creates a fresh context and restarts the event loop.

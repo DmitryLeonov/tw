@@ -7,10 +7,8 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 
 	"twserver/internal/game"
@@ -155,9 +153,13 @@ func main() {
 		}
 	})
 
-	// Ignore SIGINT/SIGTERM so the server survives harness process-group kills.
-	// The server can still be stopped via /api/v1/stop or console "quit" command.
-	signal.Ignore(syscall.SIGINT, syscall.SIGTERM)
+	// SIGINT/SIGTERM never kill the process while the console is interactive:
+	// the server must survive harness process-group kills. Once the console
+	// has seen stdin EOF — a headless start: nohup, stdin from /dev/null —
+	// "quit" can never be typed, and the watcher runs the same shutdown
+	// sequence on those two signals instead, so the process keeps a graceful
+	// stop path (twserver/AGENTS §5.5, §15.9).
+	go srv.WatchHeadlessShutdown()
 
 	// Interactive console.
 	go srv.Console()

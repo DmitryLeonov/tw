@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -114,6 +115,69 @@ func dedup(sorted []string) []string {
 		}
 	}
 	return out
+}
+
+// TestLauncherParity_NoBotsConfigKeepsLogs: the --no-bots branch generates
+// server_nobots.json on the fly. Without logs_dir the server logs only to
+// stdout — which both launchers redirect away — while their own
+// startup-failure hint sends the operator to twserver/logs/server.log, a
+// file the generated config made impossible to create. The generated config
+// must carry logs_dir (resolved next to the config file, like results_dir)
+// so the hint names a log the launcher actually produces. The bots branch
+// uses twserver/config.json, which already has the key.
+func TestLauncherParity_NoBotsConfigKeepsLogs(t *testing.T) {
+	sh := readLauncher(t, "run.sh")
+	cmd := readLauncher(t, "run.cmd")
+
+	// run.sh writes the config through a <<EOF heredoc.
+	shStart := strings.Index(sh, `server_nobots.json" <<EOF`)
+	if shStart < 0 {
+		t.Fatal("run.sh: no server_nobots.json heredoc — test lost its subject")
+	}
+	shEnd := strings.Index(sh[shStart:], "\nEOF")
+	if shEnd < 0 {
+		t.Fatal("run.sh: server_nobots.json heredoc is not closed — test lost its subject")
+	}
+	shJSON := sh[shStart : shStart+shEnd]
+	if i := strings.Index(shJSON, "{"); i >= 0 {
+		shJSON = shJSON[i:]
+	}
+
+	// run.cmd writes it with a single echo line.
+	cmdJSON := ""
+	for _, line := range strings.Split(cmd, "\n") {
+		if i := strings.Index(line, `echo { "port"`); i >= 0 {
+			cmdJSON = line[i+len("echo "):]
+			if j := strings.Index(cmdJSON, " > "); j >= 0 {
+				cmdJSON = cmdJSON[:j]
+			}
+		}
+	}
+	if cmdJSON == "" {
+		t.Fatal(`run.cmd: no generated server_nobots.json echo line — test lost its subject`)
+	}
+
+	for _, s := range []struct{ name, body string }{{"run.sh", shJSON}, {"run.cmd", cmdJSON}} {
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(s.body), &cfg); err != nil {
+			t.Errorf("%s: generated nobots config is not valid JSON (%v):\n%s", s.name, err, s.body)
+			continue
+		}
+		if got, ok := cfg["logs_dir"]; !ok {
+			t.Errorf("%s: generated nobots config has no logs_dir — the crash hint would point at a log the config disables:\n%s", s.name, s.body)
+		} else if got != "logs" {
+			t.Errorf("%s: nobots logs_dir is %v, want \"logs\" (twserver/logs/server.log)", s.name, got)
+		}
+	}
+
+	// The hint the config must support: both launchers name server.log when
+	// the server dies at once.
+	if !strings.Contains(sh, "twserver/logs/server.log") {
+		t.Error("run.sh: startup-fail hint no longer names twserver/logs/server.log — pairing test lost its subject")
+	}
+	if !strings.Contains(cmd, `twserver\logs\server.log`) {
+		t.Error(`run.cmd: startup-fail hint no longer names twserver\logs\server.log — pairing test lost its subject`)
+	}
 }
 
 // TestLauncherParity_WtRelaunchKeepsFlags: run.cmd reopens

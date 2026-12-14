@@ -157,10 +157,13 @@ if "%RUN_BOTS%"=="true" (
     echo Server started [bots enabled]
 ) else (
     REM Config next to the server's own config.json: relative paths inside it
-    REM (results_dir, default "results") resolve against the config file's
-    REM directory, so results land in %SERVER_DIR%\results for both paths.
+    REM (results_dir, default "results"; logs_dir) resolve against the config
+    REM file's directory, so results land in %SERVER_DIR%\results for both
+    REM paths. logs_dir is required: without it the server logs only to
+    REM stdout, which is redirected away, and the startup-fail hint below
+    REM would point at a log that never exists.
     set "SERVER_CONFIG=%SERVER_DIR%\server_nobots.json"
-    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "bots_enabled": false } > "!SERVER_CONFIG!"
+    echo { "port": 8080, "max_players": 30, "max_turns": 200, "width": 40, "height": 40, "turn_delay": "1s", "logs_dir": "logs", "bots_enabled": false } > "!SERVER_CONFIG!"
     echo Server started [no bots -- clients play]
 )
 if "!USE_WT!"=="true" (
