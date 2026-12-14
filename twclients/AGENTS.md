@@ -577,12 +577,17 @@ Env-переменные: `TERRITORYWARS_*` (префикс).
 на значениях по умолчанию. Само значение сохраняется как написано — trimmed
 только проверка пустоты; пробельный `logs_dir` сворачивается в пустой
 (консольный режим), каталог из пробелов не создаётся. То же правило действует
-для **CLI-флагов**: Python валидирует строковые ключи после слияния, C#
-проводит значения флагов через `WithFallback`/`IsNullOrWhiteSpace`; Go же
-подставлял флаги дословно уже после `config.Load`, и `--name "   "` регистрировал
-имя из пробелов (409 `player name is required`, exit 1) там, где C#/Python
-стартовали на default (exit 0) — теперь пробельный флаг равен непереданному
-флагу, пин `TestRunWhitespaceCLIArgsFallBackToConfigThenDefaults`.
+для **CLI-флагов**: пробельный флаг равен непереданному, значение из
+config-файла сохраняется — C# проводит значения флагов через
+`WithFallback`/`IsNullOrWhiteSpace` (запинено
+`Load_EmptyCliArgsFallBackToFileThenDefaults`), Go проверяет пустоту флага
+trimmed, Python пропускает такое значение до слияния. Go раньше подставлял
+флаги дословно уже после `config.Load`, и `--name "   "` регистрировал имя из
+пробелов (409 `player name is required`, exit 1) там, где C#/Python стартовали
+без флага (exit 0); Python же сливал `"   "` и затем скатывался к default,
+теряя годное значение из файла — финальное значение отличалось от C#. Пины
+`TestRunWhitespaceCLIArgsFallBackToConfigThenDefaults` и
+`test_build_config_whitespace_cli_flags_fall_back_to_file`.
 
 ## 12. Логирование
 
@@ -838,7 +843,10 @@ cd twclients/python && uv run pytest tests/ -v
   предупреждением — без guard'а `isinstance(value, bool)` Python молча делал
   из `true` единицу (§11.4); строковые ключи с не-строением (`"server": 5`) и
   пробельные значения (`"strategy": "   "`) получают default — не строка
-  отмечается предупреждением, пустота и пробелы молча (§11.4);
+  отмечается предупреждением, пустота и пробелы молча (§11.4); пробельное
+  значение CLI-флага (`--name "   "`) равно непереданному флагу и не затирает
+  значение из файла — паритет с C#
+  (`test_build_config_whitespace_cli_flags_fall_back_to_file`, §11.4);
   предупреждения `build_config` доходят до логгера: `main()` проигрывает
   собранный список после `setup_logging`
   (`test_main_flushes_config_warnings_to_the_log`, §11.4/§12).
