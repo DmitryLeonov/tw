@@ -1079,8 +1079,10 @@ cd twclients/python && uv run pytest tests/ -v
   (§3), round-trip `ActionMessage` опциями отправки и чтения (§15).
 - `Tests/ProjectHygieneTests.cs` — в csproj клиента нет неиспользуемого
   пакета `Microsoft.Extensions.Logging.*` (логирование — собственный
-  `Logger.cs`) и нет `Microsoft.Extensions.Configuration.Binder`
-  (конфиг читается индексатором `IConfiguration`, байндинг не используется).
+  `Logger.cs`), нет `Microsoft.Extensions.Configuration.Binder`
+  (конфиг читается индексатором `IConfiguration`, байндинг не используется)
+  и нет `Microsoft.Extensions.Configuration.EnvironmentVariables` —
+  остатка удалённого env-переопределения (§11.4).
 - `Tests/SignalTests.cs` — SIGTERM отменяет `CancellationTokenSource`
   вместо убийства процесса дефолтной диспозицией (143): сигнал подаётся
   хост-процессу теста, проверяются отмена токена и выживание процесса;

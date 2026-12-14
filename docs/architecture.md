@@ -44,7 +44,7 @@ Engine — единственный источник истины о состо�
 | `Authenticate(token string) (*Player, bool)` | Идентификация по токену |
 | `SetConnected(playerID string, connected bool)` | Обновление статуса подключения |
 | `Observation(playerID string) (*Observation, error)` | Снимок состояния игрока; включает допустимые цели действий (`expand_targets`/`attack_targets`/`fortify_targets`) — вычислители целей в движке неэкспортированные, публичный контракт — сами списки в Observation |
-| `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия с валидацией (ресурсы, координаты, допустимость); только ставит действие в очередь текущего хода, ход не разрешает; результат — `SubmitResult` |
+| `Submit(playerID string, msg ActionMessage) *SubmitResult` | Приём действия текущего хода: валидация сообщения (статус участника, тип, номер хода, состав — ровно одно действие без повтора); ресурсы, координаты и допустимость проверяются при разрешении хода (`applyActionLocked`), отказ — `RejectError` (результат всегда ненулевой); только ставит действие в очередь, ход не разрешает |
 | `BeginRound()` | Отмечает начало раунда: обновляет метку `roundStarted` (первый ход получает полное окно `TurnDelay`); действия не трогает |
 | `ResolveExpiredTurn() bool` | Единственный путь, продвигающий ход: разрешает ход, если он прожил полное окно `TurnDelay` (незавершённые игроки просто не участвуют); раньше окна отказывает |
 | `RemainingTurnWindow() time.Duration` | Остаток окна текущего хода по часам движка (не отрицательный); нужен event loop для перезапуска таймера, сработавшего раньше окна |
@@ -686,7 +686,7 @@ cd twclients/csharp && dotnet test Tests/
 | `Tests/WebSocketConnectionTests.cs` | Установка WS-соединения: handshake ограничен `http_timeout` (mock принимает TCP и молчит на upgrade); dial по пути из `websocket_url` join-ответа, пустое значение → `/ws` |
 | `Tests/ActionSerializationTests.cs` | Wire-формат `ACTION`: `pass` без ключа `target`, целевое действие с `target` — паритет с Go/Python |
 | `Tests/ModelSerializationTests.cs` | Разбор wire-формы ответов сервера моделью: `Observation` целиком, `Cell` без ключа `owner` (Go `omitempty`), `game_over: true`, `ServerEvent` без ключа `turn` → ход 0, событие с `observation`/`results`, `JoinResponse`, round-trip `ActionMessage` — тесты используют прод-опции `Wire.SendOptions`/`Wire.ReceiveOptions` |
-| `Tests/ProjectHygieneTests.cs` | csproj клиента не содержит неиспользуемых пакетов: `Microsoft.Extensions.Logging.*` (логирование — собственный `Logger.cs`) и `Microsoft.Extensions.Configuration.Binder` (конфиг читается индексатором `IConfiguration`) |
+| `Tests/ProjectHygieneTests.cs` | csproj клиента не содержит неиспользуемых пакетов: `Microsoft.Extensions.Logging.*` (логирование — собственный `Logger.cs`), `Microsoft.Extensions.Configuration.Binder` (конфиг читается индексатором `IConfiguration`) и `Microsoft.Extensions.Configuration.EnvironmentVariables` (остаток удалённого env-переопределения, §11.4) |
 | `Tests/ClientProcess.cs` | не тест, а хелпер: запускает собранный бинарник клиента процессом (временный рабочий каталог, захват stdout/exit code) — нужен там, где поведение живёт только в реальном процессе (относительный `--config`, битый config.json, разбор CLI) |
 
 ### 9.4 Клиенты (Go)
