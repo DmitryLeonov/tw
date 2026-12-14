@@ -3,7 +3,8 @@ using Microsoft.Extensions.Configuration;
 namespace TerritoryWars;
 
 /// <summary>
-/// Resolved client settings. Priority: CLI args > config.json / env vars >
+/// Resolved client settings. Priority: CLI args > env vars (TERRITORYWARS_*,
+/// added after the JSON source so they beat config.json) > config.json >
 /// defaults (AGENTS §11.4).
 /// </summary>
 public sealed class ClientConfig
@@ -59,6 +60,19 @@ public static class ConfigLoader
     /// </summary>
     public static ConfigSources LoadSources(string configPath)
     {
+        // A blank --config value is not a path: AddJsonFile("") throws
+        // "File path must be a non-empty string", so `--config ""` died
+        // with exit 1 while `--config "   "` warned and started on the
+        // defaults. §11.4 makes a missing config file defaults + warning,
+        // so a blank path gets the same treatment as a mistyped one:
+        // no JSON source, ConfigFileFound=false, and Program.cs prints
+        // the existing "config file ... not found" notice.
+        if (string.IsNullOrWhiteSpace(configPath))
+        {
+            return new ConfigSources(new ConfigurationBuilder()
+                .AddEnvironmentVariables(prefix: "TERRITORYWARS_")
+                .Build(), false);
+        }
         var resolved = ResolveConfigPath(configPath);
         var configuration = new ConfigurationBuilder()
             .AddJsonFile(resolved, optional: true, reloadOnChange: true)

@@ -435,4 +435,23 @@ public class ConfigTests
         try { Directory.Delete(dir, true); }
         catch (IOException) { /* leftovers in temp are harmless */ }
     }
+
+    // §11.4: a missing config file is defaults + warning, never a startup
+    // error. An explicit `--config ""` used to die inside AddJsonFile("")
+    // with "File path must be a non-empty string" (exit 1) while
+    // `--config "   "` warned and started on the defaults — one blank path
+    // form crashing, the other warning. LoadSources must treat a blank
+    // path as "no JSON source" so the existing missing-file notice fires.
+    [Fact]
+    public void LoadSources_EmptyConfigPathIsTreatedAsMissing()
+    {
+        var sources = ConfigLoader.LoadSources("");
+        Assert.False(sources.ConfigFileFound);
+        Assert.Null(sources.Configuration["ServerUrl"]);
+
+        // The whitespace form already resolved to a nonexistent path and
+        // warned; pin both blank forms as one behavior.
+        var blank = ConfigLoader.LoadSources("   ");
+        Assert.False(blank.ConfigFileFound);
+    }
 }
