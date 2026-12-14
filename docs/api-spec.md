@@ -458,7 +458,9 @@ POST /api/v1/stop
 1. `engine.ClearTokens()` — инвалидация всех токенов.
 2. `rounds.cleanupAll()` — закрытие outbound-очередей всех WS-соединений:
    writer WS-хендлера доотправляет поставленные туда события, шлёт
-   close-кадр и закрывает соединение.
+   close-кадр и закрывает соединение; входная очередь действий при этом
+   дренируется, а per-participant счётчики сбрасываются (остаток завершённого
+   матча не блокирует `SubmitAction` следующего — twserver/AGENTS §4).
 3. `shutdownCancel()` — остановка Viewer monitoring goroutine.
 4. `rounds.Stop()` — остановка RoundManager event loop.
 5. `rounds.SaveResultsOnStop()` — сохранение результатов матча, остановленного

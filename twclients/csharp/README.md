@@ -201,6 +201,15 @@ client keeps the defaults above and writes a `[CONFIG] Warning` line to the log.
 A file that is not valid JSON is a startup error: `[CONFIG] Error loading
 config: ...` goes to stderr and the client exits with code 1, as in the Go client.
 
+A key whose value cannot be used is not fatal: that key keeps its default, the
+other keys are still read, and the client writes a `[CONFIG] Warning` line
+naming the key. This covers non-positive (`0`, `-1`) and fractional (`2.5`,
+`10.0`) numbers, while empty or whitespace-only string values (`ServerUrl`,
+`PlayerName`, `Strategy`) fall back to their defaults. A number written as a
+string (`"HttpTimeoutSeconds": "10"`) is read fine by C# — unlike Go, where
+such a key keeps its default: the .NET configuration stack stores values as
+strings, so it cannot tell `10` from `"10"`.
+
 A relative `--config` path is resolved against the current directory — the same
 anchor the Go and Python clients use. The path is resolved once, so the settings
 and the warning about a missing file always describe the same file: previously

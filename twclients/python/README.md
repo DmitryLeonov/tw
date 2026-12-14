@@ -150,6 +150,14 @@ A file that is not valid JSON is handled the same way — warning and defaults.
 This differs from the Go and C# clients on purpose: there a broken config is a
 startup error with exit code 1.
 
+A key whose value cannot be used is not fatal either: that key keeps its
+default, the other keys are still read, and the client logs a warning naming
+the key (once the logger is set up). This covers non-positive (`0`, `-1`) and
+any fractional (`2.5`, `10.0`) values of integer keys, while empty or
+whitespace-only string values (`server`, `player_name`, `strategy`) fall back
+to their defaults. A number written as a string (`"http_timeout": "10"`) is
+read fine — as in C#, and unlike Go, where such a key keeps its default.
+
 Output goes to stdout and, when `logs_dir` is set, to `logs_dir/<player_name>.log`.
 
 Available strategies:
