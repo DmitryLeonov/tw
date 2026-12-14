@@ -363,6 +363,7 @@ one, then reconnect.
 ```
 twclients/python/
 ├── README.md
+├── README.rus.md
 ├── pyproject.toml
 ├── config.json
 ├── main.py
@@ -372,6 +373,7 @@ twclients/python/
 │   ├── game_loop.py
 │   ├── models.py
 │   └── strategy.py
+├── run.sh / run.cmd              # Run scripts
 └── tests/
     ├── __init__.py
     ├── test_models.py

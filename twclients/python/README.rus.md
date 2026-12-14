@@ -373,6 +373,7 @@ twclients/python/
 │   ├── game_loop.py
 │   ├── models.py
 │   └── strategy.py
+├── run.sh / run.cmd              # Скрипты запуска
 └── tests/
     ├── __init__.py
     ├── test_models.py

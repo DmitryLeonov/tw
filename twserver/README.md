@@ -106,7 +106,8 @@ Supported actions:
 
 The control endpoints (`start`/`stop`/`pause`/`resume`/`remove`) are restricted
 to localhost: requests from any other host get `403 forbidden — console
-commands allowed from localhost only`.
+commands allowed from localhost only` (details — api-spec §1, 403 responses
+in §7–§10 and §17).
 
 ## Viewer
 

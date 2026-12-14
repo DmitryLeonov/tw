@@ -70,6 +70,10 @@ Authorization: Bearer TOKEN
 Response: Observation JSON
 ```
 
+Используется для одного снимка при молчании потока событий, для финального
+снимка, когда конец пришёл событием `GAME_OVER` без полезной нагрузки, и для
+ожидания следующей игры — а не как опрос каждый ход.
+
 ### Получение таблицы лидеров
 ```
 GET /api/v1/leaderboard
@@ -410,6 +414,7 @@ WebSocket, отправлять действия, напечатать фина�
 twclients/
 ├── README.md                    # English version
 ├── README.rus.md                # Русская версия (этот файл)
+├── AGENTS.md                    # Правила разработки клиентов
 ├── python/
 │   ├── README.md
 │   ├── README.rus.md
@@ -423,6 +428,7 @@ twclients/
 │   │   ├── strategy.py
 │   │   └── game_loop.py
 │   ├── tests/
+│   │   ├── __init__.py
 │   │   ├── test_models.py
 │   │   ├── test_strategy.py
 │   │   ├── test_game_loop.py
@@ -483,19 +489,27 @@ twclients/
     ├── build.sh / build.cmd
     ├── run.sh / run.cmd
     ├── cmd/client/main.go
+    ├── cmd/client/main_test.go
     └── internal/
         ├── api/
         │   ├── client.go
-        │   └── ws.go
+        │   ├── ws.go
+        │   ├── client_test.go
+        │   ├── ws_write_test.go
+        │   └── ws_liveness_test.go
         ├── models/
-        │   └── models.go
+        │   ├── models.go
+        │   └── models_test.go
         ├── strategy/
         │   ├── strategy.go
-        │   └── simple.go
+        │   ├── simple.go
+        │   └── simple_test.go
         ├── game/
-        │   └── loop.go
+        │   ├── loop.go
+        │   └── loop_test.go
         └── config/
-            └── config.go
+            ├── config.go
+            └── config_test.go
 ```
 
 ## Совместимость

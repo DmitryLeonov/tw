@@ -383,6 +383,7 @@ error NETSDK1004: File not found
 twclients/csharp/
 ├── TerritoryWars.Client.csproj
 ├── README.md
+├── README.rus.md
 ├── config.json
 ├── Program.cs                    # Entry point
 ├── Logger.cs                     # Dual writer: console + log file

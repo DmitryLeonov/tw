@@ -48,6 +48,7 @@
 ```
 twclients/golang/
 ├── cmd/client/main.go           # Точка входа
+├── cmd/client/main_test.go      # Коды выхода, логгер, config-фолбэки
 ├── internal/api/client.go       # HTTP API (join / state / leaderboard)
 ├── internal/api/ws.go           # WebSocket: read-pump событий + отправка действий
 ├── internal/config/config.go    # Загрузка конфигурации
@@ -55,7 +56,17 @@ twclients/golang/
 ├── internal/models/models.go    # Модели данных
 ├── internal/strategy/strategy.go # Интерфейс Strategy
 ├── internal/strategy/simple.go  # Простая стратегия
+├── internal/api/client_test.go  # join-хендшейк, WS-dial, BuildActionMessage
+├── internal/api/ws_write_test.go # сериализация записей в WS под -race
+├── internal/api/ws_liveness_test.go # keepalive и дедлайн чтения (§13.3)
+├── internal/config/config_test.go
+├── internal/game/loop_test.go   # игровой цикл, реконнект, §13.4
+├── internal/models/models_test.go
+├── internal/strategy/simple_test.go
 ├── config.json
+├── build.sh / build.cmd         # Скрипты сборки
+├── run.sh / run.cmd             # Скрипты запуска
+├── README.md / README.rus.md
 └── go.mod / go.sum
 ```
 
@@ -72,7 +83,10 @@ twclients/python/
 │   └── game_loop.py             # Игровой цикл
 ├── config.json
 ├── pyproject.toml
+├── run.sh / run.cmd             # Скрипты запуска
+├── README.md / README.rus.md
 └── tests/
+    ├── __init__.py
     ├── test_api.py
     ├── test_config.py
     ├── test_models.py
@@ -678,9 +692,9 @@ started`), строка `registration is closed` — legacy; обе
 
 | Параметр | Go (`internal/api/ws.go`) | C# (`Api/WebSocketConnection.cs`) | Python (`client/api.py`) |
 |----------|---------------------------|-----------------------------------|--------------------------|
-| ping клиента | `WSPingInterval` = 20 с (свой тиккер) | `KeepAliveInterval` = 20 с | `ping_interval=20` |
-| бюджет pong | `WSPongTimeout` = 10 с | `KeepAliveInterval` + дедлайн чтения | `ping_timeout=10` |
-| дедлайн чтения сокета | `WSPingInterval + WSPongTimeout` = 30 с на каждый `ReadMessage` | `CancelAfter` на каждый `ReceiveAsync` | следует из `ping_timeout`: отсутствие pong валит `recv()` |
+| ping клиента | `WSPingInterval` = 20 с (свой тиккер) | `WsPingInterval` = 20 с (библиотечный `KeepAliveInterval` выставляется из него) | `ping_interval=20` |
+| бюджет pong | `WSPongTimeout` = 10 с | `WsPongTimeout` = 10 с | `ping_timeout=10` |
+| дедлайн чтения сокета | `WSPingInterval + WSPongTimeout` = 30 с на каждый `ReadMessage` | `_readDeadline` = `WsPingInterval + WsPongTimeout` = 30 с, `CancelAfter` на каждый `ReceiveAsync` | следует из `ping_timeout`: отсутствие pong валит `recv()` |
 | закрытие соединения | `Close()`: close-кадр через `WriteControl` с дедлайном `WSPongTimeout` (10 с), затем сокет закрывается без ожидания ответа пира | `CloseAsync()`: `CloseOutputAsync` под `CloseTimeout` = 2 с, ответ пира не ждётся; `Dispose()` close-handshake не делает вовсе | `close()` → `websockets` закрывает соединение с `close_timeout=5` |
 
 - Go отвечает pong через `SetPingHandler`, Go и C# читают события в

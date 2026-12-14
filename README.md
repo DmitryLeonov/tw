@@ -347,7 +347,10 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 
 ## Logs
 
-- Server: `logs/server.log` (controlled by `logs_dir` in `config.json`)
+- Server: `logs/server.log` (controlled by `logs_dir` in `config.json`;
+  a relative `logs_dir` resolves against the config file's directory —
+  api-spec §15 — so with the stock `twserver/config.json` the file is
+  `twserver/logs/server.log`)
 - Clients: stdout + log file (`logs_dir/player_name.log`)
 
 To change log directory, set `logs_dir` in `config.json`:

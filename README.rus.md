@@ -347,7 +347,9 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 
 ## Логи
 
-- Сервер: `logs/server.log` (поле `logs_dir` в `config.json`)
+- Сервер: `logs/server.log` (поле `logs_dir` в `config.json`; относительный
+  `logs_dir` разрешается относительно каталога конфиг-файла — api-spec §15, —
+  поэтому со штатным `twserver/config.json` файл лежит в `twserver/logs/server.log`)
 - Клиенты: stdout + log file (`logs_dir/player_name.log`)
 
 Чтобы изменить папку логов, установите `logs_dir` в `config.json`:
