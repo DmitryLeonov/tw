@@ -100,7 +100,7 @@ Output: `bin/Release/net10.0/publish/TerritoryWars.Client.dll`
 dotnet run
 
 # Override server URL and player name
-dotnet run -- --server http://localhost:8080 --name MyBot
+dotnet run -- --server http://127.0.0.1:8080 --name MyBot
 
 # Use a specific config file
 dotnet run -- --config config.json
@@ -143,7 +143,7 @@ done
 ### Basic Usage
 
 ```bash
-dotnet run -- --server http://localhost:8080 --name TerritoryBot
+dotnet run -- --server http://127.0.0.1:8080 --name TerritoryBot
 ```
 
 ### With Configuration File
@@ -328,7 +328,7 @@ dotnet run -- --strategy my_strategy
 The client registers over HTTP before it opens the WebSocket, so a server that
 is not running fails at `join`.
 
-- Verify the server is running: `curl http://localhost:8080/health`
+- Verify the server is running: `curl http://127.0.0.1:8080/health`
 - Check the `ServerUrl` in your config matches the server address.
 - Ensure no firewall is blocking the port.
 

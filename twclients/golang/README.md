@@ -120,7 +120,7 @@ go build -o bin/twclient ./cmd/client/
 ./bin/twclient
 
 # Specify server URL
-./bin/twclient --server http://localhost:8080
+./bin/twclient --server http://127.0.0.1:8080
 
 # Specify player name
 ./bin/twclient --name MyBot
@@ -194,7 +194,9 @@ built-in default is also `http://127.0.0.1:8080`.
 A missing config file is not an error: the client starts with the defaults
 above and logs a warning naming the path. A file that is not valid JSON is a
 startup error: `Error loading config: ...` goes to stderr and the client exits
-with code 1.
+with code 1. A key whose value has the wrong type (a number written as a
+string, like `"http_timeout": "10"`) is not fatal: that key keeps its default,
+the other keys are still read, and the client logs a warning naming the key.
 
 ### CLI Flag Precedence
 

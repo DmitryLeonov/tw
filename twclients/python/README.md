@@ -91,7 +91,7 @@ uv run pytest tests/ -v
 
 ```bash
 # Register and play with default settings
-uv run python main.py --server http://localhost:8080 --name MyBot
+uv run python main.py --server http://127.0.0.1:8080 --name MyBot
 
 # Use a config file
 uv run python main.py --config config.json
@@ -215,8 +215,8 @@ class MyStrategy(IGameStrategy):
         return Action(type="pass")  # placeholder
 
 async def main() -> None:
-    join = GameApiClient.register("http://localhost:8080", "MyBot")
-    api = GameApiClient(base_url="http://localhost:8080", token=join.token)
+    join = GameApiClient.register("http://127.0.0.1:8080", "MyBot")
+    api = GameApiClient(base_url="http://127.0.0.1:8080", token=join.token)
     loop = GameLoop(api_client=api, strategy=MyStrategy(), max_retries=10)
     try:
         await loop.run()
@@ -232,10 +232,10 @@ asyncio.run(main())
 
 ```python
 # Registration (static method, synchronous HTTP)
-join = GameApiClient.register("http://localhost:8080", "MyBot")
+join = GameApiClient.register("http://127.0.0.1:8080", "MyBot")
 
 # Instance construction
-client = GameApiClient(base_url="http://localhost:8080", token=join.token)
+client = GameApiClient(base_url="http://127.0.0.1:8080", token=join.token)
 
 # Synchronous HTTP methods (httpx.Client)
 obs = client.get_observation()             # GET /api/v1/state

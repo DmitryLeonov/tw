@@ -98,7 +98,7 @@ dotnet publish --configuration Release
 dotnet run
 
 # Переопределить URL сервера и имя игрока
-dotnet run -- --server http://localhost:8080 --name MyBot
+dotnet run -- --server http://127.0.0.1:8080 --name MyBot
 
 # Использовать конкретный файл конфига
 dotnet run -- --config config.json
@@ -141,7 +141,7 @@ done
 ### Базовое использование
 
 ```bash
-dotnet run -- --server http://localhost:8080 --name TerritoryBot
+dotnet run -- --server http://127.0.0.1:8080 --name TerritoryBot
 ```
 
 ### С файлом конфигурации
@@ -327,7 +327,7 @@ dotnet run -- --strategy my_strategy
 Клиент сначала регистрируется по HTTP и только потом открывает WebSocket,
 поэтому при незапущенном сервере падает `join`.
 
-- Убедитесь, что сервер запущен: `curl http://localhost:8080/health`
+- Убедитесь, что сервер запущен: `curl http://127.0.0.1:8080/health`
 - Проверьте `ServerUrl` в конфиге на соответствие адресу сервера.
 - Убедитесь, что фаервол не блокирует порт.
 

@@ -260,7 +260,7 @@ command follows the match phase) and a stop button (`⏹`, shown as `↻` once t
 match has finished but has not been closed yet — pressing it returns the server
 to the waiting state). They call the localhost-only console endpoints
 `/api/v1/start`, `/api/v1/pause`, `/api/v1/resume`, `/api/v1/stop`. In the
-waiting phase each connected human client in the player legend also gets a
+waiting phase each registered human client in the player legend also gets a
 `✕` button that sends `POST /api/v1/remove` for that client — it disconnects
 the client and undoes its registration; once the match has started the server
 refuses removal (`409`). The removal also reserves the client's name until the
