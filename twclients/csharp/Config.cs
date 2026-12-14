@@ -3,9 +3,10 @@ using Microsoft.Extensions.Configuration;
 namespace TerritoryWars;
 
 /// <summary>
-/// Resolved client settings. Priority: CLI args > env vars (TERRITORYWARS_*,
-/// added after the JSON source so they beat config.json) > config.json >
-/// defaults (AGENTS §11.4).
+/// Resolved client settings. Priority: CLI args > config.json > defaults
+/// (AGENTS §11.4). The client reads no environment variables — the same
+/// rule the Go and Python clients follow (user decision, 14.12.2026;
+/// env overrides exist only in the server, docs/architecture.md §5).
 /// </summary>
 public sealed class ClientConfig
 {
@@ -31,7 +32,7 @@ public sealed class ClientConfig
 
 /// <summary>
 /// Builds a <see cref="ClientConfig"/> from an IConfiguration source stack
-/// (config.json + TERRITORYWARS_* env vars) plus optional CLI overrides.
+/// (config.json only — no env provider) plus optional CLI overrides.
 /// Invalid or non-numeric numeric settings fall back to defaults instead of
 /// crashing the client (same policy as the Go client's config loader).
 /// </summary>
@@ -44,10 +45,10 @@ public static class ConfigLoader
     public const int DefaultMaxRetries = 10;
 
     /// <summary>
-    /// Source stack for one run: the config file plus TERRITORYWARS_* env
-    /// vars, and whether the config file itself was found — Program.cs turns
-    /// a missing file into a warning (§11.4), so the loader and the warning
-    /// must look at the same file.
+    /// Source stack for one run: the config file, and whether the config
+    /// file itself was found — Program.cs turns a missing file into a
+    /// warning (§11.4), so the loader and the warning must look at the same
+    /// file.
     /// </summary>
     public sealed record ConfigSources(IConfiguration Configuration, bool ConfigFileFound);
 
@@ -69,14 +70,11 @@ public static class ConfigLoader
         // the existing "config file ... not found" notice.
         if (string.IsNullOrWhiteSpace(configPath))
         {
-            return new ConfigSources(new ConfigurationBuilder()
-                .AddEnvironmentVariables(prefix: "TERRITORYWARS_")
-                .Build(), false);
+            return new ConfigSources(new ConfigurationBuilder().Build(), false);
         }
         var resolved = ResolveConfigPath(configPath);
         var configuration = new ConfigurationBuilder()
             .AddJsonFile(resolved, optional: true, reloadOnChange: true)
-            .AddEnvironmentVariables(prefix: "TERRITORYWARS_")
             .Build();
         return new ConfigSources(configuration, File.Exists(resolved));
     }
