@@ -772,8 +772,9 @@ started`), строка `registration is closed` — legacy; обе
 
 **Правило:** Без pong-ответов сервер закроет соединение. Числа keepalive
 одинаковы во всех трёх привязках и запинены тестами
-(`TestKeepaliveBudgetParity`, `KeepaliveAndEventBudgets_AreIdenticalInAllThreeBindings`,
-`TestKeepaliveParity`): полутяжёлое соединение — TCP жив, кадров нет —
+(`TestKeepaliveBudgetParity` — Go,
+`KeepaliveAndEventBudgets_AreIdenticalInAllThreeBindings` — C#,
+pytest-класс `TestKeepaliveParity` — Python): полутяжёлое соединение — TCP жив, кадров нет —
 обязано быть замечено клиентом, а не пережидаться опросом состояния.
 
 Про close-handshake: во всех трёх привязках он ограничен по
@@ -967,10 +968,11 @@ cd twclients/python && uv run pytest tests/ -v
   распространяется на непарсящийся JSON — клиент печатает
   `[CONFIG] Error loading config: ...` и выходит с кодом 1, как Go;
   пустой путь `--config ""` не роняет `AddJsonFile("")` — `LoadSources`
-  сворачивает его в «файл не найден», клиент стартует на дефолтах с
-  предупреждением (`LoadSources_EmptyConfigPathIsTreatedAsMissing` и
-  `ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults`, реальный запуск
-  против HttpListener-заглушки, §11.4).
+  сворачивает его в «файл не найден»
+  (`LoadSources_EmptyConfigPathIsTreatedAsMissing`; реальный запуск того же
+  случая пинит `ClientProcess_EmptyConfigPath_WarnsAndStartsOnDefaults` из
+  `CliArgumentTests.cs` — старт на дефолтах с предупреждением против
+  HttpListener-заглушки, §11.4).
 - `Tests/CliArgumentTests.cs` — разбор командной строки самим бинарником:
   неизвестная опция и опция без значения — сообщение, usage и код выхода 1
   (раньше парсер молча их игнорировал, usage не печатался; Go — exit 1 с usage
@@ -1080,8 +1082,9 @@ cd twclients/python && uv run pytest tests/ -v
   `Logger.cs`) и нет `Microsoft.Extensions.Configuration.Binder`
   (конфиг читается индексатором `IConfiguration`, байндинг не используется).
 - `Tests/SignalTests.cs` — SIGTERM отменяет `CancellationTokenSource`
-  вместо убийства процесса дефолтной диспозицией (143) — штатный стоп с
-  кодом 0 (§13.1.7).
+  вместо убийства процесса дефолтной диспозицией (143): сигнал подаётся
+  хост-процессу теста, проверяются отмена токена и выживание процесса;
+  код выхода собранного бинарника этим тестом не проверяется (§13.1.7).
 
 ```bash
 cd twclients/csharp && dotnet build && dotnet test Tests/
@@ -1322,11 +1325,12 @@ CLI побеждает config.json — правка `log_level`/`Strategy` в ф
 
 **Принятые ограничения запуска (решения пользователя):**
 
-- `run.sh` стартует сервер через `nohup` без перенаправления stdin:
-  консольный цикл сервера делит терминал с меню-циклом скрипта, вывод
-  сервера при этом не виден (`>/dev/null`), Enter может уйти сканеру
-  сервера вместо команды меню (оставлено осознанно:
-  в run.cmd серверу соответствует отдельная вкладка).
+- `run.sh` стартует сервер через `nohup` с выводом в `>/dev/null`: вывод
+  сервера в меню не виден, и интерактивной консоли у запускаемого скриптом
+  сервера нет — nohup при терминальном stdin забирает его из нечитаемого
+  файла, сервер замечает EOF и работает headless (на game over матч
+  останавливается сам, twserver/AGENTS §15.5). Оставлено осознанно:
+  в run.cmd серверу соответствует отдельная вкладка с консолью.
 - Меню лаунчеров и `--force-start` обращаются к захардкоженному
   `localhost:8080`, не читая `port` из config.json:
   при другом порте меню и автостарт не работают, сам запуск — да.
@@ -1380,10 +1384,10 @@ HTTP-polling клиентов не обнаруживалось вовсе. По
 
 **Правило:** Все три клиента и серверный `simpleBot` реализуют обе ветки
 одинаково («comparable scores»). Цель атаки — **первая найденная** сканом
-смежных клеток (серверный `simpleBot` берёт `AttackTargets[0]` — «always
-picks the first available target», Python и C# возвращают первого найденного
-соседа-врага); выбор «сабогого» врага — расхождение стратегии (в Go-
-клиенте). Fortify в обычной ветке укрепляет слабейшую клетку без
+смежных клеток во всех реализациях (серверный `simpleBot` берёт
+`AttackTargets[0]` — «always picks the first available target», Go-клиент —
+`attackTargets[0]`, Python и C# возвращают первого найденного соседа-врага;
+пин `TestDecide_AttacksFirstAdjacentEnemy`, §14.3). Fortify в обычной ветке укрепляет слабейшую клетку без
 дополнительного порога по здоровью. Клиент не должен отправлять действие,
 стоимость которого превышает текущую энергию, — сервер отклонит такое
 действие (ERROR), и ход будет потерян.

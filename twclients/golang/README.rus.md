@@ -252,24 +252,52 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
     playerID := obs.PlayerID
 
-    // Найдите нейтральные клетки рядом с вашей территорией
+    // Индекс карты по координатам — поиск соседа тогда стоит O(1).
+    cellsByCoord := make(map[[2]int]*models.Cell, len(obs.Cells))
+    for i := range obs.Cells {
+        c := &obs.Cells[i]
+        cellsByCoord[[2]int{c.X, c.Y}] = c
+    }
+
+    // Движок отклоняет цели expand/attack, не смежные по вертикали/
+    // горизонтали с вашей территорией ("target must be adjacent to your
+    // territory"), поэтому сканируем соседей своих клеток, а не всю
+    // карту. Карта тороидальная — координаты заворачиваются, отсюда
+    // % Width и % Height.
+    deltas := [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
+
+    // Expand в первую нейтральную клетку, смежную с вашей территорией.
     for _, cell := range obs.Cells {
-        if cell.Owner == "" && obs.Energy >= 1 {
-            return &models.Action{
-                Type:   "expand",
-                Target: &models.Point{X: cell.X, Y: cell.Y},
+        if cell.Owner != playerID {
+            continue
+        }
+        for _, d := range deltas {
+            nx := (cell.X + d[0] + obs.Width) % obs.Width
+            ny := (cell.Y + d[1] + obs.Height) % obs.Height
+            target := cellsByCoord[[2]int{nx, ny}]
+            if target != nil && target.Owner == "" && obs.Energy >= 1 {
+                return &models.Action{
+                    Type:   "expand",
+                    Target: &models.Point{X: nx, Y: ny},
+                }
             }
         }
     }
 
-    // Найдите вражеские клетки рядом с вашей территорией
+    // Атакуем первую слабую вражескую клетку, смежную с территорией.
     for _, cell := range obs.Cells {
-        if cell.Owner != "" && cell.Owner != playerID {
-            // Это вражеская клетка — рассмотрите атаку
-            if cell.Health <= 2 && obs.Energy >= 2 {
+        if cell.Owner != playerID {
+            continue
+        }
+        for _, d := range deltas {
+            nx := (cell.X + d[0] + obs.Width) % obs.Width
+            ny := (cell.Y + d[1] + obs.Height) % obs.Height
+            target := cellsByCoord[[2]int{nx, ny}]
+            if target != nil && target.Owner != "" && target.Owner != playerID &&
+                target.Health <= 2 && obs.Energy >= 2 {
                 return &models.Action{
                     Type:   "attack",
-                    Target: &models.Point{X: cell.X, Y: cell.Y},
+                    Target: &models.Point{X: nx, Y: ny},
                 }
             }
         }

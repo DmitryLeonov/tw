@@ -79,6 +79,8 @@ tw/
 ├── twserver/                 # Go-сервер игры
 │   ├── README.md
 │   ├── README.rus.md
+│   ├── build.sh / build.cmd      # Скрипты сборки
+│   ├── run.sh / run.cmd          # Запуск сервера отдельно
 │   ├── config.json           # Конфиг сервера (боты, лимиты, размер карты)
 │   ├── cmd/server/main.go    # Точка входа
 │   ├── internal/
@@ -91,12 +93,15 @@ tw/
     ├── golang/               # Go-клиент
     │   ├── README.md
     │   ├── README.rus.md
+    │   ├── build.sh / build.cmd  # Скрипты сборки
+    │   ├── run.sh / run.cmd      # Скрипты запуска клиента
     │   ├── cmd/client/main.go
     │   ├── internal/
     │   └── config.json
     ├── python/               # Python-клиент
     │   ├── README.md
     │   ├── README.rus.md
+    │   ├── run.sh / run.cmd      # Скрипты запуска клиента
     │   ├── main.py
     │   ├── client/
     │   │   ├── api.py
@@ -108,6 +113,8 @@ tw/
     └── csharp/               # C#-клиент
         ├── README.md
         ├── README.rus.md
+        ├── build.sh / build.cmd  # Скрипты сборки
+        ├── run.sh / run.cmd      # Скрипты запуска клиента
         ├── Program.cs
         ├── TerritoryWars.Client.csproj
         ├── Api/
@@ -239,7 +246,7 @@ done
   2) stop   — остановить игру
   3) pause  — поставить на паузу
   4) resume — продолжить игру
-  5) state  — показать состояние игры
+  5) state  — показать состояние игры (viewer snapshot)
   6) leaderboard — показать таблицу лидеров
   q) quit   — остановить все процессы
 ```
@@ -341,7 +348,7 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 | Ошибка | Решение |
 |--------|---------|
 | `Connection refused` | Сервер не запущен: `./bin/twserver -config config.json` |
-| `401 Unauthorized` | Токен истёк. Перезапустите клиента. |
+| `401 Unauthorized` | Токен истёк — ничего делать не нужно: клиент сам это замечает, re-join за новым токеном и переподключение WebSocket (twclients/README.md). |
 | `Stale turn` | Клиент слишком медленный. Нормально при нагрузке. |
 | `Not enough energy` | Стратегия пытается действие без энергии. Используйте `pass`. |
 | `Target outside map` | Координаты вне границ. Используйте `% Width` / `% Height` для wrap-around. |

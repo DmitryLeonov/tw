@@ -162,7 +162,7 @@ Output goes to stdout and, when `logs_dir` is set, to `logs_dir/<player_name>.lo
 
 Available strategies:
 - **`simple`** — defensive mode when the weakest owned cell has health ≤ 3 (fortify → expand → pass); otherwise attack (cost 2) → expand (cost 1) → fortify (cost 2) → pass
-- **`aggressive`** — always attack (cost 2) when an adjacent enemy exists, then expand, then fortify, then pass; no defensive mode
+- **`aggressive`** — always attack (cost 2) when an adjacent enemy exists, then expand, then fortify only damaged cells (health ≤ 3), then pass; no defensive mode
 
 Note: Python has both `simple` and `aggressive`; the Go and C# clients implement `simple` only.
 

@@ -79,6 +79,8 @@ tw/
 ├── twserver/                 # Go game server
 │   ├── README.md
 │   ├── README.rus.md
+│   ├── build.sh / build.cmd      # Build scripts
+│   ├── run.sh / run.cmd          # Run the server standalone
 │   ├── config.json           # Server config (bots, limits, map size)
 │   ├── cmd/server/main.go    # Entry point
 │   ├── internal/
@@ -91,12 +93,15 @@ tw/
     ├── golang/               # Go client
     │   ├── README.md
     │   ├── README.rus.md
+    │   ├── build.sh / build.cmd  # Build scripts
+    │   ├── run.sh / run.cmd      # Client launcher scripts
     │   ├── cmd/client/main.go
     │   ├── internal/
     │   └── config.json
     ├── python/               # Python client
     │   ├── README.md
     │   ├── README.rus.md
+    │   ├── run.sh / run.cmd      # Client launcher scripts
     │   ├── main.py
     │   ├── client/
     │   │   ├── api.py
@@ -108,6 +113,8 @@ tw/
     └── csharp/               # C# client
         ├── README.md
         ├── README.rus.md
+        ├── build.sh / build.cmd  # Build scripts
+        ├── run.sh / run.cmd      # Client launcher scripts
         ├── Program.cs
         ├── TerritoryWars.Client.csproj
         ├── Api/
@@ -239,7 +246,7 @@ interactive console after starting all processes:
   2) stop   — stop the game
   3) pause  — pause the game
   4) resume — resume the game
-  5) state  — show game state
+  5) state  — show game state (viewer snapshot)
   6) leaderboard — show leaderboard
   q) quit   — stop all processes
 ```
@@ -341,7 +348,7 @@ func (s *MyStrategy) Decide(obs *models.Observation) *models.Action {
 | Error | Fix |
 |-------|-----|
 | `Connection refused` | Server not running: `./bin/twserver -config config.json` |
-| `401 Unauthorized` | Token expired. Restart client. |
+| `401 Unauthorized` | Token expired — nothing to do: the client notices this itself, re-joins for a fresh token and reconnects the WebSocket (twclients/README.md). |
 | `Stale turn` | Client too slow. Normal under load. |
 | `Not enough energy` | Strategy tries action without energy. Use `pass`. |
 | `Target outside map` | Coordinates out of bounds. Use `% Width` / `% Height` for wrap-around. |
