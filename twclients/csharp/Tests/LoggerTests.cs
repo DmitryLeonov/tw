@@ -62,7 +62,7 @@ public class LoggerTests
             Logger.Init(fullDevice);
 
             Logger.WriteLine("this line cannot reach the log file"); // must not throw
-            Logger.WriteLine("console {0}", "still works");          // must not throw
+            Logger.WriteLine("console still works");                // must not throw
         }
         finally
         {
@@ -78,13 +78,34 @@ public class LoggerTests
     {
         // The behavioral pin above needs /dev/full, which only Linux has.
         // This source-hygiene check pins the same contract everywhere:
-        // both WriteLine overloads must route the file write through the
-        // guarded helper, no bare _fileWriter?.WriteLine may come back —
-        // one unguarded call is enough for a disk error to kill the client.
+        // WriteLine must route the file write through the guarded helper,
+        // no bare _fileWriter?.WriteLine may come back — one unguarded
+        // call is enough for a disk error to kill the client.
         var source = File.ReadAllText(FindSourceFile("Logger.cs"));
         Assert.DoesNotContain("_fileWriter?.WriteLine", source);
         Assert.Contains("TryWriteToFile(value)", source);
-        Assert.Contains("TryWriteToFile(line)", source);
+    }
+
+    [Fact]
+    public void Dispose_ClosesTheFileWriterUnderTheGuard()
+    {
+        // StreamWriter.Dispose flushes, so a handle broken after the last
+        // write (disk full, file removed) throws from Dispose itself. An
+        // unhandled throw at the end of Main turns a clean exit into a
+        // crash and hides the exit code. No Linux device pins this
+        // behaviorally — /dev/full breaks the first WRITE, and
+        // TryWriteToFile then already drops the writer, so Dispose never
+        // sees a broken handle to close. The source check pins the guard.
+        var source = File.ReadAllText(FindSourceFile("Logger.cs"));
+        var start = source.IndexOf("public static void Dispose()", StringComparison.Ordinal);
+        Assert.True(start >= 0, "Logger.cs lost its Dispose method");
+        var body = source[start..];
+        Assert.Contains("try", body);
+        Assert.Contains("_fileWriter.Dispose();", body);
+        Assert.Contains("catch", body);
+        // The warning must name the operation: a silent swallow leaves the
+        // operator guessing whether the log file is complete.
+        Assert.Contains("closing the log file failed", body);
     }
 
     private static string FindSourceFile(string relativePath)

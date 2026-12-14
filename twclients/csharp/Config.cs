@@ -18,6 +18,14 @@ public sealed class ClientConfig
     /// <summary>Log file path (logs_dir/player_name.log) or null when disabled.</summary>
     public string? LogFilePath =>
         string.IsNullOrWhiteSpace(LogsDir) ? null : Path.Combine(LogsDir, $"{PlayerName}.log");
+
+    /// <summary>
+    /// Keys the config file carried but the loader could not use — each one
+    /// kept its default and reports itself here, the same contract as the Go
+    /// client's Config.Warnings. Program.cs writes them to the log after the
+    /// dual writer opens.
+    /// </summary>
+    public IReadOnlyList<string> Warnings { get; init; } = System.Array.Empty<string>();
 }
 
 /// <summary>
@@ -89,14 +97,21 @@ public static class ConfigLoader
         string? cliPlayerName = null,
         string? cliStrategy = null)
     {
+        // A numeric key that decodes to a bad value keeps its default — but
+        // the substitution must not be silent: Go reports every replaced key
+        // through Config.Warnings and Python warns in _positive_number, while
+        // here a typo like "MaxRetries": 0 used to change the client's
+        // behaviour with no trace at all.
+        var warnings = new List<string>();
         return new ClientConfig
         {
             ServerUrl = WithFallback(cliServerUrl, WithFallback(configuration["ServerUrl"], DefaultServerUrl)),
             PlayerName = WithFallback(cliPlayerName, WithFallback(configuration["PlayerName"], DefaultPlayerName)),
             Strategy = WithFallback(cliStrategy, WithFallback(configuration["Strategy"], DefaultStrategy)),
-            HttpTimeoutSeconds = ParsePositiveInt(configuration["HttpTimeoutSeconds"], DefaultHttpTimeoutSeconds),
-            MaxRetries = ParsePositiveInt(configuration["MaxRetries"], DefaultMaxRetries),
+            HttpTimeoutSeconds = ParsePositiveInt(configuration["HttpTimeoutSeconds"], DefaultHttpTimeoutSeconds, "HttpTimeoutSeconds", warnings),
+            MaxRetries = ParsePositiveInt(configuration["MaxRetries"], DefaultMaxRetries, "MaxRetries", warnings),
             LogsDir = configuration["LogsDir"],
+            Warnings = warnings,
         };
     }
 
@@ -108,6 +123,14 @@ public static class ConfigLoader
     private static string WithFallback(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value;
 
-    private static int ParsePositiveInt(string? value, int fallback) =>
-        int.TryParse(value, out var parsed) && parsed > 0 ? parsed : fallback;
+    private static int ParsePositiveInt(string? value, int fallback, string key, List<string> warnings)
+    {
+        if (int.TryParse(value, out var parsed) && parsed > 0)
+            return parsed;
+        // A key the file never carried is not a substitution worth
+        // reporting; a key whose value could not be used is.
+        if (!string.IsNullOrWhiteSpace(value))
+            warnings.Add($"config key {key} = \"{value}\" is not a positive integer — using the default {fallback}");
+        return fallback;
+    }
 }

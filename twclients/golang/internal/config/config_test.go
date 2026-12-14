@@ -60,6 +60,14 @@ func TestLoadReplacesNonPositiveValuesWithDefaults(t *testing.T) {
 	if cfg.MaxRetries != 10 {
 		t.Errorf("expected max_retries default 10, got %d", cfg.MaxRetries)
 	}
+	if len(cfg.Warnings) != 2 {
+		t.Fatalf("a silent substitution is what this test exists to prevent, got %d warnings: %v", len(cfg.Warnings), cfg.Warnings)
+	}
+	for _, key := range []string{"http_timeout", "max_retries"} {
+		if !containsSubstring(cfg.Warnings, key) {
+			t.Errorf("no warning names the key %q: %v", key, cfg.Warnings)
+		}
+	}
 }
 
 // TestLoadTypeMismatchedNumberFallsBackToDefault: a syntactically valid file
@@ -147,6 +155,36 @@ func TestLoadTypeMismatchedStringKeepsDefault(t *testing.T) {
 	}
 	if len(cfg.Warnings) != 2 {
 		t.Errorf("expected one warning per unusable key, got %d: %v", len(cfg.Warnings), cfg.Warnings)
+	}
+}
+
+// TestLoadWhitespaceStringValuesFallBackToDefaults: C# matches empty string
+// keys through IsNullOrWhiteSpace; comparing against a strict "" here let
+// "strategy": "   " exit 1 (unknown strategy) and "player_name": "   "
+// register a whitespace name while C# started on the defaults — the same
+// file, three different behaviours (§11.4).
+func TestLoadWhitespaceStringValuesFallBackToDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"server": "  ", "player_name": "\t", "strategy": "   ", "logs_dir": " "}`), 0o644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Server != "http://127.0.0.1:8080" {
+		t.Errorf("whitespace-only server must fall back, got %q", cfg.Server)
+	}
+	if cfg.PlayerName != "StudentBot" {
+		t.Errorf("whitespace-only player_name must fall back, got %q", cfg.PlayerName)
+	}
+	if cfg.Strategy != "simple" {
+		t.Errorf("whitespace-only strategy must fall back, got %q", cfg.Strategy)
+	}
+	if cfg.LogsDir != "" {
+		t.Errorf("whitespace-only logs_dir must mean console-only, got %q", cfg.LogsDir)
 	}
 }
 

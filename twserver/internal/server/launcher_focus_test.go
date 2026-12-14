@@ -95,7 +95,8 @@ func TestRunCmd_EveryLineIsCmdSyntax(t *testing.T) {
 		"exit": true, "for": true, "go": true, "goto": true, "if": true,
 		"mkdir": true, "pause": true, "powershell": true, "rem": true,
 		"set": true, "setlocal": true, "start": true, "tasklist": true,
-		"taskkill": true, "timeout": true, "type": true, "where": true,
+		"taskkill": true, "timeout": true, "type": true, "ver": true,
+		"where": true,
 	}
 	var bad []string
 	for i, line := range lines {

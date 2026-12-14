@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 )
 
 // Config holds the client configuration loaded from a JSON file or
@@ -83,23 +84,41 @@ func Load(path string) (*Config, error) {
 		}
 	}
 
-	// Apply defaults for empty fields.
-	if cfg.Server == "" {
+	// Apply defaults for empty fields. Whitespace-only counts as empty:
+	// C# matches through IsNullOrWhiteSpace, and a bare "strategy": "   "
+	// used to exit 1 (unknown strategy) and "player_name": "   " registered
+	// a whitespace name while C# started on the defaults. The value itself
+	// is kept as written — only the emptiness test is trimmed, same as C#.
+	if strings.TrimSpace(cfg.Server) == "" {
 		cfg.Server = DefaultConfig().Server
 	}
-	if cfg.PlayerName == "" {
+	if strings.TrimSpace(cfg.PlayerName) == "" {
 		cfg.PlayerName = DefaultConfig().PlayerName
 	}
+	// A decoded number that is not positive is as unusable as a wrong type:
+	// keep the default and report it, so a silent substitution does not leave
+	// the student guessing which timeout the client actually runs.
 	if cfg.HTTPTimeout <= 0 {
+		cfg.Warnings = append(cfg.Warnings,
+			fmt.Sprintf("config key %q is not positive (%d) — using the default", "http_timeout", cfg.HTTPTimeout))
 		cfg.HTTPTimeout = DefaultConfig().HTTPTimeout
 	}
-	if cfg.LogLevel == "" {
+	if strings.TrimSpace(cfg.LogLevel) == "" {
 		cfg.LogLevel = DefaultConfig().LogLevel
 	}
-	if cfg.Strategy == "" {
+	if strings.TrimSpace(cfg.Strategy) == "" {
 		cfg.Strategy = DefaultConfig().Strategy
 	}
+	// logs_dir has no default (empty means console-only), so a
+	// whitespace-only value collapses to "" instead of a directory made
+	// of spaces — the same reading C# applies through IsNullOrWhiteSpace
+	// in ClientConfig.LogFilePath.
+	if strings.TrimSpace(cfg.LogsDir) == "" {
+		cfg.LogsDir = ""
+	}
 	if cfg.MaxRetries <= 0 {
+		cfg.Warnings = append(cfg.Warnings,
+			fmt.Sprintf("config key %q is not positive (%d) — using the default", "max_retries", cfg.MaxRetries))
 		cfg.MaxRetries = DefaultConfig().MaxRetries
 	}
 

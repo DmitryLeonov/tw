@@ -228,7 +228,7 @@ func dialWSRaw(ts *httptest.Server, token string) (*websocket.Conn, error) {
 // when the registration failed (the event loop is gone — the state a natural
 // game over leaves behind while the tokens are still alive) the handler
 // returned without reaching its deferred cleanup. The flag stayed true for
-// the rest of the process: the viewer, /api/v1/status and the leaderboard
+// the rest of the process: the viewer and the leaderboard
 // showed a participant who was never registered.
 //
 // The event loop is taken down directly here because the natural race

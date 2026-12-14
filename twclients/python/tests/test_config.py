@@ -19,6 +19,7 @@ and falls back instead of ending the process with a traceback.
 
 import argparse
 import logging
+import sys
 
 import main as client_main
 
@@ -31,16 +32,18 @@ def _args(**overrides):
 
 def test_load_config_missing_file_returns_empty(tmp_path):
     """No exception: the caller merges {} over the defaults."""
-    assert client_main.load_config(str(tmp_path / "absent.json")) == {}
+    assert client_main.load_config(str(tmp_path / "absent.json"), []) == {}
 
 
-def test_load_config_missing_file_is_reported(tmp_path, caplog):
-    """Silent fallback hides a mistyped path — the client must say so."""
+def test_load_config_missing_file_is_reported(tmp_path):
+    """Silent fallback hides a mistyped path — the client must say so.
+    The report goes through the warnings collector: build_config runs
+    before setup_logging, so a direct logger call here would reach only the
+    stderr last-resort handler, not the log file (§12)."""
     path = tmp_path / "wron.json"
-    with caplog.at_level(logging.WARNING, logger="territory_wars"):
-        client_main.load_config(str(path))
-    assert "not found" in caplog.text
-    assert "wron.json" in caplog.text
+    warnings: list = []
+    client_main.load_config(str(path), warnings)
+    assert any("not found" in w and "wron.json" in w for w in warnings)
 
 
 def test_build_config_falls_back_to_defaults(tmp_path):
@@ -63,7 +66,7 @@ def test_build_config_cli_beats_missing_file(tmp_path):
     assert config["player_name"] == "Bot7"
 
 
-def test_build_config_rejects_non_numeric_timeouts(tmp_path, caplog):
+def test_build_config_rejects_non_numeric_timeouts(tmp_path):
     """§11.4 parity: Go's config.Load decodes the file key by key and
     keeps the default for a value of the wrong type, C# reads numbers through
     ParsePositiveInt, so a malformed number means the same thing in all three
@@ -72,14 +75,24 @@ def test_build_config_rejects_non_numeric_timeouts(tmp_path, caplog):
     the run died with a TypeError deep inside a request."""
     path = tmp_path / "config.json"
     path.write_text('{"http_timeout": "ten", "max_retries": "many"}')
-    with caplog.at_level(logging.WARNING, logger="territory_wars"):
-        config = client_main.build_config(_args(config=str(path)))
+    config = client_main.build_config(_args(config=str(path)))
 
     assert config["http_timeout"] == 10
     assert config["max_retries"] == 10
     assert isinstance(config["max_retries"], int)
-    assert "http_timeout" in caplog.text
-    assert "max_retries" in caplog.text
+    warnings = config["warnings"]
+    assert any("http_timeout" in w for w in warnings)
+    assert any("max_retries" in w for w in warnings)
+
+
+def test_build_config_usable_file_reports_no_warnings(tmp_path):
+    """Parity with the Go and C# loaders: every warning names a key the
+    file carried but the loader could not use — a complete, valid file
+    (and the missing-key case) must stay silent."""
+    path = tmp_path / "config.json"
+    path.write_text('{"http_timeout": 5, "max_retries": 4, "strategy": "hunter"}')
+    config = client_main.build_config(_args(config=str(path)))
+    assert config["warnings"] == []
 
 
 def test_build_config_rejects_non_positive_numbers(tmp_path):
@@ -167,6 +180,34 @@ def test_build_config_empty_string_cli_override_still_wins(tmp_path):
     assert config["strategy"] == "simple"
 
 
+def test_build_config_non_string_keys_fall_back(tmp_path):
+    """A raw JSON number or bool under "server"/"strategy" reached the URL
+    handling and killed the process with a TypeError (exit 1) while Go kept
+    its default and warned — one file, two exit codes (§13.1.7)."""
+    path = tmp_path / "config.json"
+    path.write_text('{"server": 5, "strategy": true}')
+    config = client_main.build_config(_args(config=str(path)))
+
+    assert config["server"] == "http://127.0.0.1:8080"
+    assert config["strategy"] == "simple"
+    warnings = config["warnings"]
+    assert any("server" in w for w in warnings)
+    assert any("strategy" in w for w in warnings)
+
+
+def test_build_config_whitespace_string_falls_back(tmp_path):
+    """Go trims string keys before the empty check and C# matches through
+    IsNullOrWhiteSpace; a bare "player_name": " " registered a whitespace
+    name here while Go played on the default (§11.4)."""
+    path = tmp_path / "config.json"
+    path.write_text('{"player_name": "   ", "strategy": " ", "server": "\\t"}')
+    config = client_main.build_config(_args(config=str(path)))
+
+    assert config["player_name"] == "StudentBot"
+    assert config["strategy"] == "simple"
+    assert config["server"] == "http://127.0.0.1:8080"
+
+
 # ---: набор log_level разбирает setup_logging, не argparse ---
 
 def _setup_logging_at_root(level: str) -> int:
@@ -237,22 +278,46 @@ def test_build_config_reads_cwd_config_without_flags(tmp_path, monkeypatch):
 
 # ---: битый config.json не роняет процесс ---
 
-def test_load_config_broken_json_returns_empty(tmp_path, caplog):
+def test_load_config_broken_json_returns_empty(tmp_path):
     """Обрезанный JSON давал трейсбек JSONDecodeError; Go печатает ошибку
     разбора и продолжает на значениях по умолчанию — тот же фолбэк."""
     path = tmp_path / "config.json"
     path.write_text('{"player_name": ')
-    with caplog.at_level(logging.WARNING, logger="territory_wars"):
-        assert client_main.load_config(str(path)) == {}
-    assert "not valid JSON" in caplog.text
-    assert "config.json" in caplog.text
+    warnings: list = []
+    assert client_main.load_config(str(path), warnings) == {}
+    assert any("not valid JSON" in w and "config.json" in w for w in warnings)
 
 
-def test_load_config_non_object_json_returns_empty(tmp_path, caplog):
+def test_load_config_non_object_json_returns_empty(tmp_path):
     """`[1, 2, 3]` — валидный JSON, но не конфигурация: он доходил до
     config.update() и убивал процесс TypeError'ом."""
     path = tmp_path / "config.json"
     path.write_text("[1, 2, 3]")
-    with caplog.at_level(logging.WARNING, logger="territory_wars"):
-        assert client_main.load_config(str(path)) == {}
-    assert "JSON object" in caplog.text
+    warnings: list = []
+    assert client_main.load_config(str(path), warnings) == {}
+    assert any("JSON object" in w for w in warnings)
+
+
+# ---: предупреждения конфигурации попадают в лог (§12) ---
+
+def test_main_flushes_config_warnings_to_the_log(tmp_path, monkeypatch, caplog):
+    """build_config runs before setup_logging, so its fallbacks used to be
+    logged into the void: the root logger had no handlers yet and the
+    message reached only the stderr last-resort handler — never stdout or
+    the log file §12 requires. The collected list must be replayed through
+    the logger once logging exists, like Go's Config.Warnings and C#'s
+    [CONFIG] Warning lines."""
+    path = tmp_path / "config.json"
+    path.write_text('{"http_timeout": "ten"}')
+    monkeypatch.setattr(sys, "argv", ["main.py", "--config", str(path)])
+
+    def fake_run(coro, *args, **kwargs):
+        # Stand in for asyncio.run: the client must not touch the network.
+        coro.close()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(client_main.asyncio, "run", fake_run)
+
+    with caplog.at_level("WARNING"):
+        assert client_main.main() == 0
+    assert any("http_timeout" in r.getMessage() for r in caplog.records)

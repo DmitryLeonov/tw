@@ -205,8 +205,17 @@ public class GameLoop
             switch (result.Outcome)
             {
                 case RunOutcome.Over:
-                    if (current != null)
-                        await ReportGameOverAsync(current, ct);
+                    // GAME_OVER arrived before any state did and the final
+                    // HTTP snapshot could not be read (the (null, true) pair
+                    // from the GAME_OVER branch). The match still ended:
+                    // Go synthesizes models.Observation{GameOver: true} and
+                    // Python Observation.final_snapshot() to print the final
+                    // report; skipping it here let the client slip into the
+                    // wait-for-next-game state without ever announcing the
+                    // end of the match or the leaderboard (§6.1 p.7).
+                    if (current == null)
+                        current = new Observation { GameOver = true };
+                    await ReportGameOverAsync(current, ct);
                     return GameOutcome.Over;
 
                 case RunOutcome.Cancelled:
@@ -818,15 +827,34 @@ public class GameLoop
                 && element.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
                 Logger.WriteLine("[GAME] --- Final Leaderboard ---");
-                int rank = 1;
+                // The rank counts every entry in the server's list, skipped
+                // ones included — same numbering as Go's i+1 and Python's
+                // enumerate.
+                int rank = 0;
                 foreach (var entry in element.EnumerateArray())
                 {
-                    var playerId = entry.TryGetProperty("player_id", out var id)
-                        ? id.GetString() ?? "?" : "?";
+                    rank++;
+                    // Parity with Go (skips non-object entries, defaults a
+                    // malformed score) and Python (isinstance guard + .get):
+                    // TryGetProperty throws on a non-object entry and
+                    // GetString throws on a non-string player_id, and the
+                    // outer catch turned that data problem into a truncated
+                    // table plus a false "Could not fetch leaderboard".
+                    if (entry.ValueKind != System.Text.Json.JsonValueKind.Object)
+                        continue;
+                    var playerId = "?";
+                    if (entry.TryGetProperty("player_id", out var id))
+                        playerId = id.ValueKind == System.Text.Json.JsonValueKind.String
+                            ? id.GetString() ?? "?" : id.GetRawText();
+                    // TryGetInt32 THROWS on a non-Number element (only the
+                    // value range is tried, not the type), so the type is
+                    // checked first: a string score must default to 0 like
+                    // Go's failed float64 assertion, not fall into the outer
+                    // catch as a fake fetch failure.
                     var score = entry.TryGetProperty("score", out var s)
+                        && s.ValueKind == System.Text.Json.JsonValueKind.Number
                         && s.TryGetInt32(out int v) ? v : 0;
                     Logger.WriteLine($"[GAME]   {rank}. {playerId}: score={score}");
-                    rank++;
                 }
             }
             else

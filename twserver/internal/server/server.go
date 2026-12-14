@@ -800,8 +800,8 @@ func (s *Server) WebSocket(w http.ResponseWriter, r *http.Request) {
 		// performs on a failed connection (twclients/AGENTS §13.2).
 		// The connected flag is deliberately left untouched: this path
 		// returns before the deferred cleanup below, so a flag set here
-		// would stay true for the rest of the process — the viewer,
-		// /api/v1/status and the leaderboard would show a player who was
+		// would stay true for the rest of the process — the viewer and
+		// the leaderboard would show a player who was
 		// never registered.
 		s.mu.Unlock()
 		_ = conn.Close()
@@ -879,7 +879,7 @@ type wsWriterConn interface {
 // explicitly, but the two write-error paths only returned: a client whose
 // TCP buffer stalled stayed half-connected until the reader's pong deadline
 // (wsPongWait) expired, so for up to that long the player was still
-// registered with connected: true in the viewer, /api/v1/status and the
+// registered with connected: true in the viewer and the
 // leaderboard while nothing reached them. The deferred Close is idempotent
 // with the handler's own deferred Close.
 func wsWriter(conn wsWriterConn, outbound <-chan game.Event) {

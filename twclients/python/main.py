@@ -17,7 +17,7 @@ import logging
 import signal
 import sys
 from pathlib import Path
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, List, Sequence
 
 from client.api import GameApiClient
 from client.game_loop import FatalRejoinError, GameLoop
@@ -39,7 +39,7 @@ def _sigterm_as_keyboard_interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-def load_config(path: str) -> Dict[str, Any]:
+def load_config(path: str, warnings: List[str]) -> Dict[str, Any]:
     """Load a JSON config file, falling back to the defaults.
 
     A missing file is not an error: the resolution order is
@@ -48,10 +48,15 @@ def load_config(path: str) -> Dict[str, Any]:
     Python raised FileNotFoundError, so a mistyped --config path killed the
     process with a traceback before the log file was even opened
 
+    Every fallback reports itself through the warnings collector instead of
+    logging directly: build_config runs before setup_logging, so a direct
+    logger.warning here reached only the stderr last-resort handler, while
+    Go collects Config.Warnings and logs them once the dual writer exists
+    (§12). main() flushes the collected list after setup_logging.
     """
     config_path = Path(path)
     if not config_path.exists():
-        logger.warning("config file %s not found — using defaults", path)
+        warnings.append(f"config file {path} not found — using defaults")
         return {}
     # Битый или не-объектный JSON ронял процесс с трейсбеком
     # (JSONDecodeError у обрезанного файла, TypeError у `[1, 2, 3]` в
@@ -62,10 +67,10 @@ def load_config(path: str) -> Dict[str, Any]:
         with open(config_path, "r") as f:
             file_config = json.load(f)
     except (OSError, ValueError, TypeError):
-        logger.warning("config file %s is not valid JSON — using defaults", path)
+        warnings.append(f"config file {path} is not valid JSON — using defaults")
         return {}
     if not isinstance(file_config, dict):
-        logger.warning("config file %s must contain a JSON object — using defaults", path)
+        warnings.append(f"config file {path} must contain a JSON object — using defaults")
         return {}
     return file_config or {}
 
@@ -118,7 +123,8 @@ examples:
     return parser.parse_args(argv)
 
 
-def _positive_number(key: str, value: Any, default: float, integer: bool = False) -> float:
+def _positive_number(key: str, value: Any, default: float, warnings: List[str],
+                     integer: bool = False) -> float:
     """Keep only usable numbers from the config file (§11.4).
 
     Go's config.Load decodes the file key by key and keeps the default for a
@@ -147,10 +153,32 @@ def _positive_number(key: str, value: Any, default: float, integer: bool = False
     except (TypeError, ValueError):
         parsed = None
     if parsed is None or parsed <= 0:
-        logger.warning("config %s = %r is not a positive number — using default %r",
-                       key, value, default)
+        warnings.append(f"config {key} = {value!r} is not a positive number — using default {default!r}")
         return default
     return parsed
+
+
+def _string_value(key: str, value: Any, default: str, warnings: List[str]) -> str:
+    """Keep only usable strings from the config file (§11.4).
+
+    Go decodes each key into a string and reports a wrong type through
+    Config.Warnings; a raw JSON number under "server" here reached the URL
+    handling and killed the process with a TypeError (exit 1) — one file,
+    two different exit codes (§13.1.7). Empty and whitespace-only values
+    fall back to the default silently: C# matches them through
+    IsNullOrWhiteSpace and Go trims since the same parity fix — " " would
+    otherwise register an empty name (409) or break the request URL.
+    A JSON null keeps the default silently too: Go's decoder and C#'s
+    provider both treat null as "key not carried".
+    """
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        warnings.append(f"config {key} = {value!r} is not a string — using default {default!r}")
+        return default
+    if value.strip() == "":
+        return default
+    return value
 
 
 def build_config(args: argparse.Namespace) -> Dict[str, Any]:
@@ -165,19 +193,11 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
         "max_retries": 10,
     }
     config: Dict[str, Any] = dict(defaults)
+    warnings: List[str] = []
 
     if args.config:
-        file_config = load_config(args.config)
+        file_config = load_config(args.config, warnings)
         config.update(file_config)
-
-    # Empty strings from the file fall back to the defaults: Go's
-    # config.Load "applies defaults for empty fields" and C# matches since
-    # the same fix — a bare "strategy": "" used to exit 1 and a bare
-    # "player_name": "" registered an empty name (409), while Go just
-    # played simple.
-    for key, default_value in defaults.items():
-        if isinstance(default_value, str) and config.get(key) == "":
-            config[key] = default_value
 
     if args.server:
         config["server"] = args.server
@@ -186,15 +206,30 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
     if args.log_level:
         config["log_level"] = args.log_level
 
+    # String keys are validated after the merge so the CLI cannot smuggle a
+    # bad value in either. Empty strings from the file fall back to the
+    # defaults: Go's config.Load "applies defaults for empty fields" and C#
+    # matches since the same fix — a bare "strategy": "" used to exit 1 and
+    # a bare "player_name": "" registered an empty name (409), while Go just
+    # played simple.
+    for key, default_value in defaults.items():
+        if isinstance(default_value, str):
+            config[key] = _string_value(key, config.get(key), default_value, warnings)
+
     # Numbers are validated after the merge so the CLI cannot smuggle a bad
     # value in either (§11.4). Both numeric keys are integers: Go decodes
     # them into int, C# through int.TryParse, so fractional values are not
     # usable in any client.
     config["http_timeout"] = int(_positive_number("http_timeout", config["http_timeout"],
-                                                  defaults["http_timeout"], integer=True))
+                                                  defaults["http_timeout"], warnings,
+                                                  integer=True))
     config["max_retries"] = int(_positive_number("max_retries", config["max_retries"],
-                                                 defaults["max_retries"], integer=True))
+                                                 defaults["max_retries"], warnings,
+                                                 integer=True))
 
+    # main() flushes these through the logger once setup_logging has run;
+    # they cannot be logged here because build_config runs first (§12).
+    config["warnings"] = warnings
     return config
 
 
@@ -340,6 +375,14 @@ def main() -> int:
         log_file = str(Path(logs_dir) / f"{player_name}.log")
 
     setup_logging(config.get("log_level", "INFO"), log_file)
+
+    # Flush the config warnings collected before the logging system existed
+    # (build_config runs first) so they reach stdout and the log file like
+    # Go's Config.Warnings and C#'s [CONFIG] Warning lines. Popped first so
+    # the "Config:" line below does not echo them a second time.
+    for warning in config.pop("warnings", []):
+        logger.warning(warning)
+
     logger.info("Territory Wars Python Client v1.0.0")
     logger.info("Config: %s", config)
     http_timeout = config.get("http_timeout", 10)

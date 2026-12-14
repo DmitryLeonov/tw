@@ -362,7 +362,9 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 		l.logger.Info("token still valid, reconnecting with the existing token")
 		conn, err = l.api.ConnectWebSocket(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("WebSocket dial failed: %w", err)
+			// ConnectWebSocket already says "WebSocket dial failed" —
+			// repeating the prefix here doubled it in the log.
+			return nil, err
 		}
 		l.logger.Info("WebSocket connected")
 		return conn, nil
@@ -386,7 +388,7 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 			l.logger.Info("join rejected — game cannot continue, exiting")
 			return nil, fmt.Errorf("%w: %w", errFatalJoin, joinErr)
 		}
-		return nil, fmt.Errorf("WebSocket dial failed: %w (re-join also failed: %v)", err, joinErr)
+		return nil, fmt.Errorf("%w (re-join also failed: %v)", err, joinErr)
 	}
 	// Join already stored the new token and WebSocket endpoint on this
 	// client (client.go Join), no UpdateToken/UpdateWSURL round-trip.
@@ -394,7 +396,7 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 
 	conn, err = l.api.ConnectWebSocket(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("WebSocket dial failed after re-join: %w", err)
+		return nil, fmt.Errorf("%w (after re-join)", err)
 	}
 	l.logger.Info("WebSocket connected")
 	return conn, nil

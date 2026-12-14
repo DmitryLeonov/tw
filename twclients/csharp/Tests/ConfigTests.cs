@@ -164,6 +164,29 @@ public class ConfigTests
 
         Assert.Equal(10, cfg.HttpTimeoutSeconds);
         Assert.Equal(10, cfg.MaxRetries);
+        // The substitution must not be silent (parity with Go's
+        // Config.Warnings and Python's warning in _positive_number).
+        Assert.Equal(2, cfg.Warnings.Count);
+        Assert.Contains(cfg.Warnings, w => w.Contains("HttpTimeoutSeconds"));
+        Assert.Contains(cfg.Warnings, w => w.Contains("MaxRetries"));
+    }
+
+    [Fact]
+    public void Load_UsableFileReportsNoWarnings()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["HttpTimeoutSeconds"] = "5",
+                ["MaxRetries"] = "3",
+            })
+            .Build();
+
+        var cfg = ConfigLoader.Load(configuration);
+
+        // A file that is read completely must not produce warnings — the
+        // missing-key case is not a substitution either.
+        Assert.Empty(cfg.Warnings);
     }
 
     [Fact]

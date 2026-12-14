@@ -323,6 +323,13 @@ echo   6^) leaderboard - show leaderboard
 echo   q^) quit   - stop all processes
 echo.
 set "CMD_OPT="
+REM Reset errorlevel before the prompt: set /p sets 1 only at EOF and does
+REM not clear a leftover value on success. Without this reset, a previous
+REM iteration that failed (state/leaderboard against a dead server) left 1
+REM behind, and a plain Enter then tripped the EOF guard below — the console
+REM announced "stdin closed" and exited exactly when the server was down.
+REM ver >nul is the idiomatic reset; the guard itself stays as is.
+ver >nul
 set /p CMD_OPT=Command [1-6/q]: 
 REM EOF guard (parity with run.sh): with stdin closed (redirected input, CI,
 REM pipe) set /p reads nothing, leaves CMD_OPT empty and reports an error, so
@@ -402,8 +409,13 @@ REM script's directory: an unanchored pattern also killed a second checkout
 REM running its own match in another window. Every launched command line
 REM carries an absolute path under SCRIPT_DIR (server config, client binary
 REM or --config), which is what the anchor matches. Patterns contain regex
-REM escapes so this PowerShell line cannot match itself.
-powershell -NoProfile -Command "$root=[regex]::Escape('!SCRIPT_DIR!'); Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $root -and $_.CommandLine -match 'twserver\.exe|twclient\.exe --name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+REM escapes so this PowerShell line cannot match itself. The Go alternative
+REM allows up to three characters between twclient.exe and --name: in the
+REM separate-windows mode the process command line carries the quoted
+REM program path ("...\twclient.exe" --name GoClient1), so a strict single
+REM space never matched and 'q' left every Go client connected to the dead
+REM server; in wt mode the path is unquoted and one space is enough.
+powershell -NoProfile -Command "$root=[regex]::Escape('!SCRIPT_DIR!'); Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $root -and $_.CommandLine -match 'twserver\.exe|twclient\.exe.{0,3}--name GoClient|main\.py --name PythonClient|TerritoryWars\.Client\.dll' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 echo All processes stopped.
 REM In wt mode close this console tab too (plain 'exit', not 'exit /b'), so
 REM the whole window goes away; its other tabs already died with processes.

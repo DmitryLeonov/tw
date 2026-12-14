@@ -85,6 +85,13 @@ Logger.Init(cfg.LogFilePath);
 if (!sources.ConfigFileFound)
     Logger.WriteLine($"[CONFIG] Warning: config file {configPath} not found — using defaults.");
 
+// Keys the file carried but the loader could not use (non-positive or
+// malformed numbers) kept their defaults — report each one, the same
+// contract as the Go client's Config.Warnings and Python's _positive_number
+// warnings. Logged after the dual writer opens so they reach the log file.
+foreach (var warning in cfg.Warnings)
+    Logger.WriteLine($"[CONFIG] Warning: {warning}");
+
 Logger.WriteLine($"[CONFIG] Server: {baseUrl}");
 Logger.WriteLine($"[CONFIG] Player: {name}");
 Logger.WriteLine($"[CONFIG] Strategy: {strategyName}");

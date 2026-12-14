@@ -41,10 +41,11 @@ type clientState struct {
 //     instead of calling the engine directly. Every queued action is
 //     stamped with the player's connection generation; run() drops actions whose
 //     generation was superseded by a reconnect or whose connection was closed.
-//   - The run() goroutine reads actions, calls engine.Submit(), queues
-//     ACTION_ACCEPTED, then monitors the engine's turnChanged channel.
-//   - When a turn resolves (all submitted or timeout), the run() goroutine
-//     broadcasts TURN_RESOLVED followed by OBSERVATION to every connected client.
+//   - The run() goroutine reads actions, calls engine.Submit() and queues
+//     ACTION_ACCEPTED for the accepted ones. A turn resolves when its
+//     turn_delay deadline fires — submissions never accelerate it — and
+//     run() then broadcasts TURN_RESOLVED followed by OBSERVATION to every
+//     connected client.
 //
 // Event ordering guarantee (per client):
 //
@@ -1112,8 +1113,20 @@ func (rm *RoundManager) cleanupAll() {
 	}
 	rm.clients = make(map[string]*clientState)
 	// Match-scoped too: actions left in actionCh when the loop exits are
-	// never popped, so their per-participant counts must not leak into the
-	// next match and eat its fairness cap.
+	// never popped. Their per-participant counts must not leak into the
+	// next match and eat its fairness cap, and the entries themselves must
+	// not leak either: the queue is bounded and sized for exactly one
+	// match's counted sends (actionQueueCapacity = cap × max_players), so
+	// stale entries would park the next match's senders inside
+	// SubmitAction's send until the new loop drains them.
+drainActionQueue:
+	for {
+		select {
+		case <-rm.actionCh:
+		default:
+			break drainActionQueue
+		}
+	}
 	rm.pendingActions = make(map[string]int)
 	// Fence the generation so actions queued by the old connections can
 	// never match the generation of clients registered after the wipe
