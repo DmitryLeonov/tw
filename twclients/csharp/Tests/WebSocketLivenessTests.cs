@@ -188,7 +188,7 @@ public class WebSocketLivenessTests
                 conn.Events.Completion, Task.Delay(TimeSpan.FromSeconds(2)));
             Assert.True(ReferenceEquals(completed, conn.Events.Completion),
                 "a silent peer never produced a connection failure — the read deadline "
-                + "is not enforced (audit #198)");
+                + "is not enforced");
 
             Assert.NotNull(conn.Failure);
             Assert.Contains("silent", conn.Failure!.Message);
@@ -392,7 +392,7 @@ public class WebSocketLivenessTests
                 await Task.Delay(50);
 
             Assert.True(closedConnections() >= 1,
-                "the WebSocket of the previous connection was never closed (audit #126)");
+                "the WebSocket of the previous connection was never closed");
         }
         finally
         {
@@ -429,7 +429,7 @@ public class WebSocketLivenessTests
             var completed = await Task.WhenAny(
                 first.Events.Completion, Task.Delay(TimeSpan.FromSeconds(5)));
             Assert.True(ReferenceEquals(completed, first.Events.Completion),
-                "CloseAsync left the read pump running (audit #248)");
+                "CloseAsync left the read pump running");
 
             // And the socket must be gone at the TCP level: the mock never
             // answers the close frame, so only the abort/dispose behind
@@ -440,7 +440,7 @@ public class WebSocketLivenessTests
 
             Assert.True(closedConnections() >= 1,
                 "CloseAsync left the previous socket open — its Dispose was " +
-                "disabled by the consumed flag (audit #248)");
+                "disabled by the consumed flag");
         }
         finally
         {
@@ -469,7 +469,7 @@ public class WebSocketLivenessTests
             var finished = await Task.WhenAny(
                 dispose, Task.Delay(TimeSpan.FromSeconds(15)));
             Assert.True(ReferenceEquals(finished, dispose),
-                "Dispose() stuck in the WebSocket close handshake (audit #51)");
+                "Dispose() stuck in the WebSocket close handshake");
             await dispose; // surface any unexpected exception
         }
         finally
@@ -480,7 +480,7 @@ public class WebSocketLivenessTests
 
     /// <summary>
     /// Dispose() during an active receive must not be recorded as a connection
-    /// failure (audit #300). Dispose used to cancel the pump and abort the
+    /// failure. Dispose used to cancel the pump and abort the
     /// socket without waiting for the pump: the pending ReceiveAsync then
     /// completed with WebSocketException instead of OperationCanceledException,
     /// the peer-silent filter in ReadPumpAsync no longer matched (the
@@ -518,7 +518,7 @@ public class WebSocketLivenessTests
             // not still unwinding somewhere on the thread pool.
             Assert.True(conn.Events.Completion.IsCompleted,
                 "Dispose returned while the read pump was still running — it does not "
-                + "wait for the pump before aborting the socket (audit #300)");
+                + "wait for the pump before aborting the socket");
 
             // And the pump exited through the cancellation path: had the abort
             // raced it, the catch in ReadPumpAsync would have stored a failure
@@ -541,8 +541,9 @@ public class WebSocketLivenessTests
     /// live pump, so its next CreateLinkedTokenSource threw
     /// ObjectDisposedException into ReadPumpAsync's unconditional catch:
     /// SetFailure plus "[WS] Connection lost" — exactly the false connection
-    /// failure the #300 fix existed to suppress. The token and the write lock
-    /// are now released only when the drain confirmed the pump is gone.
+    /// failure the bounded-drain fix exists to suppress. The token and the
+    /// write lock are now released only when the drain confirmed the pump is
+    /// gone.
     /// </summary>
     [Fact]
     public async Task Dispose_WhilePumpOutlivesDrain_ExitsQuietly()
@@ -638,7 +639,7 @@ public class WebSocketLivenessTests
         int guard = body.IndexOf("if (drained)", StringComparison.Ordinal);
         Assert.True(guard >= 0,
             "Dispose() waits for the pump with a bounded timeout but no longer " +
-            "records whether that wait confirmed the pump is gone (audit #307)");
+            "records whether that wait confirmed the pump is gone");
         string guardBlock = body.Substring(guard);
         Assert.Contains("_pumpCts.Dispose();", guardBlock);
         Assert.Contains("_writeLock.Dispose();", guardBlock);

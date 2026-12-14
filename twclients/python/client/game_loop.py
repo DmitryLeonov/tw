@@ -31,9 +31,9 @@ class FatalRejoinError(RuntimeError):
 class _Disconnected:
     """Sentinel type: the WebSocket itself was lost.
 
-    Distinct from None, which means "no event arrived within the timeout
-    but the connection is alive". A bare string sentinel could collide
-    with data."""
+    Kept apart from an Observation so no caller can mistake "the connection
+    is gone" for "here is the current state". A bare string sentinel could
+    collide with data."""
 
     def __repr__(self) -> str:  # pragma: no cover - diagnostics only
         return "<disconnected>"
@@ -145,8 +145,10 @@ class GameLoop:
             while True:
                 observation = await self._play_game(max_reconnects)
                 if observation is None:
-                    # Reconnect budget exhausted or fatal join rejection —
-                    # clean stop (§13.1.5/§13.1.7).
+                    # The only stop value _play_game has: the reconnect budget
+                    # is spent (§13.1.5). A fatal join rejection does not come
+                    # back as None — FatalRejoinError travels out of run()
+                    # instead (§13.1.7).
                     return
 
                 # --- Game over: print, then stay alive for the next game ---
@@ -197,11 +199,6 @@ class GameLoop:
             observation = await self._recover(max_reconnects)
             if observation is None:
                 return None
-        elif observation is None:
-            # Defensive only: with the §6.1 fallback a live connection
-            # always yields a state or the DISCONNECTED sentinel.
-            logger.error("Failed to receive initial observation")
-            return None
 
         self._note_progress(observation)
         logger.info(
@@ -234,7 +231,7 @@ class GameLoop:
                 # same name is a fatal 409 until the match is restarted).
                 # Route it through the same recovery path a connection
                 # failure takes, the verdict C# pins for a throwing
-                # strategy (#322).
+                # strategy.
                 try:
                     action = self.strategy.decide(observation)
                 except Exception:
@@ -275,13 +272,6 @@ class GameLoop:
                     return None
                 self._note_progress(observation)
                 submitted_turn = -1
-                continue
-            if next_obs is None:
-                # Nothing new arrived while the connection stayed alive:
-                # the match is paused or waiting to start. Overwriting the
-                # observation with None made the loop condition raise
-                # AttributeError on it, and re-submitting the
-                # same turn is what submitted_turn now prevents.
                 continue
 
             observation = next_obs
@@ -395,13 +385,11 @@ class GameLoop:
                 logger.info("Max reconnects reached (%d), stopping", max_reconnects)
                 return None
             observation = await self._reconnect()
-            if observation is None:
-                return None
             if observation is not DISCONNECTED:
                 return observation
             logger.warning("Still disconnected after recovery — retrying")
 
-    async def _reconnect(self) -> Optional[Observation]:
+    async def _reconnect(self) -> "Observation | _Disconnected":
         """Recover after a lost WebSocket connection.
 
         Flow required by twclients/AGENTS.md §13: on WS loss check
@@ -413,9 +401,10 @@ class GameLoop:
         the client after a single recoverable disconnect.
         Only when the token was invalidated (StopGame) does the client
         re-join for a fresh one.
-        Returns the next Observation, the DISCONNECTED sentinel when the
+        Returns the next Observation, or the DISCONNECTED sentinel when the
         fresh connection was lost again (also on retryable join/connect
-        errors), or None to stop the loop.
+        errors). Stopping the loop is not this function's decision: only
+        _recover's budget or a FatalRejoinError ends it.
         Raises FatalRejoinError on a re-join rejection the server will not
         lift (§13.2) — the verdict has to reach run(), not be counted as one
         more reconnect attempt.
@@ -472,7 +461,7 @@ class GameLoop:
         # needs no HTTP read (§6.1).
         return await self._wait_for_observation()
 
-    async def _wait_for_observation(self, not_before: int = -1) -> "Observation | None | _Disconnected":
+    async def _wait_for_observation(self, not_before: int = -1) -> "Observation | _Disconnected":
         """Wait for the next state on the WebSocket state channel.
 
         Canonical turn rule (AGENTS §6.1): the next state is the first
@@ -493,8 +482,10 @@ class GameLoop:
         clients logged such failures and kept polling, leaving the client a
         zombie on a half-open connection).
 
-        Returns the Observation; None when nothing new arrived and the
-        connection is alive; DISCONNECTED when the WebSocket itself was lost.
+        Returns the Observation, or DISCONNECTED when the WebSocket itself
+        was lost. A silent stream on a live socket is neither: the wait
+        simply continues, so callers never have to handle a "nothing new"
+        value.
         """
         if self._ws is None:
             return DISCONNECTED
@@ -533,7 +524,7 @@ class GameLoop:
                 if event.observation is None:
                     # Parity with Go, which warns on this frame: an
                     # OBSERVATION without a payload is a server anomaly,
-                    # and silently dropping it left no trace (#330).
+                    # and silently dropping it left no trace.
                     logger.warning("OBSERVATION event without a payload — ignored")
                     continue
                 obs = event.observation
@@ -552,10 +543,11 @@ class GameLoop:
                 # get_observation is a synchronous HTTP call — awaiting it
                 # raised TypeError, swallowed below, so the final state was
                 # lost. A snapshot that cannot be read still has to be a
-                # finished match: _play_game reads a plain None as "the
-                # reconnect budget is spent" and exits the process instead of
-                # waiting for the next game (§13.4). The synthetic snapshot is
-                # what the Go client does in the same case (loop.go).
+                # finished match: this function has no "no state" value, and
+                # inventing one would send _play_game down its stop path —
+                # the process exits instead of waiting for the next match
+                # (§13.4). The synthetic snapshot is what the Go client does
+                # in the same case (loop.go).
                 try:
                     obs = self.api_client.get_observation()
                     return obs
@@ -566,13 +558,13 @@ class GameLoop:
                     return Observation.final_snapshot()
 
             if event.type == "ERROR":
-                # A rejected action must NOT end the wait: the main loop
-                # treats a plain None as "nothing new, keep waiting" and
-                # would immediately re-decide and re-submit the same turn —
-                # a hot submit→ERROR loop until the server's per-player
-                # pending-action cap is hit. The turn resolves
-                # on the server clock regardless, so keep waiting for the
-                # next TURN_RESOLVED + OBSERVATION.
+                # A rejected action must NOT end the wait: handing the caller
+                # anything here makes it re-decide and re-submit the same turn
+                # (submitted_turn already equals it, but a returned state used
+                # to reset that guard) — a hot submit→ERROR loop until the
+                # server's per-player pending-action cap is hit. The turn
+                # resolves on the server clock regardless, so keep waiting for
+                # the next TURN_RESOLVED + OBSERVATION.
                 logger.error("Server error: %s", event.message)
                 continue
 
@@ -620,7 +612,7 @@ class GameLoop:
                 # or null) is a data problem and must be reported as one —
                 # an empty table printed silently blamed the scoreboard,
                 # and a null reaching the loop turned into a network error
-                # from the except below (#326).
+                # from the except below.
                 logger.warning("Leaderboard response has no list")
                 leaderboard = []
             logger.info("Leaderboard:")

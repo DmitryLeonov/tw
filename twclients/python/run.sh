@@ -17,8 +17,8 @@ while [ $# -gt 0 ]; do
         # An option needs its value: a bare "shift 2" under set -e dies with
         # bash's "shift count out of range" and never reaches the Usage
         # branch, so "./run.sh --name" gave a raw shell error instead of the
-        # advertised message (audit #308). An empty value is refused too —
-        # run.cmd already does, the launchers must answer alike (#328).
+        # advertised message. An empty value is refused too —
+        # run.cmd already does, the launchers must answer alike.
         --name)
             if [ $# -lt 2 ] || [ -z "$2" ]; then
                 echo "Option --name requires a value" >&2

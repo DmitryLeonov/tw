@@ -439,10 +439,11 @@ func (e *Engine) BeginRound() {
 // measured on the engine's round clock, and never a negative value. The event
 // loop asks it when its deadline fired early. In the current flow this is a
 // safety barrier rather than a normal path: StartGame starts the clock before
-// the manager arms the timer (Engine.Join no longer restarts it), so an early
-// fire means the two clocks drifted apart for some other reason — re-arming
-// with a full TurnDelay would silently stretch that turn to up to two
-// TurnDelays.
+// the manager arms the timer and BeginRound re-arms it when the loop enters —
+// Engine.Join restarts the clock only for the very first participant, before
+// the loop ever runs — so an early fire means the two clocks drifted apart
+// for some other reason; re-arming with a full TurnDelay would silently
+// stretch that turn to up to two TurnDelays.
 func (e *Engine) RemainingTurnWindow() time.Duration {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

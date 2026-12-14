@@ -144,7 +144,7 @@ func TestWSHandler_ReconnectKeepsPlayerConnected(t *testing.T) {
 			}
 		}
 		if !connected {
-			t.Fatal("stale WS handler marked the reconnected player disconnected (audit #150)")
+			t.Fatal("stale WS handler marked the reconnected player disconnected")
 		}
 		if time.Now().After(deadline) {
 			break
@@ -208,7 +208,7 @@ func TestGameOver_WSHandlerClearsConnectedFlag(t *testing.T) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("player stayed connected after the game ended (audit #165)")
+			t.Fatal("player stayed connected after the game ended")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

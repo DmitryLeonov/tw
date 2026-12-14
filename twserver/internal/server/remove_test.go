@@ -171,7 +171,7 @@ func TestRemoveHTTP_RemovesConnectedClient(t *testing.T) {
 	// handler's SetConnected(false) behind it is a no-op: the player is
 	// gone from the engine, and the removal itself must not happen twice.
 	if !srv.rounds.Disconnect(victim.ID, gen) {
-		t.Error("Disconnect after a server-side drop stays true (audit #165)")
+		t.Error("Disconnect after a server-side drop stays true")
 	}
 	srv.engine.SetConnected(victim.ID, false)
 	if _, ok := srv.engine.Players()[victim.ID]; ok {

@@ -16,7 +16,7 @@ REM a brand-new wt window ("wt -w new"): that console tab (with the menu) is
 REM created first (tab 0), the server and every client open in further tabs of
 REM the same window, and the SERVER tab (tab 1) is the active one after
 REM startup — the operator sees the game-over prompt there and can press Enter
-REM without switching tabs (decision; the Enter-wait behavior
+REM without switching tabs (deliberate; the Enter-wait behavior
 REM itself is intentional). Inside a terminal tab "wt -w 0" always
 REM addresses the window hosting that tab, which is more reliable than window
 REM names (microsoft/terminal#17799: name lookup can miss and open stray
@@ -323,6 +323,17 @@ echo   q^) quit   - stop all processes
 echo.
 set "CMD_OPT="
 set /p CMD_OPT=Command [1-6/q]: 
+REM EOF guard (parity with run.sh): with stdin closed (redirected input, CI,
+REM pipe) set /p reads nothing, leaves CMD_OPT empty and reports an error, so
+REM the unknown-command branch below would reprint the menu at full CPU
+REM forever. Empty input plus a failed read means EOF; a plain Enter leaves
+REM errorlevel alone and stays "Unknown command".
+if errorlevel 1 if "!CMD_OPT!"=="" (
+    echo.
+    echo stdin closed - console exiting; server and clients keep running.
+    echo Use 'q' interactively, or POST /api/v1/stop, to stop them.
+    goto :console_exit
+)
 if "!CMD_OPT!"=="1" goto :cmd_start
 if "!CMD_OPT!"=="2" goto :cmd_stop
 if "!CMD_OPT!"=="3" goto :cmd_pause
@@ -378,3 +389,10 @@ echo All processes stopped.
 REM In wt mode close this console tab too (plain 'exit', not 'exit /b'), so
 REM the whole window goes away; its other tabs already died with processes.
 if defined RUN_IN_WT (exit) else (exit /b 0)
+
+:console_exit
+REM Reached only on EOF: leave the console exactly like run.sh does — the
+REM server and the clients keep running, stopping them stays a deliberate
+REM 'q' or POST /api/v1/stop. In wt mode the console tab was started with
+REM "cmd /k", so the tab remains at its prompt instead of closing.
+exit /b 0

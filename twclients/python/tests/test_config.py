@@ -64,9 +64,10 @@ def test_build_config_cli_beats_missing_file(tmp_path):
 
 
 def test_build_config_rejects_non_numeric_timeouts(tmp_path, caplog):
-    """§11.4 parity: Go's config.Load replaces non-positive
-    numbers with the default and C# reads them through ParsePositiveInt, so a
-    malformed number means the same thing in all three clients. Python passed
+    """§11.4 parity: Go's config.Load decodes the file key by key and
+    keeps the default for a value of the wrong type, C# reads numbers through
+    ParsePositiveInt, so a malformed number means the same thing in all three
+    clients — Go used to reject the whole file here and exit 1. Python passed
     the raw JSON value to httpx/websockets and the reconnect comparison, and
     the run died with a TypeError deep inside a request."""
     path = tmp_path / "config.json"
@@ -117,7 +118,7 @@ def test_build_config_empty_string_falls_back_to_default(tmp_path):
     """Go's config.Load applies defaults for empty string fields and C#
     matches; an empty "strategy": "" used to exit 1 (build_strategy has no
     such name) and an empty "player_name": "" registered an empty name
-    (409), while Go just played simple (#325)."""
+    (409), while Go just played simple."""
     path = tmp_path / "config.json"
     path.write_text('{"player_name": "", "strategy": "", "server": ""}')
     config = client_main.build_config(_args(config=str(path)))

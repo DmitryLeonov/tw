@@ -59,7 +59,7 @@ func TestJoinParsesServerResponse(t *testing.T) {
 	}
 }
 
-// TestTrailingSlashInBaseURLIsNormalized (#323): "http://host:8080/" used
+// TestTrailingSlashInBaseURLIsNormalized: "http://host:8080/" used
 // to concatenate into "//api/v1/join", which the server's mux answers with
 // a 301 that turns the POST into a bodyless GET — 405, exit 1. Python
 // rstrips "/" and C# TrimEnds('/') in their constructors; the Go client

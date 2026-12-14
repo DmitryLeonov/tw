@@ -201,7 +201,7 @@ func (bm *BotManager) StartBotsOnDemand(count int) error {
 			break
 		}
 		// Bots are participants too, so the log has to show their
-		// registration the same way it shows a REST join (AGENTS §12,
+		// registration the same way it shows a REST join (AGENTS §12).
 		log.Printf("Player %s (%s) registered (bot)", player.ID, agent.Name())
 
 		bm.roundManager.ConnectBot(player.ID)

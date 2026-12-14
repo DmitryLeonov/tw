@@ -41,7 +41,8 @@ type clientState struct {
 // Architecture:
 //   - One run() goroutine serialises all action processing and round resolution.
 //   - The WS handler writes actions into one bounded inbound queue (actionCh,
-//     cap 256) instead of calling the engine directly. Every queued action is
+//     sized by actionQueueCapacity: max(256, per-player cap × max_players))
+//     instead of calling the engine directly. Every queued action is
 //     stamped with the player's connection generation; run() drops actions whose
 //     generation was superseded by a reconnect or whose connection was closed.
 //   - The run() goroutine reads actions, calls engine.Submit(), queues
@@ -139,6 +140,15 @@ type RoundManager struct {
 	// written. Tests use it to force a post-claim write failure (closing
 	// the file yields "file already closed") and observe the pair rollback.
 	faultBeforeTextWrite func(textFile *os.File)
+
+	// Test instrumentation: loopExitHook and resultsWriteHook, when set, run
+	// at the two points their names describe (exitLoop between the
+	// registration fence and the teardown; PrintResults right before the
+	// first filesystem call of a results save). Both are read under rm.mu and
+	// called without the lock, so a test may install or clear them while the
+	// loop is live.
+	loopExitHook     func()
+	resultsWriteHook func()
 }
 
 type playerAction struct {
@@ -568,7 +578,7 @@ func (rm *RoundManager) run() {
 			// without cleanupAll left connections hanging until the pong
 			// deadline (wsPongWait) — a console quit in this window only
 			// looked clean because os.Exit killed the process.
-			rm.cleanupAll()
+			rm.exitLoop()
 			return
 		case <-heartbeat.C:
 			// Broadcast STILL_ALIVE to all connected clients (waiting for game start).
@@ -617,7 +627,7 @@ mainLoop:
 				case <-ctx.Done():
 					// Forced stop (StopGame/Shutdown): tokens are already invalid and
 					// connections are closed by the caller — no game-over broadcast.
-					rm.cleanupAll()
+					rm.exitLoop()
 					return
 				case <-rm.ctlCh:
 					rm.mu.Lock()
@@ -649,7 +659,7 @@ mainLoop:
 		case <-ctx.Done():
 			// Forced stop (StopGame/Shutdown): tokens are already invalid and
 			// connections are closed by the caller — no game-over broadcast.
-			rm.cleanupAll()
+			rm.exitLoop()
 			return
 
 		case <-rm.ctlCh:
@@ -742,7 +752,7 @@ mainLoop:
 
 				if rm.engine.IsGameOver() {
 					rm.broadcastGameOver()
-					rm.cleanupAll()
+					rm.exitLoop()
 					return
 				}
 
@@ -805,13 +815,14 @@ func (rm *RoundManager) broadcastResolvedTurn(resolvedTurn int) {
 }
 
 func (rm *RoundManager) broadcastGameOver() {
-	// Print results to stdout and record that this match is saved, so a
-	// later StopGame does not write the same match twice. The
-	// save goes through recordResults so it is serialized with the StopGame
-	// and Shutdown paths — a game over racing with a stop used to record the
-	// match twice.
-	rm.recordResults()
-
+	// Enqueue GAME_OVER before touching the filesystem. The event loop is
+	// the only sender and StopGame waits for it under s.mu, so a slow or
+	// hung results directory would otherwise delay the end-of-match event
+	// for every client and freeze everything that needs s.mu behind
+	// StopGame (twserver AGENTS §5: long operations must not block the
+	// game loop). The one-record-per-match claim is taken under saveMu in
+	// recordResults, so a game over racing with a stop still cannot record
+	// the match twice — only the order of the two steps changed.
 	players := rm.engine.Leaderboard()
 	for _, player := range players {
 		rm.enqueue(player.ID, game.Event{
@@ -819,6 +830,10 @@ func (rm *RoundManager) broadcastGameOver() {
 			Message: "game has ended",
 		})
 	}
+
+	// Print results to stdout and record that this match is saved, so a
+	// later StopGame does not write the same match twice.
+	rm.recordResults()
 
 	// Call the game over handler (e.g., prompt for Enter to stop).
 	// The handler may block on console input or call back into Stop()/StopGame,
@@ -905,6 +920,7 @@ func (rm *RoundManager) PrintResults() error {
 	rm.mu.Lock()
 	resultsDir := rm.resultsDir
 	bots := rm.bots
+	writeHook := rm.resultsWriteHook
 	rm.mu.Unlock()
 
 	// One timestamp for the whole record: the text table and the HTML
@@ -912,6 +928,9 @@ func (rm *RoundManager) PrintResults() error {
 	// Seconds matter — with the old minute granularity two matches ending
 	// in the same minute overwrote each other's record.
 	stamp := resultsTimestamp()
+	if writeHook != nil {
+		writeHook()
+	}
 	if err := os.MkdirAll(resultsDir, 0755); err != nil {
 		log.Printf("Warning: failed to create results dir %s: %v", resultsDir, err)
 		return fmt.Errorf("create results dir: %w", err)
@@ -1004,8 +1023,8 @@ func (rm *RoundManager) ShowResults() {
 	}
 }
 
-// recordResults writes the results record of the current match at most once
-// SaveMu makes the flag check, the file write and the flag
+// recordResults writes the results record of the current match at most once.
+// saveMu makes the flag check, the file write and the flag
 // update one critical section: StopGame, Shutdown and the natural game-over
 // path can otherwise all observe "not saved yet" while the first of them is
 // still doing the IO, and one match ends up with two or three records.
@@ -1041,6 +1060,24 @@ func (rm *RoundManager) recordResults() (recorded, printed bool) {
 		return false, true
 	}
 	return true, true
+}
+
+// exitLoop ends the event loop in the only safe order: fence registrations
+// first (loopRunning=false makes register refuse), then tear the
+// connections down. The reverse order — cleanupAll while the flag is still
+// true, the deferred clear afterwards — left a window on natural game over:
+// a WS handshake that had passed the engine's game-over gate could still
+// register into the map the loop had just wiped, producing an orphan whose
+// queues nobody reads until its pong deadline (120 s).
+func (rm *RoundManager) exitLoop() {
+	rm.mu.Lock()
+	rm.loopRunning = false
+	hook := rm.loopExitHook
+	rm.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	rm.cleanupAll()
 }
 
 func (rm *RoundManager) cleanupAll() {

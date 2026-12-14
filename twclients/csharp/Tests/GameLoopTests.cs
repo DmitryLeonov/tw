@@ -353,7 +353,7 @@ public class GameLoopTests
             await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(45)));
 
             Assert.True(run.IsCompleted,
-                "game loop never terminated on repeated HTTP 401 errors (audit #48)");
+                "game loop never terminated on repeated HTTP 401 errors");
             Assert.False(run.IsFaulted); // graceful stop, no escaped exception
         }
         finally
@@ -404,9 +404,9 @@ public class GameLoopTests
             Assert.True(run.IsCompleted, "game loop never terminated on the dead mock");
             Assert.False(run.IsFaulted);
             Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(3),
-                "reconnect retries ran without the backoff delay (audit #102)");
+                "reconnect retries ran without the backoff delay");
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8),
-                $"reconnect backoff took {sw.Elapsed.TotalSeconds:F1}s — longer than the 2s parity value (audit #102)");
+                $"reconnect backoff took {sw.Elapsed.TotalSeconds:F1}s — longer than the 2s parity value");
         }
         finally
         {
@@ -442,7 +442,7 @@ public class GameLoopTests
             sw.Stop();
 
             Assert.True(run.IsCompleted,
-                "game loop never terminated on the always-failing loop body (audit #140)");
+                "game loop never terminated on the always-failing loop body");
             Assert.False(run.IsFaulted); // graceful stop via max reconnects
 
             // The recovery branch really ran repeatedly: every failed attempt
@@ -453,7 +453,7 @@ public class GameLoopTests
             // maxRetries=3 → two backoff sleeps ≈ 4 s. The old code paid no
             // delay on this path and stopped within milliseconds.
             Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(3),
-                $"recovery attempts ran without the backoff delay: {sw.Elapsed.TotalSeconds:F1}s (audit #140)");
+                $"recovery attempts ran without the backoff delay: {sw.Elapsed.TotalSeconds:F1}s");
         }
         finally
         {
@@ -628,7 +628,7 @@ public class GameLoopTests
 
             Assert.True(mock.WsHandshakes >= 2,
                 $"WebSocket connections = {mock.WsHandshakes}, want ≥2: a silent stream plus a "
-                + "failing slice must be treated as a lost connection (audit #198)");
+                + "failing slice must be treated as a lost connection");
         }
         finally
         {
@@ -766,7 +766,7 @@ public class GameLoopTests
                 await Task.Delay(50);
 
             Assert.True(mock.LeaderboardHits >= 1,
-                "the final report never ran after the GAME_OVER event (audit #91/#92)");
+                "the final report never ran after the GAME_OVER event");
 
             // The final snapshot is the HTTP read that precedes the report.
             var order = mock.HttpOrder;
@@ -1035,7 +1035,7 @@ public class GameLoopTests
             Assert.True(mock.StateCalls >= 3,
                 $"only {mock.StateCalls} state reads — the wait-for-next-game phase never ran");
             Assert.True(mock.LeaderboardHits >= 1,
-                "the final leaderboard was not printed on this game-over path (audit #91 parity)");
+                "the final leaderboard was not printed on this game-over path (parity with Go and Python)");
 
             cts.Cancel();
             await run;
@@ -1047,7 +1047,7 @@ public class GameLoopTests
     }
 
     /// <summary>
-    /// §13.2 +: a fatal join verdict inside the match (the state
+    /// §13.2: a fatal join verdict inside the match (the state
     /// check says the token is gone, the re-join is refused with the server's
     /// "already registered" verdict) ends the loop with the Fatal outcome,
     /// which Program.cs turns into exit code 1 — the same verdict the Go and

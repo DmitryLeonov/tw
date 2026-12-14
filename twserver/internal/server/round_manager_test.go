@@ -179,7 +179,7 @@ func TestDisconnect_ReturnsWhetherGenerationWasCurrent(t *testing.T) {
 		t.Fatal("Disconnect must return true for the current generation")
 	}
 	if !rm.Disconnect("p01", gen1) {
-		t.Error("Disconnect must stay true while the generation is current, even once closed (audit #165)")
+		t.Error("Disconnect must stay true while the generation is current, even once closed")
 	}
 
 	_, gen2 := rm.Connect("p01")
@@ -206,7 +206,7 @@ func TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent(t *testing.T) {
 	_, gen1 := rm.Connect("p01")
 	rm.cleanupAll()
 	if !rm.Disconnect("p01", gen1) {
-		t.Error("Disconnect after cleanupAll must return true — the handler owns the connected flag (audit #165)")
+		t.Error("Disconnect after cleanupAll must return true — the handler owns the connected flag")
 	}
 
 	// Path 2: enqueue overflow closes the entry but keeps it in the map.
@@ -215,13 +215,13 @@ func TestDisconnect_AfterServerInitiatedTeardownIsStillCurrent(t *testing.T) {
 		rm.enqueue("p02", game.Event{Type: "OBSERVATION"})
 	}
 	if !rm.Disconnect("p02", gen2) {
-		t.Error("Disconnect after an overflow disconnect must return true (audit #165)")
+		t.Error("Disconnect after an overflow disconnect must return true")
 	}
 
 	// The fence must survive both: a reconnect supersedes the handler.
 	_, gen3 := rm.Connect("p03")
 	if rm.Disconnect("p03", gen3-1) {
-		t.Error("Disconnect for a superseded generation must stay false after a teardown (audit #150)")
+		t.Error("Disconnect for a superseded generation must stay false after a teardown")
 	}
 }
 
@@ -306,7 +306,7 @@ func TestDropConnection_FencesHandlerCleanup(t *testing.T) {
 	// still owned by its generation (the handler may clear the engine
 	// connected flag), only a superseded handler gets false.
 	if !rm.Disconnect("p01", gen) {
-		t.Error("Disconnect after a server-side drop stays true (audit #165)")
+		t.Error("Disconnect after a server-side drop stays true")
 	}
 	if rm.DropConnection("p01") {
 		t.Error("second DropConnection must report false")

@@ -190,7 +190,7 @@ func (l *Loop) playGame(ctx context.Context) (*models.Observation, bool, error) 
 				// client ends ~20 s after the server disappears), so it is
 				// a clean exit — Python returns from run() and C# breaks
 				// the loop, both with code 0. Returning an error here made
-				// main() exit 1 for the same scenario (AGENTS §13.1.7,
+				// main() exit 1 for the same scenario (AGENTS §13.1.7).
 				return obs, false, nil
 			}
 			if !sleepBackoff(ctx, reconnectDelay) {
@@ -374,8 +374,8 @@ func (l *Loop) connectOrReconnect(ctx context.Context) (*api.WSConnection, error
 	// and adopts the new token/wsURL on success (a failed join leaves
 	// them untouched), so no throwaway http.Client is needed. The old
 	// code built a fresh api.Client (and http.Client) for every attempt —
-	// a new client for every reconnect (AGENTS §9, §10.3
-	// the Python client re-joins through its shared client too).
+	// a new client for every reconnect (AGENTS §9, §10.3; the Python
+	// client re-joins through its shared client too).
 	l.logger.Info("state check failed, re-joining game with fresh token", "error", checkErr)
 	joinResp, joinErr := l.api.Join(ctx, l.api.PlayerName())
 	if joinErr != nil {
@@ -506,7 +506,7 @@ func (l *Loop) runOnConnection(ctx context.Context, conn *api.WSConnection, obs 
 		}
 		if next == nil {
 			// Nothing new arrived while the connection stayed alive: the
-			// match is paused or waiting to start.: this is not an
+			// match is paused or waiting to start: this is not an
 			// error and must not drop a healthy WebSocket — keep waiting on
 			// the same connection.
 			continue

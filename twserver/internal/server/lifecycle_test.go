@@ -709,7 +709,7 @@ func TestShutdownSerializedUnderServerLock(t *testing.T) {
 	}
 	rest := strings.ReplaceAll(body, "defer s.mu.Unlock()", "")
 	if strings.Contains(rest, "s.mu.Unlock()") {
-		t.Error("Shutdown releases s.mu before its lifecycle sequence ends — StopGame can interleave between reading shutdownCancel and rounds.Shutdown (audit #149)")
+		t.Error("Shutdown releases s.mu before its lifecycle sequence ends — StopGame can interleave between reading shutdownCancel and rounds.Shutdown")
 	}
 }
 
@@ -764,7 +764,7 @@ func TestServer_ShutdownRacesStopGame(t *testing.T) {
 		select {
 		case <-srv.rounds.Ready():
 		default:
-			t.Fatalf("iteration %d: event loop is dead while the shutdown context is live — Shutdown was not serialized with StopGame (audit #149)", i)
+			t.Fatalf("iteration %d: event loop is dead while the shutdown context is live — Shutdown was not serialized with StopGame", i)
 		}
 	}
 }
@@ -804,7 +804,7 @@ func TestShutdownDuringRegistrationClosesWSConnections(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d WS clients still registered 2 s after Shutdown — the registration-window ctx exit skipped cleanupAll (audit #152)", n)
+			t.Fatalf("%d WS clients still registered 2 s after Shutdown — the registration-window ctx exit skipped cleanupAll", n)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -815,7 +815,7 @@ func TestShutdownDuringRegistrationClosesWSConnections(t *testing.T) {
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if _, _, err := conn.ReadMessage(); err != nil {
 		if ne, ok := err.(net.Error); ok && ne.Timeout() {
-			t.Fatal("connection still open 3 s after Shutdown — outbound queue was not closed (audit #152)")
+			t.Fatal("connection still open 3 s after Shutdown — outbound queue was not closed")
 		}
 	}
 }
@@ -888,12 +888,12 @@ func TestStartGameReadyWaitsUseStoppableTimers(t *testing.T) {
 	body := text[start : start+len(fn)+end]
 
 	if strings.Contains(body, "time.After(") {
-		t.Error("StartGame uses time.After — an unused wait timer stays in the runtime timer heap until it fires (audit #153)")
+		t.Error("StartGame uses time.After — an unused wait timer stays in the runtime timer heap until it fires")
 	}
 	if n := strings.Count(body, "time.NewTimer(5 * time.Second)"); n != 1 {
-		t.Errorf("StartGame must arm one stoppable 5 s Ready() timer, found %d (audit #153)", n)
+		t.Errorf("StartGame must arm one stoppable 5 s Ready() timer, found %d", n)
 	}
 	if n := strings.Count(body, "defer readyTimer.Stop()"); n != 1 {
-		t.Errorf("the Ready() wait timer must be stopped on return, found %d defer Stop() calls (audit #153)", n)
+		t.Errorf("the Ready() wait timer must be stopped on return, found %d defer Stop() calls", n)
 	}
 }

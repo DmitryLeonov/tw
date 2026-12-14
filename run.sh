@@ -74,7 +74,9 @@ for arg in "$@"; do
     --no-bots)     RUN_BOTS=false ;;
     --force-start) RUN_FORCE_START=true ;;
     --no-browser)  RUN_BROWSER=false ;;
-    *)             echo "Unknown: $arg"; exit 1 ;;
+    *)             echo "Unknown: $arg"
+                   echo "Usage: ./run.sh [--no-go] [--no-python] [--no-csharp] [--no-bots] [--force-start] [--no-browser]"
+                   exit 1 ;;
   esac
 done
 
@@ -158,7 +160,7 @@ fi
 # log file (twserver/logs/server.log, twclients/*/logs/<name>.log), and without
 # an explicit redirect nohup prints "ignoring input and appending output to
 # 'nohup.out'" — asynchronously, so those notices landed in the console AFTER
-# the menu. The redirect hides an immediate startup failure too
+# the menu. The redirect hides an immediate startup failure too,
 # so verify the server is actually alive before going on.
 sleep 1
 for pid in "${SERVER_PIDS[@]}"; do
@@ -286,7 +288,7 @@ while true; do
   echo ""
   # The guard is not cosmetic: on EOF (redirected stdin, CI, background
   # run) read returns non-zero and leaves cmd empty, so the case below
-  # falls to "Unknown command" and the loop spins at full CPU forever
+  # falls to "Unknown command" and the loop spins at full CPU forever.
   # Exiting the console leaves the already-started
   # processes running — they were started with nohup+disown, and only
   # "q" stops them on purpose.

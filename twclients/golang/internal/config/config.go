@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 )
 
 // Config holds the client configuration loaded from a JSON file or
@@ -16,6 +17,13 @@ type Config struct {
 	LogsDir     string `json:"logs_dir"`
 	Strategy    string `json:"strategy"`
 	MaxRetries  int    `json:"max_retries"`
+
+	// Warnings describes config keys that were read but could not be used
+	// (a number written as a string, a float in an int field). It is not a
+	// configuration option and never comes from the file: Load fills it so
+	// the caller can report the problems once the logger exists — before
+	// that only stderr exists and the log file would miss them.
+	Warnings []string `json:"-"`
 }
 
 // DefaultConfig returns a Config with sensible defaults.
@@ -32,6 +40,14 @@ func DefaultConfig() *Config {
 
 // Load reads a JSON config file from the given path and merges it over
 // the defaults. Flags passed at the command line take precedence.
+//
+// A missing file is not an error (the defaults apply); syntactically broken
+// JSON or a top-level value that is not an object is. A key whose value has
+// the wrong type is not fatal: the key keeps its default and the problem is
+// reported through Config.Warnings, the same fallback C#'s ParsePositiveInt
+// and Python's _positive_number apply — one client exiting on a typo like
+// "http_timeout": "10" while the others start on defaults would be three
+// different exit codes for one scenario (§13.1.7).
 func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
 
@@ -43,8 +59,28 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config file %q: %w", path, err)
 	}
 
-	if err := json.Unmarshal(data, cfg); err != nil {
+	// Decode key by key instead of unmarshalling the whole document into the
+	// struct: one bad value then fails the entire file.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("parsing config file %q: %w", path, err)
+	}
+
+	keys := make([]string, 0, len(raw))
+	for key := range raw {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys) // warnings in file order, not map order
+
+	for _, key := range keys {
+		dest, known := configKeyTargets(cfg)[key]
+		if !known {
+			continue // unknown keys stay ignored (json.Unmarshal behaviour)
+		}
+		if err := json.Unmarshal(raw[key], dest); err != nil {
+			cfg.Warnings = append(cfg.Warnings,
+				fmt.Sprintf("config key %q is not usable (%v) — using the default", key, err))
+		}
 	}
 
 	// Apply defaults for empty fields.
@@ -68,4 +104,19 @@ func Load(path string) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// configKeyTargets maps every JSON key of the config file onto the field of
+// cfg that receives it, so the per-key decode above uses the same key names
+// as the struct tags and cannot drift from them.
+func configKeyTargets(cfg *Config) map[string]any {
+	return map[string]any{
+		"server":       &cfg.Server,
+		"player_name":  &cfg.PlayerName,
+		"http_timeout": &cfg.HTTPTimeout,
+		"log_level":    &cfg.LogLevel,
+		"logs_dir":     &cfg.LogsDir,
+		"strategy":     &cfg.Strategy,
+		"max_retries":  &cfg.MaxRetries,
+	}
 }

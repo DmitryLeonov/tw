@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,11 +25,13 @@ func newLocalListener(t *testing.T) net.Listener {
 	return ln
 }
 
-// SSE write deadline: net/http arms the server-wide WriteTimeout
-// once per request and never re-arms it on flush, so without an explicit
-// release in ServeEvents every SSE stream was cut on a schedule (60 s by
-// default) and the page flashed "Disconnected" once a minute. The handler
-// must clear the deadline for its own response only.
+// SSE write deadlines: net/http arms the server-wide WriteTimeout once per
+// request and never re-arms it on flush, so without any handling in ServeEvents
+// every SSE stream was cut on a schedule (60 s by default) and the page flashed
+// "Disconnected" once a minute. Clearing the deadline outright fixed that but
+// removed the only bound on a write, so a peer that stops reading blocked the
+// handler forever. The handler must instead re-arm a bounded deadline before
+// every individual write.
 
 // deadlineRecorder exposes Unwrap so http.NewResponseController reaches the
 // recorded SetWriteDeadline call.
@@ -47,18 +50,15 @@ func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
-func (d *deadlineRecorder) cleared() bool {
+func (d *deadlineRecorder) snapshot() []time.Time {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, t := range d.deadlines {
-		if t.IsZero() {
-			return true
-		}
-	}
-	return false
+	return append([]time.Time(nil), d.deadlines...)
 }
 
-func TestServeEvents_ClearsWriteDeadline(t *testing.T) {
+// TestServeEvents_ArmsBoundedWriteDeadline: every SSE write must carry its own
+// bounded deadline — no zero ("no deadline") entry, none in the past.
+func TestServeEvents_ArmsBoundedWriteDeadline(t *testing.T) {
 	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 5, TurnDelay: 50 * time.Millisecond, Width: 10, Height: 10})
 	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
 	rm.SetResultsDir(t.TempDir())
@@ -74,16 +74,27 @@ func TestServeEvents_ClearsWriteDeadline(t *testing.T) {
 		close(done)
 	}()
 
-	// The handler registers the client and writes the initial events before
-	// it parks in the select loop; give it a moment, then end the request
-	// the way a client disconnect does.
+	// The handler registers the client and writes the initial state and
+	// history events before it parks in the select loop; wait until both
+	// writes have armed their deadline.
 	deadline := time.Now().Add(2 * time.Second)
-	for !rec.cleared() && time.Now().Before(deadline) {
+	for len(rec.snapshot()) < 2 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !rec.cleared() {
-		t.Error("ServeEvents must clear the write deadline for the SSE response (audit #239)")
+	got := rec.snapshot()
+	if len(got) < 2 {
+		t.Errorf("ServeEvents armed %d write deadlines, want one per write (state + history at least)", len(got))
 	}
+	for i, d := range got {
+		if d.IsZero() {
+			t.Errorf("deadline %d is the zero time: the SSE stream must keep a bounded write deadline, not clear it", i)
+			continue
+		}
+		if wait := time.Until(d); wait <= 0 || wait > viewerWriteWait {
+			t.Errorf("deadline %d is %s away, want within the (0, %s] write window", i, wait, viewerWriteWait)
+		}
+	}
+
 	cancel()
 	select {
 	case <-done:
@@ -141,9 +152,86 @@ func TestServeEvents_StreamSurvivesWriteTimeout(t *testing.T) {
 		}
 	}
 	if events < 6 {
-		t.Errorf("SSE stream must survive the server WriteTimeout (audit #239): got %d state events in 5 s with a 400 ms timeout", events)
+		t.Errorf("SSE stream must survive the server WriteTimeout: got %d state events in 5 s with a 400 ms timeout", events)
 	}
 	if err := scanner.Err(); err != nil {
 		t.Errorf("SSE read error: %v", err)
+	}
+}
+
+// TestServeEvents_StalledPeerIsReaped: a peer that reads the handshake and the
+// first frame and then stops reading (full receive window, no FIN) used to
+// block a write forever once the stream carried no deadline. The handler
+// goroutine, the socket and the v.clients entry leaked, and the endpoint has
+// no authentication, so repeated connections accumulate. The per-write deadline
+// must end the stream and unregister the client while the socket stays open.
+func TestServeEvents_StalledPeerIsReaped(t *testing.T) {
+	restore := viewerWriteWait
+	viewerWriteWait = 200 * time.Millisecond
+	defer func() { viewerWriteWait = restore }()
+
+	// A large board with registered players makes every state frame hundreds
+	// of kilobytes, so the socket buffers of a peer that stopped reading
+	// fill up after a couple of writes.
+	engine := game.NewEngine(game.Config{MaxPlayers: 2, MaxTurns: 100, TurnDelay: 200 * time.Millisecond, Width: 100, Height: 100})
+	rm := NewRoundManager(engine, func() chan struct{} { c := make(chan struct{}); close(c); return c }())
+	rm.SetResultsDir(t.TempDir())
+	v := NewViewer(engine, NewBotManager(engine, rm, nil), rm)
+	v.SetUpdateInterval(20 * time.Millisecond)
+	for _, name := range []string{"Alice", "Bob"} {
+		if _, err := engine.Join(name); err != nil {
+			t.Fatalf("join %s: %v", name, err)
+		}
+	}
+
+	ctx, cancelMonitor := context.WithCancel(context.Background())
+	defer cancelMonitor()
+	v.StartMonitoring(ctx)
+
+	// No server-wide WriteTimeout: the per-write deadline is the only thing
+	// that can end the stalled stream.
+	srv := &http.Server{Handler: http.HandlerFunc(v.ServeViewerHandler)}
+	ln := newLocalListener(t)
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shutdownCancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintf(conn, "GET /api/v1/viewer/events HTTP/1.1\r\nHost: %s\r\nAccept: text/event-stream\r\n\r\n", ln.Addr().String()); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+
+	// Read just the beginning of the response: the peer is alive and has
+	// started consuming, then it stalls for the rest of the test.
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	buf := make([]byte, 4096)
+	if n, err := conn.Read(buf); err != nil || n == 0 {
+		t.Fatalf("the SSE response never started: n=%d err=%v", n, err)
+	}
+
+	clientCount := func() int {
+		v.mu.RLock()
+		defer v.mu.RUnlock()
+		return len(v.clients)
+	}
+	if clientCount() == 0 {
+		t.Fatal("the stalled peer was never registered")
+	}
+
+	reapDeadline := time.Now().Add(10 * time.Second)
+	for clientCount() != 0 {
+		if time.Now().After(reapDeadline) {
+			t.Fatal("a peer that stopped reading kept the SSE stream and its client entry alive forever")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

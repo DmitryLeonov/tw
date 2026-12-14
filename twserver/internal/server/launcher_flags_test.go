@@ -77,7 +77,7 @@ func TestClientLaunchers_FlagsMatchUsage(t *testing.T) {
 
 // TestClientLaunchers_OptionWithoutValue_RefusedWithUsage: an option given
 // without its value must be refused with the advertised Usage on both
-// platforms (audit #308). run.sh assigned "$2" and did "shift 2" under
+// platforms. run.sh assigned "$2" and did "shift 2" under
 // set -e: with no value left, bash died with "shift count out of range" —
 // a raw shell error, no Usage, and the failure mode differed per script.
 // run.cmd read the empty %~2 and started the client with an empty name.
@@ -88,10 +88,10 @@ func TestClientLaunchers_FlagsMatchUsage(t *testing.T) {
 // old code exited silently with bash's shift error, so this pin fails there.
 // An empty value (--name with an empty string) must be refused alike —
 // run.cmd already was; run.sh accepted it and started with the default
-// name (audit #328).
+// name.
 // Extraction stops at the first "done" — the launch line after the loop
 // never runs, so no client process is started. The run.cmd half is static:
-// cmd.exe cannot run here. It also pins the #343 refusal shape: the
+// cmd.exe cannot run here. It also pins the refusal shape: the
 // requires-a-value path goes to its own :needvalue label (no false "Unknown
 // option" on that path) and every refusal line answers on stderr, like
 // run.sh does.
@@ -141,8 +141,9 @@ func TestClientLaunchers_OptionWithoutValue_RefusedWithUsage(t *testing.T) {
 				"(exit %v, output: %q)", dir, err, strings.TrimSpace(got))
 		}
 
-		// An empty value is refused too (#328): run.cmd has done it since
-		// #308, run.sh must answer alike — "./run.sh --name ''" must not
+		// An empty value is refused too: run.cmd has done it since the
+		// earlier option fix, and run.sh must answer alike — "./run.sh
+		// --name ''" must not start the client with the default name.
 		// start the client with the default name.
 		out, err = exec.Command("bash", script, "--name", "").CombinedOutput()
 		got = string(out)
@@ -174,7 +175,7 @@ func TestClientLaunchers_OptionWithoutValue_RefusedWithUsage(t *testing.T) {
 				t.Errorf(`%s/run.cmd: set %s=%%~2 is unquoted — trailing spaces ride into argv`, dir, name)
 			}
 		}
-		// #343: the requires-a-value path must not fall through the label
+		// the requires-a-value path must not fall through the label
 		// that prints "Unknown option" — it jumps to its own :needvalue.
 		if strings.Contains(cmdText, "goto usage") {
 			t.Errorf(`%s/run.cmd: a requires-a-value refusal still routes through the "Unknown option" label`, dir)
@@ -207,13 +208,18 @@ func contains(haystack []string, needle string) bool {
 // TestRootLauncher_UnknownFlagRefused: §17.1 requires both root
 // launchers to reject an unknown flag instead of silently running the full
 // configuration — a typo like "run.cmd --no-bot" must not start bots.
+// The refusal also has to print the flag list: an operator who mistyped one
+// flag needs the valid spellings, not only a rejection.
 func TestRootLauncher_UnknownFlagRefused(t *testing.T) {
 	sh := readLauncher(t, "run.sh")
 	cmd := readLauncher(t, "run.cmd")
 
-	if !strings.Contains(sh, `*)             echo "Unknown: $arg"; exit 1`) &&
-		!regexp.MustCompile(`\*\).*Unknown.*exit 1`).MatchString(sh) {
-		t.Error("run.sh: unknown flags are not refused with Usage/exit")
+	if !strings.Contains(sh, `echo "Unknown: $arg"`) &&
+		!regexp.MustCompile(`(?s)\*\).*?Unknown.*?exit 1`).MatchString(sh) {
+		t.Error("run.sh: unknown flags are not refused with an exit")
+	}
+	if !strings.Contains(sh, "Usage: ./run.sh [--no-go]") {
+		t.Error(`run.sh: the unknown-flag refusal prints no "Usage:" line`)
 	}
 	if !strings.Contains(cmd, "Unknown option: %%a") {
 		t.Error(`run.cmd: unknown flags are silently ignored (no "Unknown option" branch in the flag loop)`)
@@ -222,6 +228,9 @@ func TestRootLauncher_UnknownFlagRefused(t *testing.T) {
 	idx := strings.Index(cmd, "Unknown option: %%a")
 	if idx < 0 || !strings.Contains(cmd[idx:min(idx+400, len(cmd))], "exit /b 1") {
 		t.Error("run.cmd: the unknown-flag branch does not exit with a failure code")
+	}
+	if !strings.Contains(cmd, "Usage: run.cmd [--no-go") {
+		t.Error(`run.cmd: the unknown-flag refusal prints no "Usage:" line`)
 	}
 }
 

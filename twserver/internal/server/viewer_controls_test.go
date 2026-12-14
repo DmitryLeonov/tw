@@ -231,8 +231,8 @@ func TestViewerHTML_MatchControlsFollowServerPhase(t *testing.T) {
 		t.Errorf("the two console command fetches must both be abortable, got %d AbortController uses", n)
 	}
 
-	// The tooltip text comes from the same field the button applies
-	// PhaseAction used to hand out "label" while the button
+	// The tooltip text comes from the same field the button applies:
+	// phaseAction used to hand out "label" while the button
 	// read "title", so the hover text rendered as "undefined".
 	start := strings.Index(s, "function phaseAction(phase) {")
 	if start < 0 {
@@ -481,7 +481,7 @@ func TestViewerHTML_TypeBadgeGlyphs(t *testing.T) {
 	}
 	// The coloured badge is gone entirely — no badge markup, no CSS rules.
 	if strings.Contains(s, "badge") {
-		t.Error("the badge wrapper and its colour rules must be gone (audit #241)")
+		t.Error("the badge wrapper and its colour rules must be gone")
 	}
 }
 
@@ -510,7 +510,7 @@ func TestViewerHTML_ResultsTableColumns(t *testing.T) {
 	// The separate Type column is gone — the glyph moved into
 	// the player cell — and its header is gone with it.
 	if strings.Contains(s, `title="Type"`) || strings.Contains(s, ">Type</th>") {
-		t.Error("the separate Type column and its header must be gone (audit #246)")
+		t.Error("the separate Type column and its header must be gone")
 	}
 	// The first column is a plain row number: header "#", no data-sort,
 	// cells carry the loop position.

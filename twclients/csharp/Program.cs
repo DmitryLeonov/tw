@@ -177,7 +177,7 @@ try
     var outcome = await gameLoop.RunAsync(cts.Token);
     // A fatal join verdict (§13.2) is a failure the operator has to see in the
     // exit code; a clean stop — Ctrl+C or an exhausted reconnect budget — is
-    // not (AGENTS §13.1.7,: all three clients agree on 1).
+    // not (AGENTS §13.1.7: all three clients agree on 1).
     if (outcome == GameLoop.GameOutcome.Fatal)
         exitCode = 1;
 }

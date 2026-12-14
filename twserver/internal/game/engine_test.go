@@ -245,25 +245,41 @@ func TestSubmit_ReturnsAcceptedResult(t *testing.T) {
 	}
 }
 
+// TestSubmit_GameOver: once the match is over, Submit must answer with the
+// engine's own "game is over" verdict. Submit never resolves a turn by
+// itself, so the test has to let turn 0's deadline pass and resolve it
+// before the match can end — without that, gameOver is never set and the
+// rejection below would only prove the stale-turn branch.
 func TestSubmit_GameOver(t *testing.T) {
 	e := NewEngine(Config{
 		MaxPlayers: 2,
 		MaxTurns:   1,
-		TurnDelay:  500 * time.Millisecond,
+		TurnDelay:  50 * time.Millisecond,
 		Width:      20,
 		Height:     20,
 	})
 	e.Join("Alice")
 	e.Join("Bob")
 
-	// Submit both actions to resolve turn 0 → turn 1, which triggers game over.
 	e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
 	e.Submit("p02", ActionMessage{Type: "ACTION", Turn: 0, Actions: []Action{{Type: "pass"}}})
 
-	// Now game should be over.
-	result := e.Submit("p01", ActionMessage{Type: "ACTION", Turn: 1, Actions: []Action{{Type: "pass"}}})
+	// Resolve turn 0 once its deadline has passed: MaxTurns is 1, so that
+	// resolution ends the match.
+	time.Sleep(2 * e.cfg.TurnDelay)
+	if !e.ResolveExpiredTurn() {
+		t.Fatal("expected the expired turn to resolve")
+	}
+	if !e.IsGameOver() {
+		t.Fatal("expected game over after the last turn was resolved")
+	}
+
+	result := e.Submit("p01", ActionMessage{Type: "ACTION", Turn: e.turn, Actions: []Action{{Type: "pass"}}})
 	if result.RejectError == nil {
 		t.Fatal("expected game over error")
+	}
+	if msg := result.RejectError.Error(); msg != "game is over" {
+		t.Fatalf("rejection = %q, want the game-over verdict", msg)
 	}
 }
 
@@ -843,11 +859,11 @@ func TestSubmit_TurnDelayIsTheTurnPeriod(t *testing.T) {
 	}
 }
 
-// TestSubmit_EarlyResolutionIgnoresEliminated: an eliminated player must not
+// TestSubmit_EliminatedDoesNotHoldTurn: an eliminated player must not
 // keep the turn open — their submission is rejected outright, so the pending
 // set only ever holds actions the resolver will actually apply.
 // The turn itself still resolves on the deadline, not on the count.
-func TestSubmit_EarlyResolutionIgnoresEliminated(t *testing.T) {
+func TestSubmit_EliminatedDoesNotHoldTurn(t *testing.T) {
 	e := NewEngine(Config{MaxPlayers: 2, MaxTurns: 10, TurnDelay: time.Millisecond, Width: 10, Height: 10})
 	e.Join("Alice") // p01
 	e.Join("Bob")   // p02
@@ -1285,7 +1301,7 @@ func TestClearPlayers_RestoresTerrainTypes(t *testing.T) {
 	}
 }
 
-// TestClearPlayers_TurnChannelLifecycle (#314): ClearPlayers closes the
+// TestClearPlayers_TurnChannelLifecycle: ClearPlayers closes the
 // entry turnChanged channel unconditionally and installs a fresh open one,
 // exactly like Reset — every engine close site swaps in a replacement under
 // the same lock, so the entry channel is always open here. A second call
@@ -1422,9 +1438,10 @@ func resolveCurrentTurn(t *testing.T, e *Engine) {
 	}
 }
 
-// joinBystander registers a second player that never submits actions:
-// with two active participants Submit never resolves the turn early, so
-// resolveCurrentTurn observes exactly one resolution per call.
+// joinBystander registers a second player that never submits actions.
+// Submit never resolves the turn at any roster size — a turn ends only when
+// its deadline expires — so resolveCurrentTurn observes exactly one
+// resolution per call.
 func joinBystander(t *testing.T, e *Engine) {
 	t.Helper()
 	if _, err := e.Join("Bob"); err != nil {
@@ -1587,7 +1604,7 @@ func TestApplyActionLocked_RejectReasons(t *testing.T) {
 		{"fortify enemy cell", 5, Action{Type: "fortify", Target: pt(south)}, false, "you can only fortify your own cell"},
 		{"fortify no energy", 1, Action{Type: "fortify", Target: pt(Point{alice.X, alice.Y})}, false, "not enough energy"},
 		{"unknown action", 5, Action{Type: "teleport", Target: pt(Point{alice.X, alice.Y})}, false, "unknown action"},
-		// The type whitelist runs before every target check (#315): an
+		// The type whitelist runs before every target check: an
 		// unknown type answers "unknown action" whatever the target is.
 		{"unknown action without target", 5, Action{Type: "teleport"}, false, "unknown action"},
 		{"unknown action outside the map", 5, Action{Type: "nuke", Target: pt(Point{25, 25})}, false, "unknown action"},

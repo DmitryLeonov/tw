@@ -81,6 +81,13 @@ func run(ctx context.Context, args []string) int {
 		logger.Warn("config file not found — using defaults", "path", *configPath)
 	}
 
+	// A key whose value had the wrong type kept its default inside config.Load;
+	// the notice waits for the logger so it reaches the log file too, exactly
+	// like the missing-file notice above.
+	for _, warning := range cfg.Warnings {
+		logger.Warn(warning)
+	}
+
 	logger.Info("starting Territory Wars client",
 		"server", cfg.Server,
 		"player", cfg.PlayerName,

@@ -968,7 +968,7 @@
   function updateArrows() {
     document.querySelectorAll('#players-table th[data-sort]').forEach(th => {
       const k = th.dataset.sort;
-      // The comparator treats sortDir[k] === true as DESCENDING (vb - va,
+      // The comparator treats sortDir[k] === true as DESCENDING (vb - va),
       // so the arrow must follow that same reading: true → ↓.
       // The static markup's initial '↓ 🚩' matches the initial
       // sortDir={territory:true} and is no longer flipped on first paint.

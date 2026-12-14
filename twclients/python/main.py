@@ -108,7 +108,7 @@ examples:
         "--log-level",
         type=str,
         default=None,
-        # Choices= отклонял «debug» с кодом выхода 2 ещё до
+        # Ключ `choices=` отклонял «debug» с кодом выхода 2 ещё до
         # setup_logging, тогда как Go принимает любой регистр, а §11 для
         # недопустимого значения закрепляет откат на INFO с предупреждением —
         # именно его и реализует setup_logging. Ограничение остаётся только
@@ -121,12 +121,13 @@ examples:
 def _positive_number(key: str, value: Any, default: float, integer: bool = False) -> float:
     """Keep only usable numbers from the config file (§11.4).
 
-    Go's config.Load replaces `<= 0` with the default and C#'s ConfigLoader
-    uses ParsePositiveInt, so a malformed or non-positive number falls back
-    to the default in both. Python passed the raw JSON value straight to
-    httpx/websockets and the comparison in _recover, so `"http_timeout": "10"`
-    died deep inside a request with a TypeError instead of starting on the
-    defaults.
+    Go's config.Load decodes the file key by key and keeps the default for a
+    value it cannot use, C#'s ConfigLoader reads numbers through
+    ParsePositiveInt, so a malformed or non-positive number falls back to the
+    default in all three clients. Python used to pass the raw JSON value
+    straight to httpx/websockets and the comparison in _recover, so
+    `"http_timeout": "10"` died deep inside a request with a TypeError instead
+    of starting on the defaults.
     """
     try:
         parsed = int(value) if integer else float(value)
@@ -160,7 +161,7 @@ def build_config(args: argparse.Namespace) -> Dict[str, Any]:
     # config.Load "applies defaults for empty fields" and C# matches since
     # the same fix — a bare "strategy": "" used to exit 1 and a bare
     # "player_name": "" registered an empty name (409), while Go just
-    # played simple (#325).
+    # played simple.
     for key, default_value in defaults.items():
         if isinstance(default_value, str) and config.get(key) == "":
             config[key] = default_value
@@ -259,7 +260,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
     # error — exit 1 — and it must be caught before the join: registration
     # cannot be rolled back, so joining first would burn the player name
     # and every later run would hit a fatal 409 "already registered" until
-    # the match is restarted (C# validates first too, #324).
+    # the match is restarted (C# validates first too).
     try:
         strategy = build_strategy(strategy_name)
     except ValueError as exc:
@@ -289,7 +290,7 @@ async def run_game(server_url: str, player_name: str, http_timeout: float, strat
 
     # Run game loop. The KeyboardInterrupt branch only fires when the
     # signal lands while a synchronous call is running (the HTTP client is
-    # sync — §19.9); when it lands during an await, asyncio.run cancels the
+    # sync — §19.6); when it lands during an await, asyncio.run cancels the
     # task instead and re-raises the signal itself — main() catches that
     # half.
     loop = GameLoop(api_client=api_client, strategy=strategy, max_retries=max_retries)

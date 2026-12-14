@@ -561,7 +561,7 @@ public class GameLoop
     ///   - the state check succeeds and the match is running → the token is
     ///     alive, retry the dial with the SAME token. Re-joining here answers
     ///     "player name ... already registered" — fatal by §13.2 — and kills
-    ///     the client after one recoverable disconnect
+    ///     the client after one recoverable disconnect.
     ///   - the state check fails (StopGame invalidated the token, or the
     ///     server is unreachable) → re-join for a fresh token and dial with it.
     /// Throws GameOverFoundException / FatalJoinRejectedException so the loop
@@ -717,7 +717,7 @@ public class GameLoop
     ///   - a fatal join rejection stops the client with a fatal verdict; an
     ///     exhausted failure budget stops it cleanly — a server process that
     ///     disappears is still fatal within max_retries×2 s ≈ 20 s (§13.1.5,
-    ///      For the exit code).
+    ///     §13.1.7 for the exit code).
     /// Returns Resume when the client may resume playing with the current token.
     /// The next match then dials its own WebSocket in PlayGameAsync: the state
     /// channel is always established by the loop, never by the caller.

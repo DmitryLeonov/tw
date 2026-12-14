@@ -329,8 +329,8 @@ func TestConsole_EnterBeforeGameOverIsNoOp(t *testing.T) {
 // The fixture deliberately uses New() (config == nil): the old duplicate
 // dereferenced s.config.ResultsDir and panicked on this path.
 //
-// Since the printed table is what the command owes the operator
-// during a match — the record file belongs to the finished match — so the
+// The printed table is what the command owes the operator during a
+// match — the record file belongs to the finished match — so the
 // columns are checked in stdout, and the shared file naming is checked after
 // the stop.
 func TestConsole_ResultsPrintsRoundManagerTable(t *testing.T) {
@@ -541,7 +541,7 @@ func TestConsole_QuitRunsShutdownHook(t *testing.T) {
 	select {
 	case <-hookRan:
 	case <-time.After(5 * time.Second):
-		t.Fatal("quit did not run the registered shutdown hook (audit #154)")
+		t.Fatal("quit did not run the registered shutdown hook")
 	}
 	// The exit function is read by the console goroutine after the hook —
 	// wait for that read before the deferred restore, otherwise the restore
