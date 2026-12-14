@@ -213,7 +213,7 @@ localhost) `localhost` резолвится сначала в `::1`, и попы
 Префикс `Microsoft.Extensions.Configuration` — `TERRITORYWARS_` (одно подчёркивание):
 
 ```bash
-export TERRITORYWARS_SERVERURL="http://localhost:8080"
+export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"
 export TERRITORYWARS_PLAYERNAME="EnvBot"
 ```
 

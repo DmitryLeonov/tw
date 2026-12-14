@@ -140,7 +140,11 @@ RoundManager — единственный координатор раундов.
    каждое действие снабжается поколением соединения при подаче, `run()`
    отбрасывает действия с устаревшим поколением.
 4. Bounded outbound queue (capacity 256) — переполнение → disconnect.
-5. `cleanupAll()` — закрывает все WS-соединения при `StopGame`.
+5. `cleanupAll()` — закрывает все outbound-очереди при `StopGame` и после
+   естественного завершения матча. Сокеты здесь не закрывает: очередь
+   дренирует writer-goroutine WS-хендлера, она же шлёт close-кадр и закрывает
+   соединение — закрытие в `cleanupAll()` теряло последние события
+   (например `GAME_OVER`) и давало клиентам аномальный close 1006.
 6. Ход длится ровно `TurnDelay`: `run()` взводит дедлайн при входе в ход и
    разрешает ход только по его истечении (`Engine.ResolveExpiredTurn`) —
    `Submit` ход не разрешает, досрочного разрешения нет. Если дедлайн
@@ -173,9 +177,8 @@ RoundManager — единственный координатор раундов.
 | `POST` | `/api/v1/remove` | `RemoveHTTP` | localhost-only (иначе 403) |
 | `GET` | `/ws` | `WebSocket` | `Bearer TOKEN` (query/header) |
 | `GET` | `/`, `/viewer` | `ServeViewerHandler` | Нет |
-| `GET` | `/api/v1/viewer/state` | `ServeState` | Нет |
-| `GET` | `/api/v1/viewer/events` | `ServeEvents` | Нет |
-| `GET` | `/api/v1/viewer/history` | `ServeHistory` | Нет |
+| `GET` | `/api/v1/viewer/` (поддерево: `state`, `events`, `history`) | `ServeViewerHandler` (внутренний диспатч по пути) | Нет |
+| `*` | `/api/v1/` (catch-all неизвестных endpoint'ов) | `NotFound` (JSON-ошибка) | Нет |
 
 **WebSocket:**
 
@@ -395,6 +398,8 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 - `Strategy/IGameStrategy.cs` — интерфейс стратегии
 - `Strategy/SimpleStrategy.cs` — простая стратегия
 - `Logger.cs` — dual writer (Console + file)
+- `Config.cs` — разрешение настроек (CLI > config.json/env > defaults)
+- `Wire.cs` — два общих `JsonSerializerOptions`: отправка и приём JSON
 - `ShutdownSignals.cs` — SIGTERM отменяет тот же `CancellationTokenSource`, что и Ctrl+C (§13.1.7)
 
 **Особенность:** read-pump кладёт события в ограниченный
@@ -423,7 +428,9 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
 — иначе два event loop обрабатывают один движок.
 
 1. `engine.ClearTokens()` — инвалидация всех токенов.
-2. `rounds.cleanupAll()` — закрытие всех WS-соединений.
+2. `rounds.cleanupAll()` — закрытие всех outbound-очередей; WS-соединения
+   закрывает writer-goroutine каждого хендлера после дренажа очереди
+   (см. §4.5 twserver/AGENTS), а не этот вызов.
 3. `shutdownCancel()` — остановка Viewer monitoring.
 4. `rounds.Stop()` — остановка event loop.
 5. `rounds.SaveResultsOnStop()` — запись результатов матча, остановленного до
@@ -553,7 +560,8 @@ Viewer — HTTP-сервис с встроенным HTML-интерфейсом
   параллельное выполнение.
 - Пропущенное действие → `pass` по таймауту.
 - Матч заканчивается после `MAX_TURNS` (по умолчанию 200).
-- Energy: старт 5, +1 за ход (больше с resource-клетками), макс 20.
+- Energy: старт 5, +1 за ход плюс +1 за каждую свою resource-клетку, макс 20
+  (формула закреплена в api-spec §13).
 - Health клеток: normal старт 3, bases старт 5, макс 7.
 - Очки: `expand` +1; взятие клетки атакой — атакующему +3, прежнему владельцу
   −2 (не ниже нуля); fortify/pass — без изменений. Дельты задокументированы

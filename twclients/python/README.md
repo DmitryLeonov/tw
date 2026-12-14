@@ -138,7 +138,7 @@ built-in default is also `http://127.0.0.1:8080`.
 |-----|---------|-------------|
 | `server` | `http://127.0.0.1:8080` | Server base URL |
 | `player_name` | `StudentBot` | Player name for registration |
-| `http_timeout` | `10` | HTTP timeout in seconds |
+| `http_timeout` | `10` | HTTP request and WebSocket handshake timeout in seconds |
 | `log_level` | `INFO` | DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; unknown → INFO with a warning in the log) |
 | `strategy` | `simple` | Strategy name (see below) |
 | `max_retries` | `10` | Maximum WebSocket reconnects before the client exits |

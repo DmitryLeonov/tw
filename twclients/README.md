@@ -236,7 +236,7 @@ defensive mode. The Go and C# clients implement `simple` only.
 
 ```python
 from client.strategy import IGameStrategy
-from client.models import Observation, Action
+from client.models import Observation, Action, Point
 
 class MyStrategy(IGameStrategy):
     def decide(self, observation: Observation) -> Action:
@@ -361,7 +361,7 @@ HTTP, re-joins for a new one and reconnects the WebSocket. It only happens after
 
 ### Stale turn
 ```
-ERROR server rejected action message="stale turn: current turn is 5" turn=5
+ERROR server rejected action message="stale turn: current turn is 5" turn=4
 ```
 **Fix:** The action reached the server after its turn had already resolved, so
 the turn is lost. This is a log line, not a failure: the loop keeps waiting for
@@ -415,7 +415,6 @@ twclients/
 │   ├── README.md
 │   ├── README.rus.md
 │   ├── pyproject.toml
-│   ├── uv.lock
 │   ├── config.json
 │   ├── main.py
 │   ├── client/

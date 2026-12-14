@@ -234,7 +234,7 @@ done
 
 ```python
 from client.strategy import IGameStrategy
-from client.models import Observation, Action
+from client.models import Observation, Action, Point
 
 class MyStrategy(IGameStrategy):
     def decide(self, observation: Observation) -> Action:
@@ -359,7 +359,7 @@ HTTP, делает re-join за новым и переподключает WebSo
 
 ### Stale turn
 ```
-ERROR server rejected action message="stale turn: current turn is 5" turn=5
+ERROR server rejected action message="stale turn: current turn is 5" turn=4
 ```
 **Решение:** Действие дошло до сервера уже после того, как его ход разрешился,
 поэтому ход потерян. Это строка журнала, а не сбой: цикл продолжает ждать
@@ -414,7 +414,6 @@ twclients/
 │   ├── README.md
 │   ├── README.rus.md
 │   ├── pyproject.toml
-│   ├── uv.lock
 │   ├── config.json
 │   ├── main.py
 │   ├── client/

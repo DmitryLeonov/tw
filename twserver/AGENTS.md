@@ -110,8 +110,10 @@ RoundManager (`twserver/internal/server/round_manager.go`) является це
    дедлайн при входе в ход и вызывает `Engine.ResolveExpiredTurn()` только по
    его истечении; `Engine.Submit()` лишь ставит действие в очередь хода,
    досрочного разрешения (по числу отправивших участников) не существует.
-   Если дедлайн сработал раньше окна движка — часы хода стартуют позже таймера,
-   потому что `Engine.Join` перезапускает их для первого участника, — таймер
+   Если дедлайн сработал раньше окна движка — при текущем жизненном цикле
+   (`gameStarted`-фенс регистрации; часы хода стартуют в `BeginRound` до
+   взведения таймера) это недостижимо, ветвь оставлена как страховка на
+   случай его изменения: таймер
    перезапускается на остаток окна (`Engine.RemainingTurnWindow()`), а не на
    полное `TurnDelay`, иначе ход незаметно растягивается до двух окон. Пауза
    снимает таймер, `Resume` взводит его на остаток (`Engine.ResumeRoundClock`).
@@ -169,7 +171,15 @@ HTTP-обработчики не должны содержать игровые 
 
 ```go
 type PlayerAgent interface {
-    Decide(ctx context.Context, observation *game.Observation) (*game.Action, error)
+    // Decide returns the action to take for the given observation.
+    // Must respect ctx cancellation and decision timeout.
+    Decide(ctx context.Context, obs *game.Observation) (*game.Action, error)
+
+    // Name returns the agent's display name.
+    Name() string
+
+    // Strategy returns the agent's strategy type.
+    Strategy() string
 }
 ```
 

@@ -214,7 +214,7 @@ Configuration values can also be overridden via environment variables. The
 `Microsoft.Extensions.Configuration` prefix is `TERRITORYWARS_` (one underscore):
 
 ```bash
-export TERRITORYWARS_SERVERURL="http://localhost:8080"
+export TERRITORYWARS_SERVERURL="http://127.0.0.1:8080"
 export TERRITORYWARS_PLAYERNAME="EnvBot"
 ```
 

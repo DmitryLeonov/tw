@@ -138,7 +138,7 @@ uv run python main.py --config config.json --log-level DEBUG
 |------|--------------|----------|
 | `server` | `http://127.0.0.1:8080` | Базовый URL сервера |
 | `player_name` | `StudentBot` | Имя игрока для регистрации |
-| `http_timeout` | `10` | Таймаут HTTP-запроса в секундах |
+| `http_timeout` | `10` | Таймаут HTTP-запросов и WS-handshake в секундах |
 | `log_level` | `INFO` | DEBUG, INFO, WARN, WARNING, ERROR (`WARN` = `WARNING`; неизвестное значение → INFO с предупреждением в логе) |
 | `strategy` | `simple` | Название стратегии (см. ниже) |
 | `max_retries` | `10` | Максимум переподключений WebSocket перед завершением |
