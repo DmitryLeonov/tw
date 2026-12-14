@@ -7,7 +7,7 @@ cd /d "%~dp0"
 echo === Starting Territory Wars Go client ===
 set NAME=GoClient
 set CONFIG=config.json
-set LOGLEVEL=INFO
+set "LOGLEVEL="
 
 :loop
 if "%~1"=="" goto endloop
@@ -31,4 +31,8 @@ echo Usage: run.cmd [--name NAME] [--config PATH] [--log-level LEVEL] 1>&2
 exit /b 1
 
 :endloop
-bin\twclient.exe --name "%NAME%" --config "%CONFIG%" --log-level "%LOGLEVEL%"
+rem The native flag reaches the client only when the operator passed it: a
+rem seeded default would be a CLI flag overriding config.json (§11.4).
+set "EXTRA="
+if not "%LOGLEVEL%"=="" set EXTRA=--log-level %LOGLEVEL%
+bin\twclient.exe --name "%NAME%" --config "%CONFIG%" %EXTRA%

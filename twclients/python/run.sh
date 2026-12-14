@@ -10,7 +10,11 @@ cd "$(dirname "$0")"
 echo "=== Starting Territory Wars Python client ==="
 NAME=PythonClient
 CONFIG=config.json
-LOGLEVEL=INFO
+# Empty by design: the launcher appends --log-level only when the operator
+# passed it. A seeded default was a CLI flag the operator never asked for,
+# and CLI beats config.json (§11.4) — log_level in the file was silently
+# overridden, unlike the root run.sh which passes only --name/--config.
+LOGLEVEL=
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -48,4 +52,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-uv run python main.py --name "$NAME" --config "$CONFIG" --log-level "$LOGLEVEL"
+ARGS=(--name "$NAME" --config "$CONFIG")
+if [ -n "$LOGLEVEL" ]; then
+    ARGS+=(--log-level "$LOGLEVEL")
+fi
+uv run python main.py "${ARGS[@]}"

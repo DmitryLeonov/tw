@@ -7,7 +7,7 @@ cd /d "%~dp0"
 echo === Starting Territory Wars C# client ===
 set NAME=CSharpClient
 set CONFIG=config.json
-set STRATEGY=simple
+set "STRATEGY="
 
 :loop
 if "%~1"=="" goto endloop
@@ -34,4 +34,8 @@ echo Usage: run.cmd [--name NAME] [--config PATH] [--strategy STRATEGY] 1>&2
 exit /b 1
 
 :endloop
-dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name "%NAME%" --config "%CONFIG%" --strategy "%STRATEGY%"
+rem The native flag reaches the client only when the operator passed it: a
+rem seeded default would be a CLI flag overriding config.json (§11.4).
+set "EXTRA="
+if not "%STRATEGY%"=="" set EXTRA=--strategy %STRATEGY%
+dotnet exec bin\Release\net10.0\publish\TerritoryWars.Client.dll --name "%NAME%" --config "%CONFIG%" %EXTRA%

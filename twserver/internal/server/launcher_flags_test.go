@@ -264,3 +264,101 @@ func TestClientLaunchers_CSharpRunCmd_UnknownOptionRefused(t *testing.T) {
 		t.Error("csharp/run.cmd: the unconditional double shift is back — it swallows unknown tokens")
 	}
 }
+
+// TestClientLaunchers_NativeFlagIsPassThroughNotDefault: each per-client
+// launcher seeded its native flag (log-level/strategy) with a non-empty
+// default and appended it to the client command line unconditionally.
+// §11.4 makes CLI flags beat config.json, so the launcher silently
+// overrode the student's log_level/Strategy in config.json — while the
+// root run.sh starts the same clients with only --name/--config and the
+// file applies. The launcher must pass the flag only when the operator
+// actually gave it.
+//
+// The bash half runs the real script with the client command replaced by a
+// PATH stub that prints its argv; the run.cmd half is static (cmd.exe
+// cannot run here): the default assignment must be empty and the launch
+// line must not carry the flag literal.
+func TestClientLaunchers_NativeFlagIsPassThroughNotDefault(t *testing.T) {
+	type launcher struct {
+		dir  string
+		flag string // the native pass-through flag
+		// the command the script launches, as the PATH stub will see it
+		stubName string
+		stubArgs []string
+		value    string // sample value to pass
+	}
+	launchers := []launcher{
+		{"twclients/golang", "--log-level", "twclient", nil, "DEBUG"},
+		{"twclients/python", "--log-level", "uv", []string{"run", "python", "main.py"}, "DEBUG"},
+		{"twclients/csharp", "--strategy", "dotnet", []string{"exec", "bin/Release/net10.0/publish/TerritoryWars.Client.dll"}, "Aggressive"},
+	}
+
+	for _, l := range launchers {
+		// Stub standing in for the client command. Go launches
+		// ./bin/twclient by relative path, so PATH cannot intercept it:
+		// the built binary is swapped for an echo stub for the duration
+		// of the test (bin/ is a build artifact, build.sh re-creates it).
+		// uv/dotnet are resolved through PATH.
+		binDir := t.TempDir()
+		stub := filepath.Join(binDir, l.stubName)
+		script := "#!/usr/bin/env bash\necho \"STUB: $0 $*\"\n"
+		if l.stubArgs != nil {
+			script = "#!/usr/bin/env bash\necho \"STUB: $0 " + strings.Join(l.stubArgs, " ") + " $*\"\n"
+		}
+		if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+			t.Fatalf("write stub: %v", err)
+		}
+		if l.stubName == "twclient" {
+			real := filepath.Join("..", "..", "..", l.dir, "bin", "twclient")
+			backup := real + ".test-orig"
+			if err := os.Rename(real, backup); err != nil {
+				t.Fatalf("%s: build the client first (build.sh): %v", l.dir, err)
+			}
+			t.Cleanup(func() { _ = os.Rename(backup, real) })
+			if err := os.WriteFile(real, []byte(script), 0o755); err != nil {
+				t.Fatalf("install stub: %v", err)
+			}
+		}
+
+		runSh := func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command("bash", filepath.Join("..", "..", "..", l.dir, "run.sh"))
+			cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Args = append(cmd.Args, args...)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s/run.sh %v: %v\n%s", l.dir, args, err, out)
+			}
+			return string(out)
+		}
+
+		if out := runSh(); strings.Contains(out, l.flag) {
+			t.Errorf("%s/run.sh: started the client with %s although the operator never passed it — the launcher overrides config.json (§11.4). Output:\n%s", l.dir, l.flag, out)
+		}
+		if out := runSh(l.flag, l.value); !strings.Contains(out, l.flag+" "+l.value) {
+			t.Errorf("%s/run.sh: %s %s did not reach the client. Output:\n%s", l.dir, l.flag, l.value, out)
+		}
+
+		// run.cmd: static half.
+		data, err := os.ReadFile(filepath.Join("..", "..", "..", l.dir, "run.cmd"))
+		if err != nil {
+			t.Fatalf("read %s/run.cmd: %v", l.dir, err)
+		}
+		text := string(data)
+		defaultVar := map[string]string{"--log-level": "LOGLEVEL", "--strategy": "STRATEGY"}[l.flag]
+		if regexp.MustCompile(`(?mi)^set\s+` + defaultVar + `=[^%\r\n ]`).MatchString(text) {
+			t.Errorf("%s/run.cmd: seeds %s with a non-empty default — the flag would always reach the client and override config.json", l.dir, defaultVar)
+		}
+		// A launch line carries the flag and %VAR% together; the parser
+		// line carries both too but in the requires-a-value comparison
+		// (==""). RE2 has no lookahead, so scan line by line.
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, l.flag) && strings.Contains(line, "%"+defaultVar+"%") && !strings.Contains(line, `==""`) {
+				t.Errorf("%s/run.cmd: appends %s unconditionally to the launch line: %s", l.dir, l.flag, strings.TrimSpace(line))
+			}
+		}
+		if !strings.Contains(text, "%"+defaultVar+"%") {
+			t.Errorf("%s/run.cmd: %s is never used — the pass-through flag no longer reaches the client", l.dir, defaultVar)
+		}
+	}
+}

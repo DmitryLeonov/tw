@@ -10,7 +10,11 @@ cd "$(dirname "$0")"
 echo "=== Starting Territory Wars C# client ==="
 NAME=CSharpClient
 CONFIG=config.json
-STRATEGY=simple
+# Empty by design: the launcher appends --strategy only when the operator
+# passed it. A seeded default was a CLI flag the operator never asked for,
+# and CLI beats config.json (§11.4) — Strategy in the file was silently
+# overridden, unlike the root run.sh which passes only --name/--config.
+STRATEGY=
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -48,4 +52,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll --name "$NAME" --config "$CONFIG" --strategy "$STRATEGY"
+ARGS=(--name "$NAME" --config "$CONFIG")
+if [ -n "$STRATEGY" ]; then
+    ARGS+=(--strategy "$STRATEGY")
+fi
+dotnet exec bin/Release/net10.0/publish/TerritoryWars.Client.dll "${ARGS[@]}"
